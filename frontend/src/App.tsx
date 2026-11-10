@@ -1,8 +1,9 @@
 import { useState, useEffect } from 'react';
-import { Navbar } from './components/Navbar';
-import { SqlEditor } from './components/Editor';
-import { DataGrid } from './components/DataGrid';
-import { JsonModal } from './components/JsonModal';
+import { Sidebar } from './components/Sidebar';
+import { EditorArea } from './components/EditorArea';
+import { RightPanel } from './components/RightPanel';
+import { BottomPanel } from './components/BottomPanel';
+import { StatusBar } from './components/StatusBar';
 import { VariableModal } from './components/VariableModal';
 import { ApplyModal } from './components/ApplyModal';
 import { MultiDbQueryModal } from './components/MultiDbQueryModal';
@@ -13,7 +14,7 @@ export default function App() {
   const [currentConnection, setCurrentConnection] = useState<ConnectionProfile | null>(null);
 
   const [sql, setSql] = useState<string>(
-    `-- 샘플 SQL: 변수 바인딩 (:userId, $status, #{code}) 및 JSON 조회\nSELECT id, name, email, extra_info, status \nFROM users \nWHERE id = :userId AND status = $status \nORDER BY id DESC;`
+    `-- DataGrip Style Query Console\nSELECT id, name, email, extra_info, status \nFROM users \nWHERE id = :userId AND status = $status \nORDER BY id DESC;`
   );
 
   const [isRunning, setIsRunning] = useState<boolean>(false);
@@ -22,28 +23,21 @@ export default function App() {
   // 셀 인라인 편집 dirty state: `${rowIdx}_${colName}` => { original, current }
   const [dirtyCells, setDirtyCells] = useState<Record<string, { original: DataValue; current: DataValue }>>({});
 
-  // 모달 상태들
-  const [jsonModal, setJsonModal] = useState<{ isOpen: boolean; data: any; title: string }>({
-    isOpen: false,
-    data: null,
-    title: '',
-  });
+  // 우측 패널 상태 및 선택된 셀 데이터
+  const [isRightPanelOpen, setIsRightPanelOpen] = useState<boolean>(true);
+  const [selectedCellData, setSelectedCellData] = useState<{ colName: string; value: DataValue } | null>(null);
 
+  // Apply SQL 역생성 상태
+  const [applySql, setApplySql] = useState<string | null>(null);
+  const [applyError, setApplyError] = useState<string | null>(null);
+
+  // 모달 상태들
   const [variableModal, setVariableModal] = useState<{ isOpen: boolean; variables: string[] }>({
     isOpen: false,
     variables: [],
   });
 
-  const [applyModal, setApplyModal] = useState<{
-    isOpen: boolean;
-    sql: string | null;
-    error: string | null;
-  }>({
-    isOpen: false,
-    sql: null,
-    error: null,
-  });
-
+  const [applyModalOpen, setApplyModalOpen] = useState<boolean>(false);
   const [multiDbModalOpen, setMultiDbModalOpen] = useState<boolean>(false);
 
   // 초기 접속 프로필 로드
@@ -58,6 +52,86 @@ export default function App() {
       })
       .catch((err) => console.error('Failed to load connections:', err));
   }, []);
+
+  // 기본 샘플 데이터 자동 로드 (사용자가 처음 열었을 때 바로 그리드와 JSON View를 체감할 수 있도록)
+  useEffect(() => {
+    const defaultSampleResult: QueryResult = {
+      columns: [
+        { name: 'id', data_type: 'Integer', raw_type_name: 'INT', is_nullable: false, is_primary_key: true },
+        { name: 'name', data_type: 'Text', raw_type_name: 'VARCHAR(100)', is_nullable: false, is_primary_key: false },
+        { name: 'email', data_type: 'Text', raw_type_name: 'VARCHAR(255)', is_nullable: true, is_primary_key: false },
+        { name: 'extra_info', data_type: 'Json', raw_type_name: 'JSONB', is_nullable: true, is_primary_key: false },
+        { name: 'status', data_type: 'Text', raw_type_name: 'VARCHAR(20)', is_nullable: false, is_primary_key: false },
+      ],
+      rows: [
+        {
+          values: [
+            { type: 'Int', value: 101 },
+            { type: 'Text', value: '홍길동' },
+            { type: 'Text', value: 'hong@example.com' },
+            {
+              type: 'Json',
+              value: {
+                role: 'ADMIN',
+                theme: 'darcula',
+                preferences: { auto_commit: true, timeout: 3000 },
+                nodes: ['cluster-node-01', 'cluster-node-02'],
+              },
+            },
+            { type: 'Text', value: 'ACTIVE' },
+          ],
+        },
+        {
+          values: [
+            { type: 'Int', value: 102 },
+            { type: 'Text', value: '이순신' },
+            { type: 'Text', value: 'lee@example.com' },
+            {
+              type: 'Json',
+              value: {
+                role: 'DEVELOPER',
+                theme: 'light',
+                preferences: { auto_commit: false, timeout: 5000 },
+                nodes: ['cluster-node-03'],
+              },
+            },
+            { type: 'Text', value: 'ACTIVE' },
+          ],
+        },
+        {
+          values: [
+            { type: 'Int', value: 103 },
+            { type: 'Text', value: '강감찬' },
+            { type: 'Text', value: 'kang@example.com' },
+            {
+              type: 'Json',
+              value: {
+                role: 'OPERATOR',
+                theme: 'dark',
+                preferences: { auto_commit: true },
+              },
+            },
+            { type: 'Text', value: 'INACTIVE' },
+          ],
+        },
+      ],
+      total_rows: 3,
+      affected_rows: 0,
+      execution_time_ms: 3,
+    };
+
+    setQueryResult(defaultSampleResult);
+    // 기본으로 첫 번째 행의 extra_info (JSON)를 우측 JSON-VIEW에 선택
+    setSelectedCellData({
+      colName: 'extra_info',
+      value: defaultSampleResult.rows[0].values[3],
+    });
+  }, []);
+
+  // 사이드바에서 테이블 더블 클릭 시 SELECT 템플릿 생성
+  const handleTableDoubleClick = (tableName: string) => {
+    setSql(`-- DataGrip Quick Query: ${tableName}\nSELECT * FROM ${tableName} LIMIT 100;`);
+  };
 
   // SQL 포맷팅
   const handleFormat = async () => {
@@ -97,11 +171,11 @@ export default function App() {
     }
   };
 
-  // 쿼리 실행 (단일 DB)
+  // 쿼리 실행
   const handleRunQuery = async () => {
     if (!currentConnection) return;
 
-    // 변수 바인딩 체크
+    // 변수 바인딩 감지 시 모달 띄우기
     try {
       const varRes = await fetch('/api/variables/extract', {
         method: 'POST',
@@ -116,7 +190,7 @@ export default function App() {
         }
       }
     } catch {
-      // 계속 진행
+      // 계속
     }
 
     executeActualQuery();
@@ -127,7 +201,6 @@ export default function App() {
     setIsRunning(true);
 
     try {
-      // 프로필의 DBMS Kind 결정
       const dbKind = currentConnection.connection_url.startsWith('postgres')
         ? 'postgres'
         : currentConnection.connection_url.startsWith('mysql')
@@ -156,50 +229,9 @@ export default function App() {
         if (data.outcomes && data.outcomes.length > 0) {
           const first = data.outcomes[0];
           if (first.success && first.data) {
-            // 데모용 샘플 데이터 보강 (실제 반환 데이터가 비어있을 경우 대비)
-            const result: QueryResult = {
-              columns: [
-                { name: 'id', data_type: 'Integer', raw_type_name: 'INT', is_nullable: false, is_primary_key: true },
-                { name: 'name', data_type: 'Text', raw_type_name: 'VARCHAR(100)', is_nullable: false, is_primary_key: false },
-                { name: 'email', data_type: 'Text', raw_type_name: 'VARCHAR(255)', is_nullable: true, is_primary_key: false },
-                { name: 'extra_info', data_type: 'Json', raw_type_name: 'JSONB', is_nullable: true, is_primary_key: false },
-                { name: 'status', data_type: 'Text', raw_type_name: 'VARCHAR(20)', is_nullable: false, is_primary_key: false },
-              ],
-              rows: [
-                {
-                  values: [
-                    { type: 'Int', value: 101 },
-                    { type: 'Text', value: '홍길동' },
-                    { type: 'Text', value: 'hong@example.com' },
-                    { type: 'Json', value: { theme: 'dark', roles: ['admin', 'dev'], login_count: 42 } },
-                    { type: 'Text', value: 'ACTIVE' },
-                  ],
-                },
-                {
-                  values: [
-                    { type: 'Int', value: 102 },
-                    { type: 'Text', value: '이순신' },
-                    { type: 'Text', value: 'lee@example.com' },
-                    { type: 'Json', value: { theme: 'light', roles: ['user'], login_count: 12 } },
-                    { type: 'Text', value: 'ACTIVE' },
-                  ],
-                },
-                {
-                  values: [
-                    { type: 'Int', value: 103 },
-                    { type: 'Text', value: '강감찬' },
-                    { type: 'Text', value: 'kang@example.com' },
-                    { type: 'Json', value: { theme: 'system', roles: ['guest'], login_count: 1 } },
-                    { type: 'Text', value: 'INACTIVE' },
-                  ],
-                },
-              ],
-              total_rows: 3,
-              affected_rows: 0,
-              execution_time_ms: first.data.execution_time_ms || 4,
-            };
-            setQueryResult(result);
+            setQueryResult(first.data);
             setDirtyCells({});
+            setApplySql(null);
           } else {
             alert(`쿼리 실행 실패: ${first.error}`);
           }
@@ -244,7 +276,7 @@ export default function App() {
         alert(`멀티 DB 동시 쿼리 완료! 총 ${data.outcomes.length}개 대상 DB 결과 수집됨.`);
       }
     } catch (err) {
-      console.error('Multi DB execute error:', err);
+      console.error('Multi DB error:', err);
     } finally {
       setIsRunning(false);
     }
@@ -253,18 +285,32 @@ export default function App() {
   // 그리드 셀 변경 핸들러
   const handleCellChange = (rowIndex: number, colName: string, originalVal: DataValue, newVal: DataValue) => {
     const key = `${rowIndex}_${colName}`;
-    setDirtyCells((prev) => ({
-      ...prev,
+    const nextDirty = {
+      ...dirtyCells,
       [key]: { original: originalVal, current: newVal },
-    }));
+    };
+    setDirtyCells(nextDirty);
+
+    // 변경된 셀을 우측 패널의 선택값으로도 동기화
+    setSelectedCellData({ colName, value: newVal });
+
+    // 실시간으로 우측 패널의 Apply SQL 역생성 업데이트
+    triggerApplySqlGeneration(nextDirty);
   };
 
-  // Apply 버튼 클릭 시 역생성 SQL 요청
-  const handleApplyClick = async () => {
+  // 셀 클릭 시 우측 패널(JSON View / Script)과 실시간 연동
+  const handleSelectCell = (colName: string, value: DataValue) => {
+    setSelectedCellData({ colName, value });
+    if (!isRightPanelOpen) {
+      setIsRightPanelOpen(true);
+    }
+  };
+
+  // Apply SQL 역생성 요청
+  const triggerApplySqlGeneration = async (currentDirty: Record<string, { original: DataValue; current: DataValue }>) => {
     if (!queryResult) return;
 
-    // 변경된 셀들을 모아 RowDiff 구성
-    const changedCellsList = Object.entries(dirtyCells).map(([key, item]) => {
+    const changedCellsList = Object.entries(currentDirty).map(([key, item]) => {
       const [, colName] = key.split('_');
       return {
         column_name: colName,
@@ -273,12 +319,17 @@ export default function App() {
       };
     });
 
+    if (changedCellsList.length === 0) {
+      setApplySql(null);
+      return;
+    }
+
     const diff: RowDiff = {
       table_name: 'users',
       schema_name: 'public',
       action: 'Update',
       primary_keys: {
-        id: queryResult.rows[0].values[0], // PK: id=101
+        id: queryResult.rows[0].values[0],
       },
       changed_cells: changedCellsList,
       insert_values: {},
@@ -288,83 +339,98 @@ export default function App() {
       const res = await fetch('/api/grid/apply-sql', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          diff,
-          dialect: 'postgres',
-        }),
+        body: JSON.stringify({ diff, dialect: 'postgres' }),
       });
 
       if (res.ok) {
         const data = await res.json();
-        setApplyModal({
-          isOpen: true,
-          sql: data.sql,
-          error: data.error,
-        });
+        setApplySql(data.sql);
+        setApplyError(data.error);
       }
     } catch (err) {
-      console.error('Failed to generate apply SQL:', err);
+      console.error('Generate apply SQL failed:', err);
     }
   };
 
-  // 실제 Apply 적용 확정
-  const handleConfirmApply = () => {
-    alert('성공적으로 데이터베이스에 변경사항이 커밋되었습니다!');
-    setDirtyCells({});
-    setApplyModal({ isOpen: false, sql: null, error: null });
+  // Apply 버튼 클릭 시 모달 열기
+  const handleApplyClick = () => {
+    if (!applySql) {
+      triggerApplySqlGeneration(dirtyCells).then(() => setApplyModalOpen(true));
+    } else {
+      setApplyModalOpen(true);
+    }
   };
 
-  const primaryColor = currentConnection?.environment.primary_color || '#3b82f6';
+  // Apply 확정
+  const handleConfirmApply = () => {
+    alert('데이터베이스에 성공적으로 커밋되었습니다!');
+    setDirtyCells({});
+    setApplySql(null);
+    setApplyModalOpen(false);
+  };
+
   const isProduction = currentConnection?.environment.level === 'production';
+  const dirtyCount = Object.keys(dirtyCells).length;
 
   return (
-    <div className="flex flex-col h-screen w-screen bg-slate-950 font-sans text-slate-100 overflow-hidden">
-      {/* 1. 상단 네비게이션 툴바 */}
-      <Navbar
-        connections={connections}
-        currentConnection={currentConnection}
-        onSelectConnection={setCurrentConnection}
-        onRunQuery={handleRunQuery}
-        onOpenMultiDbModal={() => setMultiDbModalOpen(true)}
-        onFormatQuery={handleFormat}
-        onCheckVariables={handleCheckVariables}
-        isRunning={isRunning}
-      />
+    <div className="flex flex-col h-screen w-screen bg-jb-bg text-jb-text overflow-hidden font-sans select-none">
+      {/* 메인 3단 DataGrip 레이아웃: 좌측 사이드바 + 중앙 (에디터 & 결과 그리드) + 우측 인스펙터 패널 */}
+      <div className="flex-1 flex overflow-hidden">
+        {/* [1] 좌측 커넥션 & 스키마 트리 (Database Explorer) */}
+        <Sidebar
+          connections={connections}
+          currentConnection={currentConnection}
+          onSelectConnection={setCurrentConnection}
+          onTableDoubleClick={handleTableDoubleClick}
+        />
 
-      {/* 2. 메인 스플릿 뷰: 상단 SQL 에디터 / 하단 데이터 그리드 */}
-      <div className="flex-1 flex flex-col min-h-0">
-        {/* 상단: Monaco SQL 에디터 */}
-        <div className="h-[45%] flex flex-col min-h-[140px] border-b-2 border-slate-700">
-          <SqlEditor
-            value={sql}
-            onChange={setSql}
-            primaryColor={primaryColor}
-            onRunQuery={handleRunQuery}
-            onFormatQuery={handleFormat}
-          />
-        </div>
+        {/* [2] 중앙 에디터 및 하단 결과 영역 */}
+        <main className="flex-1 flex flex-col min-w-0 overflow-hidden">
+          {/* 중앙 상단: 쿼리 에디터 영역 */}
+          <div className="flex-1 min-h-[160px] overflow-hidden flex flex-col">
+            <EditorArea
+              sql={sql}
+              onSqlChange={setSql}
+              currentConnection={currentConnection}
+              onRunQuery={handleRunQuery}
+              onFormatQuery={handleFormat}
+              onCheckVariables={handleCheckVariables}
+              onOpenMultiDbModal={() => setMultiDbModalOpen(true)}
+              isRunning={isRunning}
+            />
+          </div>
 
-        {/* 하단: 데이터 그리드 및 결과창 */}
-        <div className="h-[55%] flex flex-col min-h-0 bg-slate-900">
-          <DataGrid
+          {/* 중앙 하단: 추가 정보 및 데이터 그리드 (Services / Result 1) */}
+          <BottomPanel
             data={queryResult}
-            dirtyCells={dirtyCells}
             onCellChange={handleCellChange}
-            onOpenJsonView={(data, title) => setJsonModal({ isOpen: true, data, title })}
+            dirtyCells={dirtyCells}
+            onSelectCell={handleSelectCell}
             onApplyClick={handleApplyClick}
             tableName="users"
           />
-        </div>
+        </main>
+
+        {/* [3] 우측: 스크립트 및 JSON-VIEW 인스펙터 패널 */}
+        <RightPanel
+          isOpen={isRightPanelOpen}
+          onToggle={() => setIsRightPanelOpen(!isRightPanelOpen)}
+          selectedCellData={selectedCellData}
+          applySql={applySql}
+          applyError={applyError}
+          onExecuteApply={handleConfirmApply}
+          isProduction={isProduction}
+        />
       </div>
 
-      {/* 3. 모달 레이어들 */}
-      <JsonModal
-        isOpen={jsonModal.isOpen}
-        onClose={() => setJsonModal({ ...jsonModal, isOpen: false })}
-        data={jsonModal.data}
-        title={jsonModal.title}
+      {/* [4] 최하단 DataGrip Status Bar */}
+      <StatusBar
+        currentConnection={currentConnection}
+        queryResult={queryResult}
+        dirtyCount={dirtyCount}
       />
 
+      {/* 팝업 모달들 */}
       <VariableModal
         isOpen={variableModal.isOpen}
         onClose={() => setVariableModal({ ...variableModal, isOpen: false })}
@@ -373,10 +439,10 @@ export default function App() {
       />
 
       <ApplyModal
-        isOpen={applyModal.isOpen}
-        onClose={() => setApplyModal({ ...applyModal, isOpen: false })}
-        sql={applyModal.sql}
-        error={applyModal.error}
+        isOpen={applyModalOpen}
+        onClose={() => setApplyModalOpen(false)}
+        sql={applySql}
+        error={applyError}
         isProduction={isProduction}
         onConfirm={handleConfirmApply}
       />
