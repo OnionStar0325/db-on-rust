@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { X, Copy, Check } from 'lucide-react';
+import { useI18n } from '../i18n';
 
 interface JsonModalProps {
   isOpen: boolean;
@@ -9,6 +10,7 @@ interface JsonModalProps {
 }
 
 export const JsonModal: React.FC<JsonModalProps> = ({ isOpen, onClose, data, title = 'JSON Viewer' }) => {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
 
   if (!isOpen) return null;
@@ -28,7 +30,7 @@ export const JsonModal: React.FC<JsonModalProps> = ({ isOpen, onClose, data, tit
       <div className="bg-slate-800 border border-slate-700 rounded-lg w-full max-w-3xl max-h-[80vh] flex flex-col shadow-2xl">
         <div className="flex items-center justify-between px-4 py-3 border-b border-slate-700 bg-slate-850">
           <div className="flex items-center space-x-2">
-            <span className="text-sm font-semibold text-blue-400">JSON VIEW</span>
+            <span className="text-sm font-semibold text-blue-400">{t('json.title')}</span>
             <span className="text-xs text-slate-400">({title})</span>
           </div>
           <div className="flex items-center space-x-2">
@@ -37,7 +39,7 @@ export const JsonModal: React.FC<JsonModalProps> = ({ isOpen, onClose, data, tit
               className="flex items-center space-x-1 px-2.5 py-1 text-xs bg-slate-700 hover:bg-slate-600 rounded text-slate-200 transition"
             >
               {copied ? <Check className="w-3.5 h-3.5 text-green-400" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copied ? '복사됨' : '복사'}</span>
+              <span>{copied ? t('common.copied') : t('common.copy')}</span>
             </button>
             <button
               onClick={onClose}

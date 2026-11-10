@@ -1,10 +1,13 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Editor, { OnMount } from '@monaco-editor/react';
+import { dbKindFromUrl } from '../utils/dbKind';
 
 interface SqlEditorProps {
   value: string;
   onChange: (value: string) => void;
   primaryColor?: string;
+  /** 구문/스키마 검사에 사용할 접속 URL */
+  connectionUrl?: string;
   onRunQuery?: () => void;
   onFormatQuery?: () => void;
 }
@@ -13,13 +16,64 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
   value,
   onChange,
   primaryColor = '#3b82f6',
+  connectionUrl,
   onRunQuery,
   onFormatQuery,
 }) => {
   const editorRef = useRef<any>(null);
+  const monacoRef = useRef<any>(null);
+  const [ready, setReady] = useState(false);
+
+  // 입력이 멈추면(400ms) 서버에서 구문/스키마 검사 → 붉은 구불선 마커 표시
+  useEffect(() => {
+    if (!ready) return;
+    const monaco = monacoRef.current;
+    const model = editorRef.current?.getModel();
+    if (!monaco || !model) return;
+
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch('/api/sql/validate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sql: value,
+            kind: connectionUrl ? dbKindFromUrl(connectionUrl) : 'custom',
+            connection_url: connectionUrl ?? null,
+          }),
+          signal: controller.signal,
+        });
+        if (!res.ok) return;
+        const data: { markers: { line: number; start_col: number; end_col: number; message: string }[] } =
+          await res.json();
+        monaco.editor.setModelMarkers(
+          model,
+          'sql-validator',
+          data.markers.map((m) => ({
+            severity: monaco.MarkerSeverity.Error, // 붉은 구불선
+            message: m.message,
+            startLineNumber: m.line,
+            startColumn: m.start_col,
+            endLineNumber: m.line,
+            endColumn: Math.max(m.end_col, m.start_col + 1),
+          })),
+        );
+      } catch {
+        // 취소/네트워크 오류: 기존 마커 유지
+      }
+    }, 400);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [value, connectionUrl, ready]);
 
   const handleEditorDidMount: OnMount = (editor, monaco) => {
     editorRef.current = editor;
+    monacoRef.current = monaco;
+    setReady(true);
 
     // F5 또는 Ctrl+Enter 로 쿼리 실행
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {

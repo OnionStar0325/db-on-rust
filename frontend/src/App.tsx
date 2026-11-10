@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { EditorArea } from './components/EditorArea';
 import { RightPanel } from './components/RightPanel';
@@ -7,9 +7,14 @@ import { StatusBar } from './components/StatusBar';
 import { VariableModal } from './components/VariableModal';
 import { ApplyModal } from './components/ApplyModal';
 import { MultiDbQueryModal } from './components/MultiDbQueryModal';
+import { DataSourceModal, DataSourceInput } from './components/DataSourceModal';
+import { ResizeHandle } from './components/ResizeHandle';
+import { useI18n } from './i18n';
+import { dbKindFromUrl } from './utils/dbKind';
 import { ConnectionProfile, QueryResult, DataValue, DatabaseKind, RowDiff } from './types';
 
 export default function App() {
+  const { t } = useI18n();
   const [connections, setConnections] = useState<ConnectionProfile[]>([]);
   const [currentConnection, setCurrentConnection] = useState<ConnectionProfile | null>(null);
 
@@ -39,6 +44,63 @@ export default function App() {
 
   const [applyModalOpen, setApplyModalOpen] = useState<boolean>(false);
   const [multiDbModalOpen, setMultiDbModalOpen] = useState<boolean>(false);
+
+  // 패널 크기 (px)
+  const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
+  const [sidebarW, setSidebarW] = useState<number>(256);
+  const [rightW, setRightW] = useState<number>(320);
+  const [bottomH, setBottomH] = useState<number>(256);
+  const dragStart = useRef({ sidebarW: 256, rightW: 320, bottomH: 256 });
+
+  // Data Source 생성/수정 모달
+  const [dsModal, setDsModal] = useState<{ isOpen: boolean; editing: ConnectionProfile | null }>({
+    isOpen: false,
+    editing: null,
+  });
+
+  const handleSaveDataSource = async (input: DataSourceInput, id: string | null): Promise<ConnectionProfile | string> => {
+    try {
+      const res = await fetch(id ? `/api/connections/${id}` : '/api/connections', {
+        method: id ? 'PUT' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      });
+      if (!res.ok) return (await res.text()) || t('ds.errSave', { status: res.status });
+      const saved: ConnectionProfile = await res.json();
+      setConnections((prev) => (id ? prev.map((c) => (c.id === saved.id ? saved : c)) : [...prev, saved]));
+      if (!id || currentConnection?.id === id) setCurrentConnection(saved);
+      return saved;
+    } catch (err) {
+      return String(err);
+    }
+  };
+
+  const handleDeleteDataSource = async (id: string) => {
+    const res = await fetch(`/api/connections/${id}`, { method: 'DELETE' });
+    if (res.ok) {
+      const rest = connections.filter((c) => c.id !== id);
+      setConnections(rest);
+      if (currentConnection?.id === id) setCurrentConnection(rest[0] ?? null);
+    }
+  };
+
+  // 접속 테스트: 기존 execute API로 경량 쿼리 실행
+  const handleTestDataSource = async (kind: DatabaseKind, url: string): Promise<string | null> => {
+    const sql = kind === 'oracle' ? 'SELECT 1 FROM DUAL' : 'SELECT 1';
+    try {
+      const res = await fetch('/api/query/execute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targets: [{ id: 'test', kind, connection_url: url, sql }] }),
+      });
+      if (!res.ok) return t('ds.errServer', { status: res.status });
+      const data = await res.json();
+      const o = data.outcomes?.[0];
+      return o?.success ? null : o?.error ?? t('ds.errUnknown');
+    } catch (err) {
+      return String(err);
+    }
+  };
 
   // 초기 접속 프로필 로드
   useEffect(() => {
@@ -163,7 +225,7 @@ export default function App() {
         if (data.variables && data.variables.length > 0) {
           setVariableModal({ isOpen: true, variables: data.variables });
         } else {
-          alert('감지된 바인딩 변수가 없습니다. (:var, $var, #{var} 지원)');
+          alert(t('app.noVariables'));
         }
       }
     } catch (err) {
@@ -196,20 +258,13 @@ export default function App() {
     executeActualQuery();
   };
 
-  const executeActualQuery = async () => {
+  // variables: 변수 바인딩 모달에서 입력한 값 (변수명 → 값)
+  const executeActualQuery = async (variables: Record<string, string> = {}) => {
     if (!currentConnection) return;
     setIsRunning(true);
 
     try {
-      const dbKind: DatabaseKind = currentConnection.connection_url.startsWith('sqlite')
-        ? 'sqlite'
-        : currentConnection.connection_url.startsWith('postgres')
-        ? 'postgres'
-        : currentConnection.connection_url.startsWith('mysql')
-        ? 'mysql'
-        : currentConnection.connection_url.startsWith('oracle')
-        ? 'oracle'
-        : 'mssql';
+      const dbKind: DatabaseKind = dbKindFromUrl(currentConnection.connection_url);
 
       const res = await fetch('/api/query/execute', {
         method: 'POST',
@@ -221,6 +276,7 @@ export default function App() {
               kind: dbKind,
               connection_url: currentConnection.connection_url,
               sql,
+              variables,
             },
           ],
         }),
@@ -235,7 +291,7 @@ export default function App() {
             setDirtyCells({});
             setApplySql(null);
           } else {
-            alert(`쿼리 실행 실패: ${first.error}`);
+            alert(t('app.queryFailed', { error: first.error }));
           }
         }
       }
@@ -252,15 +308,7 @@ export default function App() {
     try {
       const targets = selectedIds.map((id) => {
         const c = connections.find((conn) => conn.id === id)!;
-        const kind: DatabaseKind = c.connection_url.startsWith('sqlite')
-          ? 'sqlite'
-          : c.connection_url.startsWith('postgres')
-          ? 'postgres'
-          : c.connection_url.startsWith('mysql')
-          ? 'mysql'
-          : c.connection_url.startsWith('oracle')
-          ? 'oracle'
-          : 'mssql';
+        const kind: DatabaseKind = dbKindFromUrl(c.connection_url);
         return {
           id: c.id,
           kind,
@@ -277,7 +325,7 @@ export default function App() {
 
       if (res.ok) {
         const data = await res.json();
-        alert(`멀티 DB 동시 쿼리 완료! 총 ${data.outcomes.length}개 대상 DB 결과 수집됨.`);
+        alert(t('app.multiDone', { n: data.outcomes.length }));
       }
     } catch (err) {
       console.error('Multi DB error:', err);
@@ -367,7 +415,7 @@ export default function App() {
 
   // Apply 확정
   const handleConfirmApply = () => {
-    alert('데이터베이스에 성공적으로 커밋되었습니다!');
+    alert(t('app.applyDone'));
     setDirtyCells({});
     setApplySql(null);
     setApplyModalOpen(false);
@@ -381,11 +429,20 @@ export default function App() {
       {/* 메인 3단 DataGrip 레이아웃: 좌측 사이드바 + 중앙 (에디터 & 결과 그리드) + 우측 인스펙터 패널 */}
       <div className="flex-1 flex overflow-hidden">
         {/* [1] 좌측 커넥션 & 스키마 트리 (Database Explorer) */}
-        <Sidebar
-          connections={connections}
-          currentConnection={currentConnection}
-          onSelectConnection={setCurrentConnection}
-          onTableDoubleClick={handleTableDoubleClick}
+        <div style={{ width: sidebarW }} className="shrink-0 h-full">
+          <Sidebar
+            connections={connections}
+            currentConnection={currentConnection}
+            onSelectConnection={setCurrentConnection}
+            onTableDoubleClick={handleTableDoubleClick}
+            onAddConnection={() => setDsModal({ isOpen: true, editing: null })}
+            onEditConnection={(c) => setDsModal({ isOpen: true, editing: c })}
+          />
+        </div>
+        <ResizeHandle
+          direction="horizontal"
+          onDragStart={() => (dragStart.current.sidebarW = sidebarW)}
+          onDrag={(d) => setSidebarW(clamp(dragStart.current.sidebarW + d, 160, 600))}
         />
 
         {/* [2] 중앙 에디터 및 하단 결과 영역 */}
@@ -405,26 +462,42 @@ export default function App() {
           </div>
 
           {/* 중앙 하단: 추가 정보 및 데이터 그리드 (Services / Result 1) */}
-          <BottomPanel
-            data={queryResult}
-            onCellChange={handleCellChange}
-            dirtyCells={dirtyCells}
-            onSelectCell={handleSelectCell}
-            onApplyClick={handleApplyClick}
-            tableName="users"
+          <ResizeHandle
+            direction="vertical"
+            onDragStart={() => (dragStart.current.bottomH = bottomH)}
+            onDrag={(d) => setBottomH(clamp(dragStart.current.bottomH - d, 100, window.innerHeight - 200))}
           />
+          <div style={{ height: bottomH }} className="shrink-0">
+            <BottomPanel
+              data={queryResult}
+              onCellChange={handleCellChange}
+              dirtyCells={dirtyCells}
+              onSelectCell={handleSelectCell}
+              onApplyClick={handleApplyClick}
+              tableName="users"
+            />
+          </div>
         </main>
 
         {/* [3] 우측: 스크립트 및 JSON-VIEW 인스펙터 패널 */}
-        <RightPanel
-          isOpen={isRightPanelOpen}
-          onToggle={() => setIsRightPanelOpen(!isRightPanelOpen)}
-          selectedCellData={selectedCellData}
-          applySql={applySql}
-          applyError={applyError}
-          onExecuteApply={handleConfirmApply}
-          isProduction={isProduction}
-        />
+        {isRightPanelOpen && (
+          <ResizeHandle
+            direction="horizontal"
+            onDragStart={() => (dragStart.current.rightW = rightW)}
+            onDrag={(d) => setRightW(clamp(dragStart.current.rightW - d, 220, 800))}
+          />
+        )}
+        <div style={isRightPanelOpen ? { width: rightW } : undefined} className="shrink-0 h-full">
+          <RightPanel
+            isOpen={isRightPanelOpen}
+            onToggle={() => setIsRightPanelOpen(!isRightPanelOpen)}
+            selectedCellData={selectedCellData}
+            applySql={applySql}
+            applyError={applyError}
+            onExecuteApply={handleConfirmApply}
+            isProduction={isProduction}
+          />
+        </div>
       </div>
 
       {/* [4] 최하단 DataGrip Status Bar */}
@@ -439,7 +512,7 @@ export default function App() {
         isOpen={variableModal.isOpen}
         onClose={() => setVariableModal({ ...variableModal, isOpen: false })}
         variables={variableModal.variables}
-        onConfirm={executeActualQuery}
+        onConfirm={(values) => executeActualQuery(values)}
       />
 
       <ApplyModal
@@ -449,6 +522,17 @@ export default function App() {
         error={applyError}
         isProduction={isProduction}
         onConfirm={handleConfirmApply}
+      />
+
+      <DataSourceModal
+        isOpen={dsModal.isOpen}
+        connections={connections}
+        initial={dsModal.editing}
+        onClose={() => setDsModal({ isOpen: false, editing: null })}
+        onSave={handleSaveDataSource}
+        onDelete={handleDeleteDataSource}
+        onTest={handleTestDataSource}
+        onConnect={setCurrentConnection}
       />
 
       <MultiDbQueryModal

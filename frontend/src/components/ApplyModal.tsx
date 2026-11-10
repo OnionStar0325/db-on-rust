@@ -1,5 +1,6 @@
 import React from 'react';
 import { X, CheckCircle, AlertTriangle } from 'lucide-react';
+import { useI18n } from '../i18n';
 
 interface ApplyModalProps {
   isOpen: boolean;
@@ -18,6 +19,7 @@ export const ApplyModal: React.FC<ApplyModalProps> = ({
   isProduction = false,
   onConfirm,
 }) => {
+  const { t } = useI18n();
   if (!isOpen) return null;
 
   return (
@@ -26,7 +28,7 @@ export const ApplyModal: React.FC<ApplyModalProps> = ({
         <div className="flex items-center justify-between px-4 py-3 border-b border-slate-700 bg-slate-850">
           <div className="flex items-center space-x-2">
             <CheckCircle className="w-4 h-4 text-emerald-400" />
-            <h3 className="text-sm font-semibold text-slate-100">그리드 변경 사항 적용 (Apply SQL)</h3>
+            <h3 className="text-sm font-semibold text-slate-100">{t('apply.title')}</h3>
           </div>
           <button onClick={onClose} className="p-1 text-slate-400 hover:text-white rounded hover:bg-slate-700">
             <X className="w-4 h-4" />
@@ -38,14 +40,14 @@ export const ApplyModal: React.FC<ApplyModalProps> = ({
             <div className="flex items-start space-x-2 p-3 bg-red-950/60 border border-red-700/60 rounded text-red-200 text-xs">
               <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
               <div>
-                <strong className="font-bold text-red-300">운영 환경(Production) 경고:</strong>
-                <p>실제 운영 데이터베이스에 변경 사항이 즉시 적용됩니다. 생성된 SQL을 꼼꼼히 확인하세요.</p>
+                <strong className="font-bold text-red-300">{t('apply.prodTitle')}</strong>
+                <p>{t('apply.prodBody')}</p>
               </div>
             </div>
           )}
 
           <p className="text-xs text-slate-400">
-            그리드에서 편집된 셀을 바탕으로 역생성된 SQL 문입니다. 확인 후 적용 버튼을 누르면 데이터베이스에 반영됩니다.
+            {t('apply.desc')}
           </p>
 
           {error ? (
@@ -54,7 +56,7 @@ export const ApplyModal: React.FC<ApplyModalProps> = ({
             </div>
           ) : (
             <div className="p-3 bg-slate-900 border border-slate-700 rounded font-mono text-xs text-blue-300 overflow-x-auto select-text max-h-48">
-              <pre>{sql || '생성된 SQL이 없습니다.'}</pre>
+              <pre>{sql || t('apply.empty')}</pre>
             </div>
           )}
         </div>
@@ -64,7 +66,7 @@ export const ApplyModal: React.FC<ApplyModalProps> = ({
             onClick={onClose}
             className="px-3 py-1.5 text-xs bg-slate-700 hover:bg-slate-600 rounded text-slate-300 transition"
           >
-            취소
+            {t('common.cancel')}
           </button>
           <button
             onClick={onConfirm}
@@ -73,7 +75,7 @@ export const ApplyModal: React.FC<ApplyModalProps> = ({
               isProduction ? 'bg-red-600 hover:bg-red-500' : 'bg-emerald-600 hover:bg-emerald-500'
             } disabled:opacity-50 disabled:cursor-not-allowed`}
           >
-            {isProduction ? '위험 확인 및 적용' : '데이터베이스에 적용'}
+            {isProduction ? t('apply.confirmProd') : t('apply.confirm')}
           </button>
         </div>
       </div>

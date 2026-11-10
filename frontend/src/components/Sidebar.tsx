@@ -8,15 +8,19 @@ import {
   Folder,
   RefreshCw,
   Plus,
-  Server
+  Server,
+  Pencil
 } from 'lucide-react';
 import { ConnectionProfile } from '../types';
+import { useI18n } from '../i18n';
 
 interface SidebarProps {
   connections: ConnectionProfile[];
   currentConnection: ConnectionProfile | null;
   onSelectConnection: (conn: ConnectionProfile) => void;
   onTableDoubleClick: (tableName: string) => void;
+  onAddConnection: () => void;
+  onEditConnection: (conn: ConnectionProfile) => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -24,7 +28,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   currentConnection,
   onSelectConnection,
   onTableDoubleClick,
+  onAddConnection,
+  onEditConnection,
 }) => {
+  const { t } = useI18n();
   const [expandedNodes, setExpandedNodes] = useState<Record<string, boolean>>({
     'schemas': true,
     'tables': true,
@@ -65,18 +72,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
   ];
 
   return (
-    <aside className="w-64 bg-jb-panel border-r border-jb-border flex flex-col h-full select-none text-xs">
+    <aside className="w-full bg-jb-panel border-r border-jb-border flex flex-col h-full select-none text-xs">
       {/* 사이드바 헤더 (Database Explorer) */}
       <div className="h-9 px-3 flex items-center justify-between border-b border-jb-border bg-jb-header font-medium text-jb-text">
         <div className="flex items-center space-x-1.5">
           <Database className="w-4 h-4 text-jb-accent" />
-          <span className="font-semibold tracking-tight text-xs">Database Explorer</span>
+          <span className="font-semibold tracking-tight text-xs">{t('sidebar.title')}</span>
         </div>
         <div className="flex items-center space-x-1 text-jb-muted">
-          <button title="새 접속 추가" className="p-1 hover:text-jb-text hover:bg-jb-hover rounded">
+          <button title={t('sidebar.addDataSource')} onClick={onAddConnection} className="p-1 hover:text-jb-text hover:bg-jb-hover rounded">
             <Plus className="w-3.5 h-3.5" />
           </button>
-          <button title="새로고침" className="p-1 hover:text-jb-text hover:bg-jb-hover rounded">
+          <button title={t('sidebar.refresh')} className="p-1 hover:text-jb-text hover:bg-jb-hover rounded">
             <RefreshCw className="w-3.5 h-3.5" />
           </button>
         </div>
@@ -85,15 +92,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* 접속 목록 셀렉터 */}
       <div className="p-2 border-b border-jb-border bg-jb-panel">
         <label className="text-[10px] text-jb-muted font-semibold uppercase tracking-wider block mb-1">
-          Active Data Source
+          {t('sidebar.activeDataSource')}
         </label>
+        <div className="flex items-center space-x-1">
         <select
           value={currentConnection?.id || ''}
           onChange={(e) => {
             const found = connections.find((c) => c.id === e.target.value);
             if (found) onSelectConnection(found);
           }}
-          className="w-full bg-jb-bg border border-jb-border text-jb-text text-xs rounded px-2 py-1.5 focus:outline-none focus:border-jb-accent font-mono truncate"
+          className="flex-1 min-w-0 bg-jb-bg border border-jb-border text-jb-text text-xs rounded px-2 py-1.5 focus:outline-none focus:border-jb-accent font-mono truncate"
         >
           {connections.map((c) => (
             <option key={c.id} value={c.id}>
@@ -101,6 +109,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </option>
           ))}
         </select>
+          <button
+            title={t('sidebar.editDataSource')}
+            disabled={!currentConnection}
+            onClick={() => currentConnection && onEditConnection(currentConnection)}
+            className="p-1.5 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded disabled:opacity-40"
+          >
+            <Pencil className="w-3.5 h-3.5" />
+          </button>
+        </div>
 
         {currentConnection && (
           <div className="mt-1.5 flex items-center justify-between text-[11px] text-jb-muted">

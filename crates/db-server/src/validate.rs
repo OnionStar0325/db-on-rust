@@ -1,0 +1,436 @@
+//! SQL 구문/의미 검사. 에디터에 붉은 구불선으로 표시할 마커(라인/컬럼 범위)를 만든다.
+//!
+//! 1) sqlparser 로 구문 오류(위치에 맞지 않는 키워드 등)를 탐지
+//! 2) 구문 오류가 있으면 키워드 오타("FORM" → FROM)를 별도 탐지
+//! 3) 구문이 정상이면 스키마(테이블/컬럼) 존재 여부를 검증
+
+use serde::Serialize;
+use sqlparser::ast::{
+    Expr, Ident, ObjectName, Query, SelectItem, SetExpr, Statement, TableFactor, Visit, Visitor,
+};
+use sqlparser::dialect::{
+    Dialect, GenericDialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect,
+};
+use sqlparser::parser::Parser;
+use sqlparser::tokenizer::{Token, Tokenizer};
+use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
+
+use db_core::DatabaseKind;
+
+/// 테이블명(소문자) → 컬럼명 목록(소문자)
+pub type Schema = HashMap<String, HashSet<String>>;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Marker {
+    pub line: u64,
+    pub start_col: u64,
+    /// exclusive
+    pub end_col: u64,
+    pub message: String,
+}
+
+const KEYWORDS: &[&str] = &[
+    "SELECT", "FROM", "WHERE", "GROUP", "ORDER", "HAVING", "LIMIT", "OFFSET", "JOIN", "INNER",
+    "LEFT", "RIGHT", "OUTER", "CROSS", "UNION", "DISTINCT", "INSERT", "INTO", "VALUES", "UPDATE",
+    "DELETE", "CREATE", "TABLE", "BETWEEN", "LIKE", "NULL", "EXISTS", "WITH",
+];
+
+fn dialect_for(kind: DatabaseKind) -> Box<dyn Dialect> {
+    match kind {
+        DatabaseKind::Sqlite => Box::new(SQLiteDialect {}),
+        DatabaseKind::Postgres => Box::new(PostgreSqlDialect {}),
+        DatabaseKind::Mysql => Box::new(MySqlDialect {}),
+        DatabaseKind::Mssql => Box::new(MsSqlDialect {}),
+        _ => Box::new(GenericDialect {}),
+    }
+}
+
+pub fn validate(sql: &str, kind: DatabaseKind, schema: Option<&Schema>) -> Vec<Marker> {
+    if sql.trim().is_empty() {
+        return vec![];
+    }
+    let dialect = dialect_for(kind);
+
+    match Parser::parse_sql(dialect.as_ref(), sql) {
+        Ok(statements) => match schema {
+            Some(schema) => check_schema(&statements, schema, kind),
+            None => vec![],
+        },
+        Err(err) => syntax_markers(sql, dialect.as_ref(), &err.to_string(), schema),
+    }
+}
+
+// ---------------------------------------------------------------- 구문 오류
+
+fn syntax_markers(
+    sql: &str,
+    dialect: &dyn Dialect,
+    err_msg: &str,
+    schema: Option<&Schema>,
+) -> Vec<Marker> {
+    // 1) 키워드 오타 우선 탐지
+    let typos = keyword_typos(sql, dialect, schema);
+    if !typos.is_empty() {
+        return typos;
+    }
+
+    // 2) 일반 구문 오류: "... at Line: 1, Column: 5"
+    let (line, col) = parse_location(err_msg).unwrap_or((1, 1));
+    let (start, end) = word_range_at(sql, line, col);
+    let message = err_msg
+        .trim_start_matches("sql parser error: ")
+        .split(" at Line:")
+        .next()
+        .unwrap_or(err_msg)
+        .to_string();
+    vec![Marker { line, start_col: start, end_col: end, message }]
+}
+
+fn parse_location(msg: &str) -> Option<(u64, u64)> {
+    let re = regex::Regex::new(r"Line: (\d+), Column: (\d+)").ok()?;
+    let caps = re.captures(msg)?;
+    Some((caps[1].parse().ok()?, caps[2].parse().ok()?))
+}
+
+/// (line, col) 위치의 단어 범위를 [start, end) 로 반환. 단어가 아니면 1글자.
+fn word_range_at(sql: &str, line: u64, col: u64) -> (u64, u64) {
+    let text = sql.lines().nth(line.saturating_sub(1) as usize).unwrap_or("");
+    let chars: Vec<char> = text.chars().collect();
+    let start = (col.saturating_sub(1)) as usize;
+    if start >= chars.len() {
+        return (col.max(1), col.max(1) + 1);
+    }
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut end = start;
+    if is_word(chars[start]) {
+        while end < chars.len() && is_word(chars[end]) {
+            end += 1;
+        }
+    } else {
+        end += 1;
+    }
+    (start as u64 + 1, end as u64 + 1)
+}
+
+fn keyword_typos(sql: &str, dialect: &dyn Dialect, schema: Option<&Schema>) -> Vec<Marker> {
+    let Ok(tokens) = Tokenizer::new(dialect, sql).tokenize_with_location() else {
+        return vec![];
+    };
+
+    let known: HashSet<String> = schema
+        .map(|s| {
+            s.iter()
+                .flat_map(|(t, cols)| std::iter::once(t.clone()).chain(cols.iter().cloned()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut out = Vec::new();
+    let mut prev_is_dot = false;
+    for tok in &tokens {
+        let is_dot = matches!(tok.token, Token::Period);
+        if let Token::Word(w) = &tok.token {
+            if w.quote_style.is_none() && !prev_is_dot && w.value.len() >= 3 {
+                let upper = w.value.to_uppercase();
+                let lower = w.value.to_lowercase();
+                if !KEYWORDS.contains(&upper.as_str()) && !known.contains(&lower) {
+                    let max_dist = if w.value.len() <= 4 { 1 } else { 2 };
+                    let best = KEYWORDS
+                        .iter()
+                        .map(|k| (*k, levenshtein(&upper, k)))
+                        .filter(|(_, d)| *d > 0 && *d <= max_dist)
+                        .min_by_key(|(_, d)| *d);
+                    if let Some((kw, _)) = best {
+                        out.push(Marker {
+                            line: tok.span.start.line,
+                            start_col: tok.span.start.column,
+                            end_col: tok.span.end.column,
+                            message: format!("Unknown keyword '{}'. Did you mean {}?", w.value, kw),
+                        });
+                    }
+                }
+            }
+        }
+        if !matches!(tok.token, Token::Whitespace(_)) {
+            prev_is_dot = is_dot;
+        }
+    }
+    out
+}
+
+/// 인접 문자 전치(FORM ↔ FROM)를 1회로 치는 편집 거리 (optimal string alignment)
+fn levenshtein(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for i in 0..=a.len() {
+        d[i][0] = i;
+    }
+    for j in 0..=b.len() {
+        d[0][j] = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let cost = if a[i - 1] == b[j - 1] { 0 } else { 1 };
+            d[i][j] = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
+            }
+        }
+    }
+    d[a.len()][b.len()]
+}
+
+// ---------------------------------------------------------------- 스키마 검증
+
+#[derive(Default)]
+struct Collector {
+    /// 쿼리 내 CTE 이름
+    ctes: HashSet<String>,
+    /// SELECT 별칭 (ORDER BY 등에서 참조 가능)
+    select_aliases: HashSet<String>,
+    /// (alias_or_name, Some(table)) — 실제 테이블 참조
+    scope: Vec<(String, Option<String>)>,
+    /// 서브쿼리/CTE/테이블 함수 등 컬럼 해석이 불가능한 소스 존재 여부
+    unresolved: bool,
+    tables: Vec<ObjectName>,
+    idents: Vec<Vec<Ident>>,
+}
+
+fn last_ident(name: &ObjectName) -> Option<&Ident> {
+    name.0.last().and_then(|p| p.as_ident())
+}
+
+impl Visitor for Collector {
+    type Break = ();
+
+    fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+        if let Some(with) = &query.with {
+            for cte in &with.cte_tables {
+                self.ctes.insert(cte.alias.name.value.to_lowercase());
+            }
+        }
+        collect_aliases(&query.body, &mut self.select_aliases);
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_table_factor(&mut self, tf: &TableFactor) -> ControlFlow<()> {
+        match tf {
+            TableFactor::Table { name, alias, .. } => {
+                if let Some(id) = last_ident(name) {
+                    let table = id.value.to_lowercase();
+                    let key = alias
+                        .as_ref()
+                        .map(|a| a.name.value.to_lowercase())
+                        .unwrap_or_else(|| table.clone());
+                    self.scope.push((key, Some(table)));
+                }
+            }
+            other => {
+                self.unresolved = true;
+                // 별칭은 스코프에 등록 (a.col 검증은 건너뜀)
+                if let TableFactor::Derived { alias: Some(a), .. } = other {
+                    self.scope.push((a.name.value.to_lowercase(), None));
+                }
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_relation(&mut self, name: &ObjectName) -> ControlFlow<()> {
+        self.tables.push(name.clone());
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+        match expr {
+            Expr::Identifier(id) => self.idents.push(vec![id.clone()]),
+            Expr::CompoundIdentifier(ids) => self.idents.push(ids.clone()),
+            _ => {}
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+fn collect_aliases(body: &SetExpr, out: &mut HashSet<String>) {
+    match body {
+        SetExpr::Select(sel) => {
+            for item in &sel.projection {
+                if let SelectItem::ExprWithAlias { alias, .. } = item {
+                    out.insert(alias.value.to_lowercase());
+                }
+            }
+        }
+        SetExpr::SetOperation { left, right, .. } => {
+            collect_aliases(left, out);
+            collect_aliases(right, out);
+        }
+        _ => {}
+    }
+}
+
+fn marker_for(id: &Ident, message: String) -> Option<Marker> {
+    let s = id.span;
+    if s.start.line == 0 {
+        return None;
+    }
+    Some(Marker {
+        line: s.start.line,
+        start_col: s.start.column,
+        end_col: s.end.column,
+        message,
+    })
+}
+
+const BUILTIN_IDENTS: &[&str] = &[
+    "true", "false", "null", "current_date", "current_time", "current_timestamp", "localtime",
+    "localtimestamp", "current_user", "session_user", "sysdate", "rowid", "rownum",
+];
+
+fn check_schema(statements: &[Statement], schema: &Schema, kind: DatabaseKind) -> Vec<Marker> {
+    let mut markers = Vec::new();
+
+    for stmt in statements {
+        // DDL 은 새 테이블/컬럼을 만들 수 있으므로 검증 대상에서 제외
+        if !matches!(
+            stmt,
+            Statement::Query(_) | Statement::Insert(_) | Statement::Update { .. } | Statement::Delete(_)
+        ) {
+            continue;
+        }
+
+        let mut c = Collector::default();
+        let _ = stmt.visit(&mut c);
+
+        // 1) 존재하지 않는 테이블
+        for name in &c.tables {
+            let Some(id) = last_ident(name) else { continue };
+            let lower = id.value.to_lowercase();
+            if c.ctes.contains(&lower) {
+                continue;
+            }
+            if !schema.contains_key(&lower) {
+                if let Some(m) = marker_for(id, format!("Unknown table '{}'", id.value)) {
+                    markers.push(m);
+                }
+            }
+        }
+
+        // 2) 존재하지 않는 컬럼
+        let known_scope: Vec<&(String, Option<String>)> =
+            c.scope.iter().filter(|(_, t)| t.is_some()).collect();
+
+        for ids in &c.idents {
+            let Some(last) = ids.last() else { continue };
+            // 따옴표 식별자는 문자열 리터럴일 수 있어 제외 (SQLite/MySQL)
+            if last.quote_style == Some('"') && matches!(kind, DatabaseKind::Sqlite | DatabaseKind::Mysql) {
+                continue;
+            }
+            let lname = last.value.to_lowercase();
+            if BUILTIN_IDENTS.contains(&lname.as_str()) {
+                continue;
+            }
+
+            if ids.len() == 1 {
+                if c.unresolved || known_scope.is_empty() || c.select_aliases.contains(&lname) {
+                    continue;
+                }
+                let found = known_scope.iter().any(|(_, t)| {
+                    t.as_ref()
+                        .and_then(|t| schema.get(t))
+                        .map(|cols| cols.contains(&lname))
+                        .unwrap_or(true) // 스키마에 없는 테이블은 위에서 이미 보고됨
+                });
+                if !found {
+                    if let Some(m) = marker_for(last, format!("Unknown column '{}'", last.value)) {
+                        markers.push(m);
+                    }
+                }
+            } else if ids.len() == 2 {
+                let qual = ids[0].value.to_lowercase();
+                let Some((_, table)) = c.scope.iter().find(|(k, _)| *k == qual) else {
+                    // 정의되지 않은 별칭/테이블 한정자 (서브쿼리가 있으면 건너뜀)
+                    if !c.unresolved && !c.ctes.contains(&qual) {
+                        if let Some(m) = marker_for(&ids[0], format!("Unknown table or alias '{}'", ids[0].value)) {
+                            markers.push(m);
+                        }
+                    }
+                    continue;
+                };
+                let Some(table) = table else { continue };
+                if let Some(cols) = schema.get(table) {
+                    if !cols.contains(&lname) {
+                        if let Some(m) = marker_for(
+                            last,
+                            format!("Unknown column '{}' in table '{}'", last.value, table),
+                        ) {
+                            markers.push(m);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 중복 제거
+    let mut seen = HashSet::new();
+    markers.retain(|m| seen.insert((m.line, m.start_col, m.end_col)));
+    markers
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn schema() -> Schema {
+        let mut s = Schema::new();
+        s.insert(
+            "users".into(),
+            ["id", "name", "email", "status"].iter().map(|c| c.to_string()).collect(),
+        );
+        s
+    }
+
+    fn msgs(sql: &str) -> Vec<String> {
+        validate(sql, DatabaseKind::Sqlite, Some(&schema()))
+            .into_iter()
+            .map(|m| m.message)
+            .collect()
+    }
+
+    #[test]
+    fn valid_query_has_no_markers() {
+        assert!(msgs("SELECT id, name FROM users u WHERE u.status = 'A' ORDER BY id").is_empty());
+    }
+
+    #[test]
+    fn keyword_typo() {
+        let m = msgs("SELECT id FORM users");
+        assert!(m[0].contains("FROM"), "{m:?}");
+    }
+
+    #[test]
+    fn misplaced_keyword() {
+        assert!(!msgs("SELECT FROM WHERE users").is_empty());
+    }
+
+    #[test]
+    fn unknown_table_and_column() {
+        assert_eq!(msgs("SELECT id FROM userz"), vec!["Unknown table 'userz'"]);
+        assert_eq!(msgs("SELECT nme FROM users"), vec!["Unknown column 'nme'"]);
+        assert_eq!(msgs("SELECT u.nme FROM users u"), vec!["Unknown column 'nme' in table 'users'"]);
+    }
+
+    #[test]
+    fn marker_position() {
+        let m = validate("SELECT nme\nFROM users", DatabaseKind::Sqlite, Some(&schema()));
+        assert_eq!((m[0].line, m[0].start_col, m[0].end_col), (1, 8, 11));
+    }
+
+    #[test]
+    fn alias_and_subquery_ok() {
+        assert!(msgs("SELECT cnt FROM (SELECT count(*) AS cnt FROM users) t").is_empty());
+        assert!(msgs("SELECT name AS n FROM users ORDER BY n").is_empty());
+    }
+}

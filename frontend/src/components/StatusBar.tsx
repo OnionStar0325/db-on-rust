@@ -1,6 +1,8 @@
 import React from 'react';
 import { Database, ShieldCheck, Clock, Layers } from 'lucide-react';
 import { ConnectionProfile, QueryResult } from '../types';
+import { LanguageSwitcher } from './LanguageSwitcher';
+import { useI18n } from '../i18n';
 
 interface StatusBarProps {
   currentConnection: ConnectionProfile | null;
@@ -13,6 +15,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   queryResult,
   dirtyCount,
 }) => {
+  const { t } = useI18n();
   const primaryColor = currentConnection?.environment.primary_color || '#3574f0';
   const envLevel = typeof currentConnection?.environment.level === 'string'
     ? currentConnection.environment.level.toUpperCase()
@@ -24,7 +27,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       <div className="flex items-center space-x-3">
         <div className="flex items-center space-x-1.5 text-jb-text font-semibold">
           <Database className="w-3.5 h-3.5 text-jb-accent" />
-          <span>{currentConnection?.name || 'No Connection'}</span>
+          <span>{currentConnection?.name || t('status.noConnection')}</span>
         </div>
 
         {currentConnection && (
@@ -41,7 +44,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
 
         <div className="flex items-center space-x-1 text-jb-muted">
           <ShieldCheck className="w-3 h-3 text-jb-success" />
-          <span>{currentConnection?.read_only ? 'READ-ONLY' : 'READ-WRITE'}</span>
+          <span>{currentConnection?.read_only ? t('status.readOnly') : t('status.readWrite')}</span>
         </div>
       </div>
 
@@ -49,7 +52,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       <div className="flex items-center space-x-3">
         {dirtyCount > 0 && (
           <span className="text-jb-warn font-semibold">
-            {dirtyCount} pending change(s)
+            {t('status.pending', { n: dirtyCount })}
           </span>
         )}
 
@@ -57,9 +60,11 @@ export const StatusBar: React.FC<StatusBarProps> = ({
           <div className="flex items-center space-x-1 text-jb-text">
             <Clock className="w-3 h-3 text-jb-muted" />
             <span>{queryResult.execution_time_ms} ms</span>
-            <span>({queryResult.total_rows} rows)</span>
+            <span>{t('status.rows', { n: queryResult.total_rows })}</span>
           </div>
         )}
+
+        <LanguageSwitcher />
 
         <div className="flex items-center space-x-1 text-jb-muted">
           <Layers className="w-3 h-3" />

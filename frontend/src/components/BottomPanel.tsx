@@ -11,6 +11,7 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { QueryResult, DataValue } from '../types';
+import { useI18n } from '../i18n';
 
 interface BottomPanelProps {
   data: QueryResult | null;
@@ -29,6 +30,7 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
   onApplyClick,
   tableName = 'users',
 }) => {
+  const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<'result' | 'console'>('result');
   const [editingCell, setEditingCell] = useState<{ row: number; col: number } | null>(null);
   const [editValue, setEditValue] = useState<string>('');
@@ -60,7 +62,7 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
   };
 
   return (
-    <div className="h-64 bg-jb-bg border-t border-jb-border flex flex-col select-none text-xs">
+    <div className="h-full bg-jb-bg border-t border-jb-border flex flex-col select-none text-xs">
       {/* 1. DataGrip 탭 헤더 */}
       <div className="h-8 bg-jb-header border-b border-jb-border flex items-center justify-between px-2">
         <div className="flex items-center space-x-1 h-full">
@@ -71,7 +73,7 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
             }`}
           >
             <Table2 className="w-3.5 h-3.5" />
-            <span>Result 1: {tableName}</span>
+            <span>{t('bottom.result', { table: tableName })}</span>
             {data && <span className="text-[10px] text-jb-muted font-mono">({data.total_rows})</span>}
           </button>
 
@@ -82,16 +84,16 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
             }`}
           >
             <Terminal className="w-3.5 h-3.5" />
-            <span>Console Output</span>
+            <span>{t('bottom.console')}</span>
           </button>
         </div>
 
         {/* 우측 결과 통계 */}
         {data && (
           <div className="flex items-center space-x-3 text-[11px] text-jb-muted font-mono">
-            <span>Rows: <strong className="text-jb-text">{data.total_rows}</strong></span>
+            <span>{t('bottom.rows')}: <strong className="text-jb-text">{data.total_rows}</strong></span>
             <span>|</span>
-            <span>Time: <strong className="text-jb-success">{data.execution_time_ms}ms</strong></span>
+            <span>{t('bottom.time')}: <strong className="text-jb-success">{data.execution_time_ms}ms</strong></span>
           </div>
         )}
       </div>
@@ -99,13 +101,13 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
       {/* 2. DataGrip 액션 툴바 */}
       <div className="h-7 bg-jb-panel border-b border-jb-border flex items-center justify-between px-2 text-[11px]">
         <div className="flex items-center space-x-1">
-          <button title="행 추가" className="p-1 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded">
+          <button title={t('bottom.addRow')} className="p-1 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded">
             <Plus className="w-3.5 h-3.5" />
           </button>
-          <button title="선택 행 삭제" className="p-1 text-jb-muted hover:text-jb-error hover:bg-jb-hover rounded">
+          <button title={t('bottom.deleteRow')} className="p-1 text-jb-muted hover:text-jb-error hover:bg-jb-hover rounded">
             <Trash2 className="w-3.5 h-3.5" />
           </button>
-          <button title="변경사항 취소 (Revert)" className="p-1 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded">
+          <button title={t('bottom.revert')} className="p-1 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded">
             <RotateCcw className="w-3.5 h-3.5" />
           </button>
 
@@ -122,7 +124,7 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
             }`}
           >
             <Check className="w-3.5 h-3.5" />
-            <span>Apply ({dirtyCount})</span>
+            <span>{t('bottom.apply', { n: dirtyCount })}</span>
           </button>
         </div>
 
@@ -132,13 +134,13 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
             <Filter className="w-3 h-3 text-jb-muted" />
             <input
               type="text"
-              placeholder="클라이언트 필터 (컬럼 또는 값)..."
+              placeholder={t('bottom.filterPlaceholder')}
               value={filterText}
               onChange={(e) => setFilterText(e.target.value)}
               className="bg-transparent text-[10px] text-jb-text font-mono focus:outline-none w-36"
             />
           </div>
-          <button title="Export Data" className="p-1 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded">
+          <button title={t('bottom.export')} className="p-1 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded">
             <Download className="w-3.5 h-3.5" />
           </button>
         </div>
@@ -150,7 +152,7 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
           {!data || !data.columns || data.columns.length === 0 ? (
             <div className="flex flex-col items-center justify-center h-full text-jb-muted text-xs">
               <AlertCircle className="w-6 h-6 mb-1.5 opacity-40" />
-              <span>실행된 쿼리 결과가 없습니다. 에디터에서 쿼리를 실행하세요.</span>
+              <span>{t('bottom.empty')}</span>
             </div>
           ) : (
             <table className="w-full border-collapse text-[11px] font-mono text-left">
@@ -222,16 +224,16 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
         </div>
       ) : (
         <div className="flex-1 overflow-auto p-3 font-mono text-[11px] text-jb-text bg-jb-bg leading-relaxed select-text">
-          <div className="text-jb-muted">-- DataGrip Database Session Console Output --</div>
-          <div className="text-jb-success">[SUCCESS] Connected to active session. Ready for queries.</div>
+          <div className="text-jb-muted">{t('bottom.consoleHeader')}</div>
+          <div className="text-jb-success">{t('bottom.consoleConnected')}</div>
           {data && (
             <div className="text-jb-muted mt-1">
-              [QUERY] Executed in {data.execution_time_ms}ms, returned {data.total_rows} row(s).
+              {t('bottom.consoleQuery', { ms: data.execution_time_ms, rows: data.total_rows })}
             </div>
           )}
           {dirtyCount > 0 && (
             <div className="text-jb-warn mt-1">
-              [GRID] {dirtyCount} cell(s) modified in local transaction buffer. Click Apply to generate SQL.
+              {t('bottom.consoleGrid', { n: dirtyCount })}
             </div>
           )}
         </div>
