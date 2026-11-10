@@ -7,19 +7,34 @@ import {
   Plus,
   Trash2,
   Filter,
-  Download,
-  AlertCircle
+  Download
 } from 'lucide-react';
-import { QueryResult, DataValue } from '../types';
+import { QueryResult, DataValue, ConsoleEntry, RecordField } from '../types';
+import { ResultGrid } from './ResultGrid';
 import { useI18n } from '../i18n';
 
 interface BottomPanelProps {
   data: QueryResult | null;
   onCellChange: (rowIndex: number, colName: string, originalVal: DataValue, newVal: DataValue) => void;
   dirtyCells: Record<string, { original: DataValue; current: DataValue }>;
-  onSelectCell: (colName: string, value: DataValue) => void;
+  onSelectCell: (colName: string, value: DataValue, record: RecordField[]) => void;
   onApplyClick: () => void;
   tableName?: string;
+  consoleLog: ConsoleEntry[];
+  onClearConsole: () => void;
+  /** 단일 테이블 SELECT 결과라서 행 추가/삭제/적용이 가능한지 */
+  editable: boolean;
+  primaryKeys: string[];
+  /** 편집 불가 사유 (편집 가능하면 null) */
+  notice: string | null;
+  /** 적용 대기 중인 변경 수 (셀 수정 + 추가 + 삭제) */
+  pendingCount: number;
+  newRows: DataValue[][];
+  deletedRows: Set<number>;
+  onNewRowChange: (newRowIndex: number, colIndex: number, value: DataValue) => void;
+  onAddRow: () => void;
+  onDeleteRow: (row: number | null) => void;
+  onRevert: () => void;
 }
 
 export const BottomPanel: React.FC<BottomPanelProps> = ({
@@ -29,37 +44,25 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
   onSelectCell,
   onApplyClick,
   tableName = 'users',
+  consoleLog,
+  onClearConsole,
+  editable,
+  primaryKeys,
+  notice,
+  pendingCount,
+  newRows,
+  deletedRows,
+  onNewRowChange,
+  onAddRow,
+  onDeleteRow,
+  onRevert,
 }) => {
   const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<'result' | 'console'>('result');
-  const [editingCell, setEditingCell] = useState<{ row: number; col: number } | null>(null);
-  const [editValue, setEditValue] = useState<string>('');
   const [filterText, setFilterText] = useState<string>('');
 
-  const dirtyCount = Object.keys(dirtyCells).length;
-
-  const startEditing = (rowIdx: number, colIdx: number, currentVal: DataValue) => {
-    setEditingCell({ row: rowIdx, col: colIdx });
-    setEditValue(currentVal.value !== undefined && currentVal.value !== null ? String(currentVal.value) : '');
-  };
-
-  const saveEdit = (rowIdx: number, colIdx: number) => {
-    if (!editingCell || !data) return;
-    const col = data.columns[colIdx];
-    const original = data.rows[rowIdx].values[colIdx];
-
-    let typedNewVal: DataValue;
-    if (editValue.trim() === '') {
-      typedNewVal = { type: 'Null' };
-    } else if (!isNaN(Number(editValue))) {
-      typedNewVal = { type: 'Int', value: Number(editValue) };
-    } else {
-      typedNewVal = { type: 'Text', value: editValue };
-    }
-
-    onCellChange(rowIdx, col.name, original, typedNewVal);
-    setEditingCell(null);
-  };
+  const dirtyCount = pendingCount;
+  const [activeRow, setActiveRow] = useState<number | null>(null);
 
   return (
     <div className="h-full bg-jb-bg border-t border-jb-border flex flex-col select-none text-xs">
@@ -101,13 +104,28 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
       {/* 2. DataGrip 액션 툴바 */}
       <div className="h-7 bg-jb-panel border-b border-jb-border flex items-center justify-between px-2 text-[11px]">
         <div className="flex items-center space-x-1">
-          <button title={t('bottom.addRow')} className="p-1 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded">
+          <button
+            title={editable ? t('bottom.addRow') : t('app.notEditable')}
+            onClick={onAddRow}
+            disabled={!editable}
+            className="p-1 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded disabled:opacity-40 disabled:cursor-not-allowed"
+          >
             <Plus className="w-3.5 h-3.5" />
           </button>
-          <button title={t('bottom.deleteRow')} className="p-1 text-jb-muted hover:text-jb-error hover:bg-jb-hover rounded">
+          <button
+            title={editable ? t('bottom.deleteRow') : t('app.notEditable')}
+            onClick={() => onDeleteRow(activeRow)}
+            disabled={!editable || activeRow === null}
+            className="p-1 text-jb-muted hover:text-jb-error hover:bg-jb-hover rounded disabled:opacity-40 disabled:cursor-not-allowed"
+          >
             <Trash2 className="w-3.5 h-3.5" />
           </button>
-          <button title={t('bottom.revert')} className="p-1 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded">
+          <button
+            title={t('bottom.revert')}
+            onClick={onRevert}
+            disabled={pendingCount === 0}
+            className="p-1 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded disabled:opacity-40 disabled:cursor-not-allowed"
+          >
             <RotateCcw className="w-3.5 h-3.5" />
           </button>
 
@@ -148,89 +166,42 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
 
       {/* 3. 테이블 그리드 또는 콘솔 본문 */}
       {activeTab === 'result' ? (
-        <div className="flex-1 overflow-auto bg-jb-bg">
-          {!data || !data.columns || data.columns.length === 0 ? (
-            <div className="flex flex-col items-center justify-center h-full text-jb-muted text-xs">
-              <AlertCircle className="w-6 h-6 mb-1.5 opacity-40" />
-              <span>{t('bottom.empty')}</span>
-            </div>
-          ) : (
-            <table className="w-full border-collapse text-[11px] font-mono text-left">
-              <thead className="bg-jb-panel text-jb-muted sticky top-0 z-10 border-b border-jb-border shadow-sm">
-                <tr>
-                  <th className="p-1.5 border-r border-jb-border w-10 text-center bg-jb-panel text-[10px]">#</th>
-                  {data.columns.map((col, idx) => (
-                    <th key={idx} className="p-1.5 border-r border-jb-border min-w-[120px] max-w-[240px]">
-                      <div className="flex items-center justify-between">
-                        <span className={`font-semibold ${col.is_primary_key ? 'text-amber-400' : 'text-jb-text'}`}>
-                          {col.name} {col.is_primary_key && '🔑'}
-                        </span>
-                        <span className="text-[9px] text-jb-muted font-normal">{col.raw_type_name}</span>
-                      </div>
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {data.rows.map((row, rIdx) => (
-                  <tr key={rIdx} className="hover:bg-jb-hover/60 border-b border-jb-border/40">
-                    <td className="p-1.5 border-r border-jb-border/40 text-center text-jb-muted bg-jb-panel/30 text-[10px]">
-                      {rIdx + 1}
-                    </td>
-                    {row.values.map((cell, cIdx) => {
-                      const colName = data.columns[cIdx].name;
-                      const cellKey = `${rIdx}_${colName}`;
-                      const isDirty = !!dirtyCells[cellKey];
-                      const currentCell = isDirty ? dirtyCells[cellKey].current : cell;
-                      const isEditing = editingCell?.row === rIdx && editingCell?.col === cIdx;
-
-                      const strVal = currentCell.value !== undefined ? String(currentCell.value) : '';
-
-                      return (
-                        <td
-                          key={cIdx}
-                          onClick={() => onSelectCell(colName, currentCell)}
-                          onDoubleClick={() => startEditing(rIdx, cIdx, currentCell)}
-                          className={`p-1.5 border-r border-jb-border/40 truncate max-w-[260px] cursor-pointer transition ${
-                            isDirty ? 'bg-amber-950/40 border-amber-600/70 text-amber-300 font-semibold' : 'text-jb-text'
-                          }`}
-                        >
-                          {isEditing ? (
-                            <input
-                              autoFocus
-                              type="text"
-                              value={editValue}
-                              onChange={(e) => setEditValue(e.target.value)}
-                              onBlur={() => saveEdit(rIdx, cIdx)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') saveEdit(rIdx, cIdx);
-                                if (e.key === 'Escape') setEditingCell(null);
-                              }}
-                              className="w-full bg-jb-panel border border-jb-accent px-1 py-0.5 rounded text-white font-mono text-[11px] focus:outline-none"
-                            />
-                          ) : currentCell.type === 'Null' ? (
-                            <span className="text-jb-muted italic text-[10px]">null</span>
-                          ) : (
-                            <span className="truncate">{strVal}</span>
-                          )}
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
+        <div className="flex-1 min-h-0 bg-jb-bg">
+          <ResultGrid
+            data={data}
+            dirtyCells={dirtyCells}
+            onCellChange={onCellChange}
+            onSelectCell={onSelectCell}
+            filterText={filterText}
+            newRows={newRows}
+            deletedRows={deletedRows}
+            onNewRowChange={onNewRowChange}
+            onActiveRowChange={setActiveRow}
+            editable={editable}
+            primaryKeys={primaryKeys}
+            notice={notice}
+          />
         </div>
       ) : (
         <div className="flex-1 overflow-auto p-3 font-mono text-[11px] text-jb-text bg-jb-bg leading-relaxed select-text">
           <div className="text-jb-muted">{t('bottom.consoleHeader')}</div>
           <div className="text-jb-success">{t('bottom.consoleConnected')}</div>
-          {data && (
-            <div className="text-jb-muted mt-1">
-              {t('bottom.consoleQuery', { ms: data.execution_time_ms, rows: data.total_rows })}
-            </div>
+          {consoleLog.length > 0 && (
+            <button onClick={onClearConsole} className="float-right text-[10px] text-jb-muted hover:text-jb-text">
+              {t('console.clear')}
+            </button>
           )}
+          {consoleLog.map((e) => (
+            <div key={e.id} className="mt-2">
+              <div className={e.kind === 'error' ? 'text-jb-error' : e.kind === 'apply' ? 'text-jb-warn' : 'text-jb-muted'}>
+                [{e.time}]{' '}
+                {e.kind === 'query' && t('console.query', { ms: e.ms ?? 0, rows: e.rows ?? 0 })}
+                {e.kind === 'apply' && t('console.apply', { n: e.affected ?? 0 })}
+                {e.kind === 'error' && t('console.error', { error: e.error ?? '' })}
+              </div>
+              {e.sql && <pre className="whitespace-pre-wrap text-jb-text">{e.sql}</pre>}
+            </div>
+          ))}
           {dirtyCount > 0 && (
             <div className="text-jb-warn mt-1">
               {t('bottom.consoleGrid', { n: dirtyCount })}

@@ -10,16 +10,60 @@ import { MultiDbQueryModal } from './components/MultiDbQueryModal';
 import { DataSourceModal, DataSourceInput } from './components/DataSourceModal';
 import { ResizeHandle } from './components/ResizeHandle';
 import { useI18n } from './i18n';
+import { SettingsModal } from './components/SettingsModal';
+import type { SelectionInfo } from './components/Editor';
+import { ActionId, useSettings } from './settings';
+import { comboFromEvent } from './settings/keymap';
+import { isMutating, isUnboundedWrite, splitStatements, statementAtOffset } from './utils/sqlStatements';
 import { dbKindFromUrl } from './utils/dbKind';
-import { ConnectionProfile, QueryResult, DataValue, DatabaseKind, RowDiff } from './types';
+import { ConnectionProfile, QueryResult, DataValue, DatabaseKind, RowDiff, CellDiff, GridContext, ConsoleEntry, RecordField, SelectedCell } from './types';
+import { valuesEqual } from './utils/dataValue';
+import { TabBar, TabItem } from './components/TabBar';
+import { TabSwitcher } from './components/TabSwitcher';
+import { TabState, createTab, loadInitialTabs, nextTabName, persistTabs } from './tabs/tabs';
+
+const DEFAULT_SQL = `-- DataGrip Style Query Console\nSELECT id, name, email, extra_info, status \nFROM users \nWHERE id = :userId AND status = $status \nORDER BY id DESC;`;
+
+const firstLine = (sql: string) => {
+  const lines = sql.split('\n').map((l) => l.trim()).filter(Boolean);
+  return (lines.find((l) => !l.startsWith('--')) ?? lines[0] ?? '').slice(0, 80);
+};
+
+type RunMode = 'statement' | 'script' | 'explain';
+
+/** DB별 Explain 접두사 (미지원이면 null) */
+const explainPrefix = (kind: DatabaseKind): string | null =>
+  kind === 'sqlite' ? 'EXPLAIN QUERY PLAN ' : kind === 'postgres' || kind === 'mysql' ? 'EXPLAIN ' : null;
+
+const preview = (sql: string) => (sql.length > 400 ? sql.slice(0, 400) + '…' : sql);
 
 export default function App() {
   const { t } = useI18n();
+  const { settings } = useSettings();
+  const initialTabs = useRef(loadInitialTabs(DEFAULT_SQL)).current;
+  const [tabs, setTabs] = useState<TabState[]>(initialTabs.tabs);
+  const [activeTabId, setActiveTabId] = useState<string>(initialTabs.activeId);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [gridContext, setGridContext] = useState<GridContext | null>(null);
+  // 적용 대기 중인 행 단위 변경: 추가(INSERT) 행, 삭제(DELETE) 표시된 원본 행
+  const [newRows, setNewRows] = useState<DataValue[][]>([]);
+  const [deletedRows, setDeletedRows] = useState<Set<number>>(new Set());
+  const lastRun = useRef<{ text: string; variables: Record<string, string> } | null>(null);
+  const [consoleLog, setConsoleLog] = useState<ConsoleEntry[]>([]);
+  const log = (e: Omit<ConsoleEntry, 'id' | 'time'>) =>
+    setConsoleLog((prev) => [
+      ...prev.slice(-199),
+      { ...e, id: Date.now() + Math.random(), time: new Date().toLocaleTimeString() },
+    ]);
+  const selectionRef = useRef<SelectionInfo>({ offset: 0, selectedText: '' });
+  const pendingRun = useRef<{ mode: RunMode; text: string } | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
   const [connections, setConnections] = useState<ConnectionProfile[]>([]);
   const [currentConnection, setCurrentConnection] = useState<ConnectionProfile | null>(null);
 
   const [sql, setSql] = useState<string>(
-    `-- DataGrip Style Query Console\nSELECT id, name, email, extra_info, status \nFROM users \nWHERE id = :userId AND status = $status \nORDER BY id DESC;`
+    () => initialTabs.tabs.find((x) => x.id === initialTabs.activeId)?.sql ?? DEFAULT_SQL,
   );
 
   const [isRunning, setIsRunning] = useState<boolean>(false);
@@ -30,7 +74,7 @@ export default function App() {
 
   // 우측 패널 상태 및 선택된 셀 데이터
   const [isRightPanelOpen, setIsRightPanelOpen] = useState<boolean>(true);
-  const [selectedCellData, setSelectedCellData] = useState<{ colName: string; value: DataValue } | null>(null);
+  const [selectedCellData, setSelectedCellData] = useState<SelectedCell | null>(null);
 
   // Apply SQL 역생성 상태
   const [applySql, setApplySql] = useState<string | null>(null);
@@ -109,7 +153,8 @@ export default function App() {
       .then((data: ConnectionProfile[]) => {
         setConnections(data);
         if (data.length > 0) {
-          setCurrentConnection(data[0]);
+          const wanted = initialTabs.tabs.find((x) => x.id === initialTabs.activeId)?.connectionId;
+          setCurrentConnection(data.find((c) => c.id === wanted) ?? data[0]);
         }
       })
       .catch((err) => console.error('Failed to load connections:', err));
@@ -117,6 +162,7 @@ export default function App() {
 
   // 기본 샘플 데이터 자동 로드 (사용자가 처음 열었을 때 바로 그리드와 JSON View를 체감할 수 있도록)
   useEffect(() => {
+    if (initialTabs.persisted) return; // 복원된 탭에는 샘플 결과를 넣지 않는다
     const defaultSampleResult: QueryResult = {
       columns: [
         { name: 'id', data_type: 'Integer', raw_type_name: 'INT', is_nullable: false, is_primary_key: true },
@@ -187,6 +233,7 @@ export default function App() {
     setSelectedCellData({
       colName: 'extra_info',
       value: defaultSampleResult.rows[0].values[3],
+      record: defaultSampleResult.columns.map((c, i) => ({ name: c.name, value: defaultSampleResult.rows[0].values[i] })),
     });
   }, []);
 
@@ -233,74 +280,290 @@ export default function App() {
     }
   };
 
-  // 쿼리 실행
-  const handleRunQuery = async () => {
-    if (!currentConnection) return;
+  // ---- 쿼리 실행 (DataGrip 방식): 선택 영역 > 커서가 있는 문장 / 스크립트 전체 / Explain
+  const resolveRunText = (mode: RunMode): string => {
+    const { selectedText, offset } = selectionRef.current;
+    if (selectedText.trim()) return selectedText;
+    if (mode === 'script') return sql;
+    return statementAtOffset(sql, offset)?.text ?? '';
+  };
 
-    // 변수 바인딩 감지 시 모달 띄우기
+  const handleRun = async (mode: RunMode = 'statement') => {
+    if (!currentConnection || isRunning) return;
+    const text = resolveRunText(mode);
+    if (!text.trim()) {
+      alert(t('app.nothingToRun'));
+      return;
+    }
+    if (mode === 'explain' && !explainPrefix(dbKindFromUrl(currentConnection.connection_url))) {
+      alert(t('app.explainUnsupported'));
+      return;
+    }
+
+    // 변수 바인딩 감지 시 모달 (입력 후 같은 실행을 이어서 수행)
     try {
       const varRes = await fetch('/api/variables/extract', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sql }),
+        body: JSON.stringify({ sql: text }),
       });
       if (varRes.ok) {
         const varData = await varRes.json();
         if (varData.variables && varData.variables.length > 0) {
+          pendingRun.current = { mode, text };
           setVariableModal({ isOpen: true, variables: varData.variables });
           return;
         }
       }
     } catch {
-      // 계속
+      // 변수 검출 실패 시 그대로 실행
     }
 
-    executeActualQuery();
+    await runResolved(mode, text, {});
   };
 
   // variables: 변수 바인딩 모달에서 입력한 값 (변수명 → 값)
-  const executeActualQuery = async (variables: Record<string, string> = {}) => {
+  const runResolved = async (mode: RunMode, text: string, variables: Record<string, string>) => {
     if (!currentConnection) return;
+    const kind: DatabaseKind = dbKindFromUrl(currentConnection.connection_url);
+
+    const statements =
+      mode === 'script'
+        ? splitStatements(text).map((s) => s.text)
+        : [mode === 'explain' ? (explainPrefix(kind) ?? '') + text : text];
+    if (statements.length === 0) return;
+
+    // 위험 쿼리 확인 (운영 환경 DML, WHERE 없는 UPDATE/DELETE)
+    if (mode !== 'explain') {
+      const env = currentConnection.environment;
+      const envName = typeof env.level === 'string' ? env.level : env.level.custom;
+      for (const st of statements) {
+        if (settings.exec.warnNoWhere && isUnboundedWrite(st) && !window.confirm(t('app.confirmNoWhere', { sql: preview(st) }))) {
+          return;
+        }
+        if (
+          settings.exec.confirmDml &&
+          env.require_confirmation_for_dml &&
+          isMutating(st) &&
+          !window.confirm(t('app.confirmDml', { env: envName, sql: preview(st) }))
+        ) {
+          return;
+        }
+      }
+    }
+
+    const controller = new AbortController();
+    abortRef.current = controller;
     setIsRunning(true);
 
     try {
-      const dbKind: DatabaseKind = dbKindFromUrl(currentConnection.connection_url);
+      let last: QueryResult | null = null;
+      let lastSql = '';
+      for (let i = 0; i < statements.length; i++) {
+        let failure: string | null = null;
+        const res = await fetch('/api/query/execute', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            targets: [
+              {
+                id: currentConnection.id,
+                kind,
+                connection_url: currentConnection.connection_url,
+                sql: statements[i],
+                variables,
+              },
+            ],
+          }),
+        });
 
-      const res = await fetch('/api/query/execute', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          targets: [
-            {
-              id: currentConnection.id,
-              kind: dbKind,
-              connection_url: currentConnection.connection_url,
-              sql,
-              variables,
-            },
-          ],
-        }),
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        if (data.outcomes && data.outcomes.length > 0) {
-          const first = data.outcomes[0];
-          if (first.success && first.data) {
-            setQueryResult(first.data);
-            setDirtyCells({});
-            setApplySql(null);
+        if (!res.ok) {
+          failure = `HTTP ${res.status}`;
+        } else {
+          const first = (await res.json()).outcomes?.[0];
+          const executedSql: string = first?.executed_sql ?? statements[i];
+          if (first?.success && first.data) {
+            last = first.data;
+            lastSql = statements[i];
+            lastRun.current = { text: statements[i], variables };
+            log({
+              kind: 'query',
+              sql: executedSql,
+              ms: first.data.execution_time_ms,
+              rows: first.data.total_rows,
+              affected: first.data.affected_rows,
+            });
           } else {
-            alert(t('app.queryFailed', { error: first.error }));
+            failure = first?.error ?? t('ds.errUnknown');
+            log({ kind: 'error', sql: executedSql, error: failure ?? '' });
           }
         }
+
+        if (failure) {
+          alert(
+            mode === 'script'
+              ? t('app.scriptFailed', { i: i + 1, n: statements.length, error: failure })
+              : t('app.queryFailed', { error: failure }),
+          );
+          if (mode !== 'script' || settings.exec.scriptStopOnError) break;
+        }
+      }
+
+      if (last) {
+        setQueryResult(last);
+        setDirtyCells({});
+        setNewRows([]);
+        setDeletedRows(new Set());
+        setApplySql(null);
+        setApplyError(null);
+        setGridContext(null);
+        if (mode !== 'explain') loadGridContext(lastSql);
       }
     } catch (err) {
-      console.error('Execute query failed:', err);
+      // 사용자가 취소한 경우(AbortError)는 조용히 종료
+      if ((err as { name?: string })?.name !== 'AbortError') console.error('Execute query failed:', err);
     } finally {
       setIsRunning(false);
+      abortRef.current = null;
     }
   };
+
+  const handleCancel = () => abortRef.current?.abort();
+
+  // ---------------------------------------------------------------- 콘솔 탭
+  // 활성 탭의 실시간 작업 상태(state)를 TabState 로 스냅샷
+  const liveOf = (base: TabState): TabState => ({
+    ...base,
+    sql,
+    connectionId: currentConnection?.id ?? base.connectionId,
+    result: queryResult,
+    gridContext,
+    dirtyCells,
+    newRows,
+    deletedRows: [...deletedRows],
+    selectedCell: selectedCellData,
+    applySql,
+    applyError,
+    lastRun: lastRun.current,
+    selection: selectionRef.current,
+  });
+
+  // 저장해 둔 탭 상태를 실시간 state 로 복원
+  const loadTab = (tab: TabState) => {
+    setSql(tab.sql);
+    const conn = connections.find((c) => c.id === tab.connectionId);
+    if (conn) setCurrentConnection(conn);
+    setQueryResult(tab.result);
+    setGridContext(tab.gridContext);
+    setDirtyCells(tab.dirtyCells);
+    setNewRows(tab.newRows);
+    setDeletedRows(new Set(tab.deletedRows));
+    setSelectedCellData(tab.selectedCell);
+    setApplySql(tab.applySql);
+    setApplyError(tab.applyError);
+    lastRun.current = tab.lastRun;
+    selectionRef.current = tab.selection;
+    pendingRun.current = null;
+  };
+
+  const syncedTabs = () => tabs.map((x) => (x.id === activeTabId ? liveOf(x) : x));
+
+  const switchTab = (id: string) => {
+    if (id === activeTabId) return;
+    const target = tabs.find((x) => x.id === id);
+    if (!target) return;
+    if (isRunning) handleCancel(); // 실행 결과가 다른 탭에 섞이지 않도록 취소
+    const now = Date.now();
+    setTabs(syncedTabs().map((x) => (x.id === id ? { ...x, lastUsed: now } : x)));
+    setActiveTabId(id);
+    loadTab(target);
+  };
+
+  const addTab = () => {
+    if (isRunning) handleCancel();
+    const fresh = createTab(nextTabName(tabs), '', currentConnection?.id ?? null);
+    setTabs([...syncedTabs(), fresh]);
+    setActiveTabId(fresh.id);
+    loadTab(fresh);
+  };
+
+  const closeTab = (id: string) => {
+    const target = tabs.find((x) => x.id === id);
+    if (!target) return;
+    const isActive = id === activeTabId;
+    const hasPending = isActive
+      ? pendingCount > 0
+      : Object.keys(target.dirtyCells).length + target.newRows.length + target.deletedRows.length > 0;
+    if (hasPending && !window.confirm(t('tab.confirmClose', { name: target.name }))) return;
+
+    const rest = syncedTabs().filter((x) => x.id !== id);
+    if (rest.length === 0) {
+      // 마지막 탭을 닫으면 빈 콘솔 하나를 유지
+      const fresh = createTab('console', '', currentConnection?.id ?? null);
+      setTabs([fresh]);
+      setActiveTabId(fresh.id);
+      loadTab(fresh);
+      return;
+    }
+    if (isActive) {
+      if (isRunning) handleCancel();
+      const next = [...rest].sort((x, y) => y.lastUsed - x.lastUsed)[0];
+      setTabs(rest.map((x) => (x.id === next.id ? { ...x, lastUsed: Date.now() } : x)));
+      setActiveTabId(next.id);
+      loadTab(next);
+    } else {
+      setTabs(rest);
+    }
+  };
+
+  const renameTab = (id: string, name: string) =>
+    setTabs((prev) => prev.map((x) => (x.id === id ? { ...x, name } : x)));
+
+  // 이름/SQL/접속을 저장해 새로고침 후에도 탭을 복원
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      persistTabs(
+        tabs.map((x) => (x.id === activeTabId ? { ...x, sql, connectionId: currentConnection?.id ?? x.connectionId } : x)),
+        activeTabId,
+      );
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [tabs, activeTabId, sql, currentConnection]);
+
+  const handleAction = (id: ActionId) => {
+    switch (id) {
+      case 'run': handleRun('statement'); break;
+      case 'runScript': handleRun('script'); break;
+      case 'explain': handleRun('explain'); break;
+      case 'cancel': handleCancel(); break;
+      case 'format': handleFormat(); break;
+      case 'settings': setSettingsOpen(true); break;
+      case 'switchTab': setSwitcherOpen(true); break;
+      case 'newTab': addTab(); break;
+      case 'closeTab': closeTab(activeTabId); break;
+      default: break; // duplicateLine / deleteLine 은 에디터가 직접 처리
+    }
+  };
+  const handleActionRef = useRef(handleAction);
+  handleActionRef.current = handleAction;
+
+  // 에디터 밖(그리드 등)에서도 전역 단축키 동작. 에디터 안에서는 Monaco 가 처리하므로 중복 실행 방지.
+  useEffect(() => {
+    const globalActions: ActionId[] = ['settings', 'switchTab', 'newTab', 'closeTab'];
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement | null)?.closest?.('.monaco-editor')) return;
+      const combo = comboFromEvent(e);
+      if (!combo) return;
+      const id = globalActions.find((a) => settings.keymap[a] === combo);
+      if (id) {
+        e.preventDefault();
+        handleActionRef.current(id);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [settings.keymap]);
 
   // 멀티 DB 동시 실행
   const handleRunMultiDb = async (selectedIds: string[]) => {
@@ -334,95 +597,273 @@ export default function App() {
     }
   };
 
+  // 결과를 만든 SQL 이 단일 테이블 SELECT 인지, PK 는 무엇인지 서버에 문의
+  const loadGridContext = async (sqlText: string) => {
+    if (!currentConnection) return;
+    try {
+      const res = await fetch('/api/grid/context', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sql: sqlText,
+          kind: dbKindFromUrl(currentConnection.connection_url),
+          connection_url: currentConnection.connection_url,
+        }),
+      });
+      if (res.ok) setGridContext(await res.json());
+    } catch {
+      setGridContext(null);
+    }
+  };
+
   // 그리드 셀 변경 핸들러
   const handleCellChange = (rowIndex: number, colName: string, originalVal: DataValue, newVal: DataValue) => {
     const key = `${rowIndex}_${colName}`;
-    const nextDirty = {
-      ...dirtyCells,
-      [key]: { original: originalVal, current: newVal },
-    };
+    const nextDirty = { ...dirtyCells };
+    if (valuesEqual(originalVal, newVal)) delete nextDirty[key]; // 원래 값으로 되돌리면 변경 대상에서 제외
+    else nextDirty[key] = { original: originalVal, current: newVal };
     setDirtyCells(nextDirty);
 
     // 변경된 셀을 우측 패널의 선택값으로도 동기화
-    setSelectedCellData({ colName, value: newVal });
-
-    // 실시간으로 우측 패널의 Apply SQL 역생성 업데이트
-    triggerApplySqlGeneration(nextDirty);
+    setSelectedCellData((prev) =>
+      prev
+        ? { colName, value: newVal, record: prev.record.map((f) => (f.name === colName ? { ...f, value: newVal } : f)) }
+        : prev,
+    );
   };
 
   // 셀 클릭 시 우측 패널(JSON View / Script)과 실시간 연동
-  const handleSelectCell = (colName: string, value: DataValue) => {
-    setSelectedCellData({ colName, value });
+  const handleSelectCell = (colName: string, value: DataValue, record: RecordField[]) => {
+    setSelectedCellData({ colName, value, record });
     if (!isRightPanelOpen) {
       setIsRightPanelOpen(true);
     }
   };
 
-  // Apply SQL 역생성 요청
-  const triggerApplySqlGeneration = async (currentDirty: Record<string, { original: DataValue; current: DataValue }>) => {
-    if (!queryResult) return;
+  // 대기 중인 변경(DELETE → UPDATE → INSERT 순)을 diff 로 변환
+  // WHERE 는 PK, PK 를 모르면 행 전체의 원본 값(Json/Bytes 제외)
+  const buildDiffs = (): { diffs: RowDiff[]; error: string | null } => {
+    if (!queryResult || !gridContext?.table) return { diffs: [], error: t('app.notEditable') };
 
-    const changedCellsList = Object.entries(currentDirty).map(([key, item]) => {
-      const [, colName] = key.split('_');
-      return {
-        column_name: colName,
-        original_value: item.original,
-        new_value: item.current,
-      };
+    const cols = queryResult.columns;
+    const colIndex = (name: string) => cols.findIndex((c) => c.name.toLowerCase() === name.toLowerCase());
+    const pkNames = gridContext.primary_keys.map((pk) => cols[colIndex(pk)]?.name).filter(Boolean) as string[];
+    const pkComplete = gridContext.primary_keys.length > 0 && pkNames.length === gridContext.primary_keys.length;
+    // 키 컬럼이 있는 테이블인데 결과에 일부만 있으면 행을 특정할 수 없다
+    if (gridContext.primary_keys.length > 0 && !pkComplete) {
+      return { diffs: [], error: t('grid.keyMissing', { keys: gridContext.primary_keys.filter((pk) => colIndex(pk) < 0).join(', ') }) };
+    }
+
+    const keyOf = (original: DataValue[]): Record<string, DataValue> | null => {
+      const keyCols = pkComplete
+        ? pkNames
+        : cols.filter((_, i) => original[i].type !== 'Json' && original[i].type !== 'Bytes').map((c) => c.name);
+      if (keyCols.length === 0) return null;
+      return Object.fromEntries(keyCols.map((n) => [n, original[colIndex(n)]]));
+    };
+
+    const base = { table_name: gridContext.table, schema_name: gridContext.schema ?? undefined };
+    const diffs: RowDiff[] = [];
+
+    // DELETE
+    for (const row of [...deletedRows].sort((x, y) => x - y)) {
+      const original = queryResult.rows[row]?.values;
+      if (!original) continue;
+      const pk = keyOf(original);
+      if (!pk) return { diffs: [], error: t('app.notEditable') };
+      diffs.push({ ...base, action: 'Delete', primary_keys: pk, changed_cells: [], insert_values: {} });
+    }
+
+    // UPDATE (삭제 예정 행의 수정은 무시)
+    const byRow = new Map<number, CellDiff[]>();
+    for (const [key, item] of Object.entries(dirtyCells)) {
+      const sep = key.indexOf('_'); // 행 번호는 숫자이므로 첫 '_' 이후가 컬럼명 (컬럼명에 '_' 가능)
+      const row = Number(key.slice(0, sep));
+      if (deletedRows.has(row)) continue;
+      const cells = byRow.get(row) ?? [];
+      cells.push({ column_name: key.slice(sep + 1), original_value: item.original, new_value: item.current });
+      byRow.set(row, cells);
+    }
+    for (const [row, cells] of byRow) {
+      const original = queryResult.rows[row]?.values;
+      if (!original) continue;
+      const pk = keyOf(original);
+      if (!pk) return { diffs: [], error: t('app.notEditable') };
+      diffs.push({ ...base, action: 'Update', primary_keys: pk, changed_cells: cells, insert_values: {} });
+    }
+
+    // INSERT (NULL 인 컬럼은 생략해서 DB 기본값/자동 증가가 적용되게 함)
+    for (const values of newRows) {
+      const insert: Record<string, DataValue> = {};
+      cols.forEach((c, i) => {
+        if (values[i] && values[i].type !== 'Null') insert[c.name] = values[i];
+      });
+      diffs.push({ ...base, action: 'Insert', primary_keys: {}, changed_cells: [], insert_values: insert });
+    }
+
+    return { diffs, error: null };
+  };
+
+  const callGridApply = async (diffs: RowDiff[], dryRun: boolean) => {
+    const res = await fetch('/api/grid/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kind: dbKindFromUrl(currentConnection!.connection_url),
+        connection_url: currentConnection!.connection_url,
+        diffs,
+        dry_run: dryRun,
+      }),
     });
+    return (await res.json()) as {
+      statements: { sql: string; affected: number }[];
+      committed: boolean;
+      error: string | null;
+    };
+  };
 
-    if (changedCellsList.length === 0) {
+  // 적용 대기 중인 변경 수 (셀 수정 + 추가 + 삭제)
+  const pendingCount = Object.keys(dirtyCells).length + newRows.length + deletedRows.size;
+
+  // 편집 가능 조건: 단일 테이블 SELECT 이고, 테이블의 키 컬럼이 결과에 모두 포함되어 있을 것
+  const pkNames = gridContext?.primary_keys ?? [];
+  const missingKeys =
+    queryResult && gridContext?.table
+      ? pkNames.filter((pk) => !queryResult.columns.some((c) => c.name.toLowerCase() === pk.toLowerCase()))
+      : [];
+  const editable = !!gridContext?.table && missingKeys.length === 0;
+  const gridNotice = !gridContext
+    ? null
+    : !gridContext.table
+    ? t('grid.readOnly')
+    : missingKeys.length > 0
+    ? t('grid.keyMissing', { keys: missingKeys.join(', ') })
+    : null;
+
+  // Apply SQL 역생성 (미리보기)
+  const triggerApplySqlGeneration = async () => {
+    if (!queryResult || !currentConnection) return;
+    if (pendingCount === 0) {
       setApplySql(null);
+      setApplyError(null);
       return;
     }
 
-    const diff: RowDiff = {
-      table_name: 'users',
-      schema_name: 'public',
-      action: 'Update',
-      primary_keys: {
-        id: queryResult.rows[0].values[0],
-      },
-      changed_cells: changedCellsList,
-      insert_values: {},
-    };
+    const { diffs, error } = buildDiffs();
+    if (error) {
+      setApplySql(null);
+      setApplyError(error);
+      return;
+    }
 
     try {
-      const res = await fetch('/api/grid/apply-sql', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ diff, dialect: 'postgres' }),
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        setApplySql(data.sql);
-        setApplyError(data.error);
-      }
+      const data = await callGridApply(diffs, true);
+      setApplySql(data.error ? null : data.statements.map((s) => s.sql).join('\n'));
+      setApplyError(data.error);
     } catch (err) {
-      console.error('Generate apply SQL failed:', err);
+      setApplyError(String(err));
     }
+  };
+
+  // 변경 사항이 바뀔 때마다 미리보기 SQL 갱신
+  useEffect(() => {
+    triggerApplySqlGeneration();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dirtyCells, newRows, deletedRows, gridContext]);
+
+  // Add row: 빈 행을 맨 아래에 추가
+  const handleAddRow = () => {
+    if (!queryResult || !editable) return;
+    setNewRows((prev) => [...prev, queryResult.columns.map((): DataValue => ({ type: 'Null' }))]);
+  };
+
+  const handleNewRowChange = (k: number, col: number, value: DataValue) =>
+    setNewRows((prev) => prev.map((r, i) => (i === k ? r.map((v, c) => (c === col ? value : v)) : r)));
+
+  // Delete selected row: 새 행이면 제거, 기존 행이면 삭제 표시 토글
+  const handleDeleteRow = (row: number | null) => {
+    if (row === null || !queryResult || !editable) return;
+    const originalCount = queryResult.rows.length;
+    if (row >= originalCount) {
+      setNewRows((prev) => prev.filter((_, i) => i !== row - originalCount));
+    } else {
+      setDeletedRows((prev) => {
+        const next = new Set(prev);
+        if (next.has(row)) next.delete(row);
+        else next.add(row);
+        return next;
+      });
+    }
+  };
+
+  // Revert: 모든 대기 변경(셀 수정/추가/삭제) 취소
+  const handleRevert = () => {
+    setDirtyCells({});
+    setNewRows([]);
+    setDeletedRows(new Set());
+    setApplySql(null);
+    setApplyError(null);
   };
 
   // Apply 버튼 클릭 시 모달 열기
   const handleApplyClick = () => {
-    if (!applySql) {
-      triggerApplySqlGeneration(dirtyCells).then(() => setApplyModalOpen(true));
-    } else {
-      setApplyModalOpen(true);
+    if (pendingCount === 0) return;
+    setApplyModalOpen(true);
+  };
+
+  // Apply 확정: 실제로 DB 에 반영 (트랜잭션, 행마다 정확히 1행 반영되어야 커밋)
+  const handleConfirmApply = async () => {
+    if (!queryResult || !currentConnection) return;
+    const { diffs, error } = buildDiffs();
+    if (error) {
+      setApplyError(error);
+      return;
+    }
+
+    try {
+      const data = await callGridApply(diffs, false);
+      data.statements.forEach((s) =>
+        log({ kind: data.committed ? 'apply' : 'error', sql: s.sql, affected: s.affected, error: data.committed ? undefined : '' }),
+      );
+      if (data.error) {
+        log({ kind: 'error', sql: '', error: data.error });
+        setApplyError(data.error);
+        return; // 모달을 열어 둔 채 오류 표시 (롤백됨)
+      }
+
+      setApplyModalOpen(false);
+      // 자동 증가 ID 등 DB 의 실제 상태를 보여주기 위해 마지막 쿼리를 다시 실행
+      if (lastRun.current) {
+        await runResolved('statement', lastRun.current.text, lastRun.current.variables);
+      } else {
+        handleRevert();
+      }
+    } catch (err) {
+      setApplyError(String(err));
     }
   };
 
-  // Apply 확정
-  const handleConfirmApply = () => {
-    alert(t('app.applyDone'));
-    setDirtyCells({});
-    setApplySql(null);
-    setApplyModalOpen(false);
-  };
+  const tabItems: TabItem[] = tabs.map((x) => {
+    const live = x.id === activeTabId;
+    const conn = live ? currentConnection : connections.find((c) => c.id === x.connectionId) ?? null;
+    return {
+      id: x.id,
+      name: x.name,
+      color: conn?.environment.primary_color ?? '#6b7280',
+      dirty: live ? pendingCount > 0 : Object.keys(x.dirtyCells).length + x.newRows.length + x.deletedRows.length > 0,
+      connectionName: conn?.name ?? '-',
+      preview: firstLine(live ? sql : x.sql),
+    };
+  });
+  // Ctrl+E 목록: 현재 탭 → 최근 사용 순
+  const switcherItems = [...tabItems].sort((p, q) => {
+    if (p.id === activeTabId) return -1;
+    if (q.id === activeTabId) return 1;
+    return (tabs.find((x) => x.id === q.id)?.lastUsed ?? 0) - (tabs.find((x) => x.id === p.id)?.lastUsed ?? 0);
+  });
 
   const isProduction = currentConnection?.environment.level === 'production';
-  const dirtyCount = Object.keys(dirtyCells).length;
+  const dirtyCount = pendingCount;
 
   return (
     <div className="flex flex-col h-screen w-screen bg-jb-bg text-jb-text overflow-hidden font-sans select-none">
@@ -453,8 +894,21 @@ export default function App() {
               sql={sql}
               onSqlChange={setSql}
               currentConnection={currentConnection}
-              onRunQuery={handleRunQuery}
-              onFormatQuery={handleFormat}
+              tabBar={
+                <TabBar
+                  tabs={tabItems}
+                  activeId={activeTabId}
+                  singleTab={settings.editor.singleTab}
+                  switchKey={settings.keymap.switchTab}
+                  onSelect={switchTab}
+                  onClose={closeTab}
+                  onAdd={addTab}
+                  onRename={renameTab}
+                  onOpenSwitcher={() => setSwitcherOpen(true)}
+                />
+              }
+              onAction={handleAction}
+              onSelectionChange={(info) => { selectionRef.current = info; }}
               onCheckVariables={handleCheckVariables}
               onOpenMultiDbModal={() => setMultiDbModalOpen(true)}
               isRunning={isRunning}
@@ -474,7 +928,19 @@ export default function App() {
               dirtyCells={dirtyCells}
               onSelectCell={handleSelectCell}
               onApplyClick={handleApplyClick}
-              tableName="users"
+              tableName={gridContext?.table ?? ''}
+              consoleLog={consoleLog}
+              onClearConsole={() => setConsoleLog([])}
+              editable={editable}
+              primaryKeys={pkNames}
+              notice={gridNotice}
+              pendingCount={pendingCount}
+              newRows={newRows}
+              deletedRows={deletedRows}
+              onNewRowChange={handleNewRowChange}
+              onAddRow={handleAddRow}
+              onDeleteRow={handleDeleteRow}
+              onRevert={handleRevert}
             />
           </div>
         </main>
@@ -512,7 +978,11 @@ export default function App() {
         isOpen={variableModal.isOpen}
         onClose={() => setVariableModal({ ...variableModal, isOpen: false })}
         variables={variableModal.variables}
-        onConfirm={(values) => executeActualQuery(values)}
+        onConfirm={(values) => {
+          const p = pendingRun.current ?? { mode: 'statement' as RunMode, text: resolveRunText('statement') };
+          pendingRun.current = null;
+          runResolved(p.mode, p.text, values);
+        }}
       />
 
       <ApplyModal
@@ -523,6 +993,18 @@ export default function App() {
         isProduction={isProduction}
         onConfirm={handleConfirmApply}
       />
+
+      <TabSwitcher
+        isOpen={switcherOpen}
+        tabs={switcherItems}
+        activeId={activeTabId}
+        switchKey={settings.keymap.switchTab}
+        onSelect={switchTab}
+        onClose={closeTab}
+        onDismiss={() => setSwitcherOpen(false)}
+      />
+
+      <SettingsModal isOpen={settingsOpen} onClose={() => setSettingsOpen(false)} />
 
       <DataSourceModal
         isOpen={dsModal.isOpen}

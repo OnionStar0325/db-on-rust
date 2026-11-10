@@ -1,0 +1,806 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, ArrowDown, ArrowUp, ChevronDown, Filter } from 'lucide-react';
+import { DataValue, QueryResult, RecordField } from '../types';
+import { MessageKey, useI18n } from '../i18n';
+import { parseEdited, rawOf, textOf, valuesEqual } from '../utils/dataValue';
+
+type SortDir = 'asc' | 'desc';
+type FilterOp = 'contains' | 'equals' | 'notEquals' | 'gt' | 'gte' | 'lt' | 'lte' | 'isNull' | 'notNull';
+
+interface SortSpec {
+  col: number;
+  dir: SortDir;
+}
+interface FilterSpec {
+  op: FilterOp;
+  value: string;
+}
+interface Cell {
+  row: number; // 원본 rows 인덱스 (정렬/필터와 무관하게 안정적)
+  col: number;
+}
+
+const FILTER_OPS: FilterOp[] = ['contains', 'equals', 'notEquals', 'gt', 'gte', 'lt', 'lte', 'isNull', 'notNull'];
+const DEFAULT_WIDTH = 160;
+const MIN_WIDTH = 48;
+const PAGE_STEP = 10;
+
+/* ------------------------------------------------------------------ 값 유틸 */
+
+const isNumeric = (s: string) => s.trim() !== '' && !Number.isNaN(Number(s));
+
+/** null 은 방향과 무관하게 항상 마지막 */
+const compareCells = (a: DataValue, b: DataValue, dir: SortDir): number => {
+  const x = rawOf(a);
+  const y = rawOf(b);
+  if (x === null && y === null) return 0;
+  if (x === null) return 1;
+  if (y === null) return -1;
+  let r: number;
+  if (typeof x === 'number' && typeof y === 'number') r = x - y;
+  else r = textOf(a).localeCompare(textOf(b), undefined, { numeric: true, sensitivity: 'base' });
+  return dir === 'asc' ? r : -r;
+};
+
+const matchesFilter = (cell: DataValue, f: FilterSpec): boolean => {
+  const isNull = rawOf(cell) === null;
+  if (f.op === 'isNull') return isNull;
+  if (f.op === 'notNull') return !isNull;
+  if (isNull) return false;
+
+  const text = textOf(cell);
+  const v = f.value;
+  if (f.op === 'contains') return text.toLowerCase().includes(v.toLowerCase());
+
+  const bothNumeric = isNumeric(text) && isNumeric(v);
+  const cmp = bothNumeric ? Number(text) - Number(v) : text.localeCompare(v, undefined, { sensitivity: 'base' });
+  switch (f.op) {
+    case 'equals': return cmp === 0;
+    case 'notEquals': return cmp !== 0;
+    case 'gt': return cmp > 0;
+    case 'gte': return cmp >= 0;
+    case 'lt': return cmp < 0;
+    case 'lte': return cmp <= 0;
+    default: return true;
+  }
+};
+
+/* ------------------------------------------------------------------ 컴포넌트 */
+
+interface ResultGridProps {
+  data: QueryResult | null;
+  dirtyCells: Record<string, { original: DataValue; current: DataValue }>;
+  onCellChange: (rowIndex: number, colName: string, originalVal: DataValue, newVal: DataValue) => void;
+  onSelectCell: (colName: string, value: DataValue, record: RecordField[]) => void;
+  /** 툴바의 전체 클라이언트 필터 (모든 컬럼 값에서 부분 일치) */
+  filterText: string;
+  /** 추가 예정(INSERT) 행들 — 표 맨 아래에 표시 */
+  newRows: DataValue[][];
+  /** 삭제 예정(DELETE) 으로 표시된 원본 행 인덱스 */
+  deletedRows: Set<number>;
+  onNewRowChange: (newRowIndex: number, colIndex: number, value: DataValue) => void;
+  /** 현재 선택된 행 (원본 rows 길이 이상이면 새 행) */
+  onActiveRowChange: (row: number | null) => void;
+  /** 편집 가능 여부 (단일 테이블 SELECT 이고 키 컬럼이 모두 포함된 경우) */
+  editable: boolean;
+  /** 테이블의 키 컬럼 이름들 (헤더에 키 아이콘 표시) */
+  primaryKeys: string[];
+  /** 편집 불가 사유 안내 */
+  notice: string | null;
+}
+
+/** 컬럼 메타의 data_type → 편집 입력 해석용 기준 값 */
+const typeHint = (dataType: string | Record<string, unknown>): DataValue => {
+  const name = (typeof dataType === 'string' ? dataType : Object.keys(dataType)[0] ?? '').toLowerCase();
+  if (/int|serial/.test(name)) return { type: 'Int', value: 0 };
+  if (/float|double|decimal|numeric|real/.test(name)) return { type: 'Float', value: 0 };
+  if (/bool/.test(name)) return { type: 'Bool', value: false };
+  if (/json/.test(name)) return { type: 'Json', value: {} };
+  if (/date|time/.test(name)) return { type: 'DateTime', value: '' };
+  return { type: 'Text', value: '' };
+};
+
+export const ResultGrid: React.FC<ResultGridProps> = ({
+  data, dirtyCells, onCellChange, onSelectCell, filterText, newRows, deletedRows, onNewRowChange, onActiveRowChange,
+  editable, primaryKeys, notice,
+}) => {
+  const { t } = useI18n();
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  const [widths, setWidths] = useState<Record<number, number>>({});
+  const [sorts, setSorts] = useState<SortSpec[]>([]);
+  const [filters, setFilters] = useState<Record<number, FilterSpec>>({});
+  const [active, setActive] = useState<Cell | null>(null);
+  const [editing, setEditing] = useState<Cell | null>(null);
+  const [editValue, setEditValue] = useState('');
+  const [menu, setMenu] = useState<{ x: number; y: number; col: number } | null>(null);
+  const [gotoOpen, setGotoOpen] = useState(false);
+
+  const columns = data?.columns ?? [];
+  const rows = data?.rows ?? [];
+
+  // 컬럼 구성이 바뀌면 크기/정렬/필터/선택 초기화 (같은 컬럼 재실행이면 유지)
+  const signature = columns.map((c) => c.name).join('\u0001');
+  useEffect(() => {
+    setWidths({});
+    setSorts([]);
+    setFilters({});
+    setActive(null);
+    setEditing(null);
+    setMenu(null);
+  }, [signature]);
+
+  useEffect(() => {
+    setActive((a) => (a && a.row < rows.length + newRows.length ? a : null));
+  }, [rows.length, newRows.length]);
+
+  // 선택된 행을 상위(툴바 버튼)에 알림
+  useEffect(() => {
+    onActiveRowChange(active?.row ?? null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active?.row]);
+
+  const isKey = (name: string, flagged: boolean) =>
+    flagged || primaryKeys.some((k) => k.toLowerCase() === name.toLowerCase());
+
+  const isNewRow = (row: number) => row >= rows.length;
+  const rowValues = (row: number): DataValue[] => (isNewRow(row) ? newRows[row - rows.length] ?? [] : rows[row].values);
+
+  const effectiveCell = (row: number, col: number): DataValue => {
+    if (isNewRow(row)) return newRows[row - rows.length]?.[col] ?? { type: 'Null' };
+    const key = `${row}_${columns[col]?.name}`;
+    return dirtyCells[key]?.current ?? rows[row].values[col];
+  };
+
+  /* ---- 표시 행 계산: 필터 → 정렬 */
+  const filteredView = useMemo(() => {
+    const needle = filterText.trim().toLowerCase();
+    const colFilters = Object.entries(filters).map(([c, f]) => [Number(c), f] as const);
+    let idx = rows.map((_, i) => i);
+
+    if (needle) {
+      idx = idx.filter((i) => rows[i].values.some((v) => textOf(v).toLowerCase().includes(needle)));
+    }
+    if (colFilters.length) {
+      idx = idx.filter((i) => colFilters.every(([c, f]) => matchesFilter(rows[i].values[c], f)));
+    }
+    if (sorts.length) {
+      idx = [...idx].sort((a, b) => {
+        for (const s of sorts) {
+          const r = compareCells(rows[a].values[s.col], rows[b].values[s.col], s.dir);
+          if (r !== 0) return r;
+        }
+        return a - b; // 안정 정렬
+      });
+    }
+    return idx;
+  }, [rows, filters, sorts, filterText]);
+
+  // 새 행은 필터/정렬과 무관하게 맨 아래에 항상 표시
+  const view = useMemo(
+    () => [...filteredView, ...newRows.map((_, k) => rows.length + k)],
+    [filteredView, newRows, rows.length],
+  );
+
+  // 행이 새로 추가되면 그 행의 첫 셀을 선택
+  const prevNewLen = useRef(newRows.length);
+  useEffect(() => {
+    if (newRows.length > prevNewLen.current && columns.length) {
+      setActive({ row: rows.length + newRows.length - 1, col: 0 });
+      containerRef.current?.focus();
+    }
+    prevNewLen.current = newRows.length;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [newRows.length]);
+
+  /* ---- 선택 / 스크롤 */
+  const select = (row: number, col: number) => {
+    setActive({ row, col });
+    const record: RecordField[] = columns.map((c, i) => ({ name: c.name, value: effectiveCell(row, i) }));
+    onSelectCell(columns[col].name, effectiveCell(row, col), record);
+  };
+
+  useEffect(() => {
+    if (!active) return;
+    containerRef.current
+      ?.querySelector(`[data-cell="${active.row}_${active.col}"]`)
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [active]);
+
+  const focusGrid = () => containerRef.current?.focus();
+
+  /* ---- 편집 */
+  const startEdit = (row: number, col: number) => {
+    if (!editable || deletedRows.has(row)) return; // 편집 불가 결과 / 삭제 예정 행
+    const cell = effectiveCell(row, col);
+    setEditing({ row, col });
+    setEditValue(rawOf(cell) === null ? '' : textOf(cell));
+  };
+
+  const commitEdit = () => {
+    if (!editing) return;
+    const { row, col } = editing;
+    const current = effectiveCell(row, col);
+    setEditing(null);
+    focusGrid();
+
+    if (isNewRow(row)) {
+      const next = parseEdited(editValue, typeHint(columns[col].data_type));
+      if (!valuesEqual(next, current)) onNewRowChange(row - rows.length, col, next);
+      return;
+    }
+
+    const original = rows[row].values[col];
+    const next = parseEdited(editValue, original);
+    // 값이 바뀌지 않았으면 변경으로 취급하지 않는다
+    if (valuesEqual(next, current)) return;
+    onCellChange(row, columns[col].name, original, next);
+  };
+
+  const cancelEdit = () => {
+    setEditing(null);
+    focusGrid();
+  };
+
+  /* ---- 키보드 */
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (editing) return;
+
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') {
+      e.preventDefault(); // 브라우저의 "파일 열기" 방지
+      if (columns.length) setGotoOpen(true);
+      return;
+    }
+    if (!columns.length || !view.length) return;
+
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && active) {
+      e.preventDefault();
+      navigator.clipboard?.writeText(textOf(effectiveCell(active.row, active.col)));
+      return;
+    }
+
+    let pos = active ? view.indexOf(active.row) : -1;
+    let col = active?.col ?? 0;
+    const lastRow = view.length - 1;
+    const lastCol = columns.length - 1;
+
+    switch (e.key) {
+      case 'ArrowDown': pos = pos < 0 ? 0 : Math.min(lastRow, pos + 1); break;
+      case 'ArrowUp': pos = pos < 0 ? 0 : Math.max(0, pos - 1); break;
+      case 'ArrowRight': col = Math.min(lastCol, col + 1); pos = Math.max(pos, 0); break;
+      case 'ArrowLeft': col = Math.max(0, col - 1); pos = Math.max(pos, 0); break;
+      case 'PageDown': pos = Math.min(lastRow, Math.max(pos, 0) + PAGE_STEP); break;
+      case 'PageUp': pos = Math.max(0, Math.max(pos, 0) - PAGE_STEP); break;
+      case 'Home':
+        col = 0;
+        pos = e.ctrlKey ? 0 : Math.max(pos, 0);
+        break;
+      case 'End':
+        col = lastCol;
+        pos = e.ctrlKey ? lastRow : Math.max(pos, 0);
+        break;
+      case 'Tab':
+        pos = Math.max(pos, 0);
+        if (e.shiftKey) {
+          if (col > 0) col--;
+          else if (pos > 0) { pos--; col = lastCol; }
+        } else if (col < lastCol) col++;
+        else if (pos < lastRow) { pos++; col = 0; }
+        break;
+      case 'Enter':
+      case 'F2':
+        if (active) {
+          e.preventDefault();
+          startEdit(active.row, active.col);
+        }
+        return;
+      default:
+        return;
+    }
+    e.preventDefault();
+    select(view[pos], col);
+  };
+
+  /* ---- 정렬 */
+  const toggleSort = (col: number, additive: boolean) => {
+    setSorts((prev) => {
+      const cur = prev.find((s) => s.col === col);
+      const next: SortSpec | null = !cur ? { col, dir: 'asc' } : cur.dir === 'asc' ? { col, dir: 'desc' } : null;
+      if (additive) {
+        const others = prev.filter((s) => s.col !== col);
+        return next ? [...others, next] : others;
+      }
+      return next ? [next] : [];
+    });
+  };
+
+  const setSort = (col: number, dir: SortDir | null) =>
+    setSorts((prev) => {
+      const others = prev.filter((s) => s.col !== col);
+      return dir ? (prev.length > 1 ? [...others, { col, dir }] : [{ col, dir }]) : others;
+    });
+
+  /* ---- 컬럼 크기 */
+  const widthOf = (i: number) => widths[i] ?? DEFAULT_WIDTH;
+
+  const startResize = (e: React.PointerEvent, col: number) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startW = widthOf(col);
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    const move = (ev: PointerEvent) =>
+      setWidths((w) => ({ ...w, [col]: Math.max(MIN_WIDTH, startW + ev.clientX - startX) }));
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+
+  const autosize = (col: number) => {
+    const sample = rows.slice(0, 200);
+    const longest = Math.max(
+      columns[col].name.length + columns[col].raw_type_name.length + 4,
+      ...sample.map((r) => textOf(r.values[col]).length),
+    );
+    setWidths((w) => ({ ...w, [col]: Math.min(600, Math.max(MIN_WIDTH, longest * 7 + 24)) }));
+  };
+
+  /* ---- 렌더 */
+  if (!data || columns.length === 0) {
+    return (
+      <div className="flex flex-col items-center justify-center h-full text-jb-muted text-xs">
+        <AlertCircle className="w-6 h-6 mb-1.5 opacity-40" />
+        <span>{t('bottom.empty')}</span>
+      </div>
+    );
+  }
+
+  const totalWidth = 44 + columns.reduce((sum, _c, i) => sum + widthOf(i), 0);
+  const isFiltered = filteredView.length !== rows.length;
+
+  return (
+    <div className="relative flex flex-col h-full min-h-0">
+      {notice && (
+        <div className="shrink-0 px-2 py-0.5 text-[10px] text-jb-warn border-b border-jb-border bg-jb-panel">{notice}</div>
+      )}
+      <div
+        ref={containerRef}
+        tabIndex={0}
+        onKeyDown={onKeyDown}
+        className="flex-1 overflow-auto bg-jb-bg outline-none focus:outline-none"
+        style={{ scrollPaddingTop: 28 }}
+      >
+        <table className="border-collapse text-[11px] font-mono text-left" style={{ tableLayout: 'fixed', width: totalWidth }}>
+          <colgroup>
+            <col style={{ width: 44 }} />
+            {columns.map((_c, i) => (
+              <col key={i} style={{ width: widthOf(i) }} />
+            ))}
+          </colgroup>
+          <thead className="bg-jb-panel text-jb-muted sticky top-0 z-10 border-b border-jb-border shadow-sm">
+            <tr>
+              <th className="p-1.5 border-r border-jb-border text-center bg-jb-panel text-[10px]">#</th>
+              {columns.map((col, i) => {
+                const sortIdx = sorts.findIndex((s) => s.col === i);
+                const sort = sorts[sortIdx];
+                const filtered = !!filters[i];
+                return (
+                  <th
+                    key={i}
+                    onClick={(e) => toggleSort(i, e.shiftKey)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setMenu({ x: e.clientX, y: e.clientY, col: i });
+                    }}
+                    className={`relative p-1.5 border-r border-jb-border cursor-pointer hover:bg-jb-hover/60 ${
+                      active?.col === i ? 'bg-jb-hover/40' : ''
+                    }`}
+                  >
+                    <div className="flex items-center justify-between pr-3 overflow-hidden">
+                      <span className="flex items-center space-x-1 min-w-0">
+                        <span className={`font-semibold truncate ${isKey(col.name, col.is_primary_key) ? 'text-amber-400' : 'text-jb-text'}`}>
+                          {col.name} {isKey(col.name, col.is_primary_key) && <span title={t('grid.keyColumn')}>🔑</span>}
+                        </span>
+                        {sort &&
+                          (sort.dir === 'asc' ? (
+                            <ArrowUp className="w-3 h-3 text-jb-accent shrink-0" />
+                          ) : (
+                            <ArrowDown className="w-3 h-3 text-jb-accent shrink-0" />
+                          ))}
+                        {sorts.length > 1 && sort && <span className="text-[9px] text-jb-accent">{sortIdx + 1}</span>}
+                        {filtered && <Filter className="w-3 h-3 text-jb-warn shrink-0" />}
+                      </span>
+                      <span className="flex items-center space-x-0.5 shrink-0">
+                        <span className="text-[9px] text-jb-muted font-normal truncate max-w-[70px]">{col.raw_type_name}</span>
+                        <button
+                          title={t('grid.menu')}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                            setMenu({ x: r.left, y: r.bottom, col: i });
+                          }}
+                          className="p-0.5 rounded hover:bg-jb-hover text-jb-muted hover:text-jb-text"
+                        >
+                          <ChevronDown className="w-3 h-3" />
+                        </button>
+                      </span>
+                    </div>
+                    <div
+                      onPointerDown={(e) => startResize(e, i)}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        autosize(i);
+                      }}
+                      onClick={(e) => e.stopPropagation()}
+                      title={t('grid.resizeHint')}
+                      className="absolute top-0 right-0 h-full w-1.5 cursor-col-resize hover:bg-jb-accent/60"
+                    />
+                  </th>
+                );
+              })}
+            </tr>
+          </thead>
+          <tbody>
+            {view.map((rIdx, displayIdx) => {
+              const rowIsNew = isNewRow(rIdx);
+              const rowIsDeleted = deletedRows.has(rIdx);
+              return (
+              <tr
+                key={rIdx}
+                className={`border-b border-jb-border/40 ${
+                  rowIsDeleted ? 'bg-red-950/30 line-through text-red-400' : rowIsNew ? 'bg-emerald-950/30' : 'hover:bg-jb-hover/60'
+                }`}
+              >
+                <td
+                  onClick={() => select(rIdx, active?.col ?? 0)}
+                  className={`p-1.5 border-r border-jb-border/40 text-center text-[10px] bg-jb-panel/30 cursor-pointer ${
+                    active?.row === rIdx ? 'text-jb-accent font-bold' : 'text-jb-muted'
+                  }`}
+                >
+                  {rowIsNew ? '+' : rowIsDeleted ? '−' : displayIdx + 1}
+                </td>
+                {rowValues(rIdx).map((cell, cIdx) => {
+                  const colName = columns[cIdx].name;
+                  const cellKey = `${rIdx}_${colName}`;
+                  const isDirty = !rowIsNew && !rowIsDeleted && !!dirtyCells[cellKey];
+                  const current = isDirty ? dirtyCells[cellKey].current : cell;
+                  const isActive = active?.row === rIdx && active?.col === cIdx;
+                  const isEditing = editing?.row === rIdx && editing?.col === cIdx;
+
+                  return (
+                    <td
+                      key={cIdx}
+                      data-cell={`${rIdx}_${cIdx}`}
+                      onClick={() => select(rIdx, cIdx)}
+                      onDoubleClick={() => startEdit(rIdx, cIdx)}
+                      className={`p-1.5 border-r border-jb-border/40 overflow-hidden text-ellipsis whitespace-nowrap cursor-cell ${
+                        isDirty ? 'bg-amber-950/40 text-amber-300 font-semibold' : 'text-jb-text'
+                      } ${isActive ? 'outline outline-2 -outline-offset-2 outline-jb-accent bg-jb-accent/10' : ''}`}
+                    >
+                      {isEditing ? (
+                        <input
+                          autoFocus
+                          type="text"
+                          value={editValue}
+                          onChange={(e) => setEditValue(e.target.value)}
+                          onBlur={commitEdit}
+                          onKeyDown={(e) => {
+                            e.stopPropagation();
+                            if (e.key === 'Enter') commitEdit();
+                            if (e.key === 'Escape') cancelEdit();
+                          }}
+                          className="w-full bg-jb-panel border border-jb-accent px-1 py-0.5 rounded text-white font-mono text-[11px] focus:outline-none"
+                        />
+                      ) : current.type === 'Null' ? (
+                        <span className="text-jb-muted italic text-[10px]">null</span>
+                      ) : (
+                        <span title={textOf(current)}>{textOf(current)}</span>
+                      )}
+                    </td>
+                  );
+                })}
+              </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        {view.length === 0 && <div className="p-4 text-center text-jb-muted">{t('grid.noMatch')}</div>}
+      </div>
+
+      {isFiltered && (
+        <div className="shrink-0 px-2 py-0.5 text-[10px] text-jb-warn border-t border-jb-border bg-jb-panel">
+          {t('grid.filtered', { shown: filteredView.length, total: rows.length })}
+        </div>
+      )}
+
+      {menu && (
+        <ColumnMenu
+          x={menu.x}
+          y={menu.y}
+          colName={columns[menu.col].name}
+          sort={sorts.find((s) => s.col === menu.col)?.dir ?? null}
+          filter={filters[menu.col] ?? null}
+          onSort={(dir) => setSort(menu.col, dir)}
+          onFilter={(f) =>
+            setFilters((prev) => {
+              const next = { ...prev };
+              if (f) next[menu.col] = f;
+              else delete next[menu.col];
+              return next;
+            })
+          }
+          onAutosize={() => autosize(menu.col)}
+          onResetWidth={() =>
+            setWidths((w) => {
+              const next = { ...w };
+              delete next[menu.col];
+              return next;
+            })
+          }
+          onClose={() => {
+            setMenu(null);
+            focusGrid();
+          }}
+        />
+      )}
+
+      {gotoOpen && (
+        <GotoColumn
+          columns={columns.map((c) => ({ name: c.name, type: c.raw_type_name }))}
+          currentCol={active?.col ?? 0}
+          onPick={(col) => {
+            setGotoOpen(false);
+            const row = active && view.includes(active.row) ? active.row : view[0];
+            if (row !== undefined) select(row, col);
+            focusGrid();
+          }}
+          onClose={() => {
+            setGotoOpen(false);
+            focusGrid();
+          }}
+        />
+      )}
+    </div>
+  );
+};
+
+/* ------------------------------------------------------------------ 컬럼 헤더 컨텍스트 메뉴 */
+
+interface ColumnMenuProps {
+  x: number;
+  y: number;
+  colName: string;
+  sort: SortDir | null;
+  filter: FilterSpec | null;
+  onSort: (dir: SortDir | null) => void;
+  onFilter: (f: FilterSpec | null) => void;
+  onAutosize: () => void;
+  onResetWidth: () => void;
+  onClose: () => void;
+}
+
+const ColumnMenu: React.FC<ColumnMenuProps> = ({
+  x, y, colName, sort, filter, onSort, onFilter, onAutosize, onResetWidth, onClose,
+}) => {
+  const { t } = useI18n();
+  const ref = useRef<HTMLDivElement>(null);
+  const [op, setOp] = useState<FilterOp>(filter?.op ?? 'contains');
+  const [value, setValue] = useState(filter?.value ?? '');
+  const [pos, setPos] = useState({ left: x, top: y });
+
+  // 화면 밖으로 나가지 않도록 보정
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    setPos({
+      left: Math.max(4, Math.min(x, window.innerWidth - r.width - 4)),
+      top: Math.max(4, Math.min(y, window.innerHeight - r.height - 4)),
+    });
+  }, [x, y]);
+
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) onClose();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [onClose]);
+
+  const needsValue = op !== 'isNull' && op !== 'notNull';
+  const apply = () => {
+    if (needsValue && value === '') onFilter(null);
+    else onFilter({ op, value });
+    onClose();
+  };
+
+  const item = 'w-full flex items-center space-x-2 px-3 py-1.5 text-left hover:bg-jb-hover disabled:opacity-40 disabled:hover:bg-transparent';
+
+  return (
+    <div
+      ref={ref}
+      style={{ left: pos.left, top: pos.top }}
+      className="fixed z-50 w-60 bg-jb-panel border border-jb-border rounded shadow-2xl text-xs text-jb-text py-1 select-none"
+    >
+      <div className="px-3 py-1 text-[10px] text-jb-muted font-semibold uppercase tracking-wider truncate">{colName}</div>
+
+      <button className={item} onClick={() => { onSort('asc'); onClose(); }}>
+        <ArrowUp className="w-3.5 h-3.5" />
+        <span className="flex-1">{t('grid.sortAsc')}</span>
+        {sort === 'asc' && <span className="text-jb-accent">●</span>}
+      </button>
+      <button className={item} onClick={() => { onSort('desc'); onClose(); }}>
+        <ArrowDown className="w-3.5 h-3.5" />
+        <span className="flex-1">{t('grid.sortDesc')}</span>
+        {sort === 'desc' && <span className="text-jb-accent">●</span>}
+      </button>
+      <button className={item} disabled={!sort} onClick={() => { onSort(null); onClose(); }}>
+        <span className="w-3.5" />
+        <span>{t('grid.clearSort')}</span>
+      </button>
+
+      <div className="my-1 border-t border-jb-border" />
+
+      <div className="px-3 py-1 space-y-1.5">
+        <div className="flex items-center space-x-1 text-[10px] text-jb-muted font-semibold uppercase tracking-wider">
+          <Filter className="w-3 h-3" />
+          <span>{t('grid.filter')}</span>
+        </div>
+        <select
+          value={op}
+          onChange={(e) => setOp(e.target.value as FilterOp)}
+          className="w-full bg-jb-bg border border-jb-border rounded px-1.5 py-1 focus:outline-none focus:border-jb-accent"
+        >
+          {FILTER_OPS.map((o) => (
+            <option key={o} value={o}>
+              {t(`grid.op.${o}` as MessageKey)}
+            </option>
+          ))}
+        </select>
+        {needsValue && (
+          <input
+            autoFocus
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') apply();
+            }}
+            placeholder={t('grid.filterValue')}
+            className="w-full bg-jb-bg border border-jb-border rounded px-1.5 py-1 font-mono focus:outline-none focus:border-jb-accent"
+          />
+        )}
+        <div className="flex justify-between">
+          <button
+            disabled={!filter}
+            onClick={() => { onFilter(null); onClose(); }}
+            className="px-2 py-1 rounded border border-jb-border hover:bg-jb-hover disabled:opacity-40"
+          >
+            {t('grid.clearFilter')}
+          </button>
+          <button onClick={apply} className="px-3 py-1 rounded bg-jb-accent text-white font-semibold hover:opacity-90">
+            {t('grid.apply')}
+          </button>
+        </div>
+      </div>
+
+      <div className="my-1 border-t border-jb-border" />
+
+      <button className={item} onClick={() => { onAutosize(); onClose(); }}>
+        <span className="w-3.5" />
+        <span>{t('grid.autosize')}</span>
+      </button>
+      <button className={item} onClick={() => { onResetWidth(); onClose(); }}>
+        <span className="w-3.5" />
+        <span>{t('grid.resetWidth')}</span>
+      </button>
+      <button
+        className={item}
+        onClick={() => {
+          navigator.clipboard?.writeText(colName);
+          onClose();
+        }}
+      >
+        <span className="w-3.5" />
+        <span>{t('grid.copyName')}</span>
+      </button>
+    </div>
+  );
+};
+
+/* ------------------------------------------------------------------ Ctrl+O: 컬럼로 이동 */
+
+interface GotoColumnProps {
+  columns: { name: string; type: string }[];
+  currentCol: number;
+  onPick: (col: number) => void;
+  onClose: () => void;
+}
+
+const GotoColumn: React.FC<GotoColumnProps> = ({ columns, currentCol, onPick, onClose }) => {
+  const { t } = useI18n();
+  const [query, setQuery] = useState('');
+  const [cursor, setCursor] = useState(0);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  const matches = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return columns
+      .map((c, i) => ({ ...c, i }))
+      .filter((c) => !q || c.name.toLowerCase().includes(q) || String(c.i + 1) === q);
+  }, [columns, query]);
+
+  useEffect(() => setCursor(0), [query]);
+
+  useEffect(() => {
+    listRef.current?.querySelector(`[data-idx="${cursor}"]`)?.scrollIntoView({ block: 'nearest' });
+  }, [cursor]);
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    e.stopPropagation();
+    if (e.key === 'Escape') onClose();
+    else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setCursor((c) => Math.min(matches.length - 1, c + 1));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setCursor((c) => Math.max(0, c - 1));
+    } else if (e.key === 'Enter' && matches[cursor]) {
+      e.preventDefault();
+      onPick(matches[cursor].i);
+    }
+  };
+
+  return (
+    <div className="absolute inset-0 z-40 flex items-start justify-center pt-8 bg-black/30" onMouseDown={onClose}>
+      <div
+        onMouseDown={(e) => e.stopPropagation()}
+        className="w-80 bg-jb-panel border border-jb-border rounded shadow-2xl text-xs text-jb-text overflow-hidden"
+      >
+        <input
+          autoFocus
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={onKeyDown}
+          placeholder={t('grid.gotoPlaceholder')}
+          className="w-full px-3 py-2 bg-jb-bg border-b border-jb-border font-mono focus:outline-none"
+        />
+        <div ref={listRef} className="max-h-56 overflow-y-auto">
+          {matches.length === 0 ? (
+            <div className="px-3 py-2 text-jb-muted">{t('grid.gotoNone')}</div>
+          ) : (
+            matches.map((c, idx) => (
+              <div
+                key={c.i}
+                data-idx={idx}
+                onClick={() => onPick(c.i)}
+                onMouseEnter={() => setCursor(idx)}
+                className={`flex items-center justify-between px-3 py-1.5 cursor-pointer ${
+                  idx === cursor ? 'bg-jb-accent/25' : ''
+                }`}
+              >
+                <span className="flex items-center space-x-2 min-w-0">
+                  <span className="w-5 text-right text-[10px] text-jb-muted">{c.i + 1}</span>
+                  <span className={`font-mono truncate ${c.i === currentCol ? 'text-jb-accent font-semibold' : ''}`}>{c.name}</span>
+                </span>
+                <span className="ml-2 text-[10px] text-jb-muted truncate">{c.type}</span>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

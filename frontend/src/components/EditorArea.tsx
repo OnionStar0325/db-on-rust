@@ -6,9 +6,14 @@ import {
   Layers,
   FileCode,
   X,
-  Plus
+  Plus,
+  ListTree,
+  Square,
+  ScrollText,
+  Settings as SettingsIcon
 } from 'lucide-react';
-import { SqlEditor } from './Editor';
+import { SqlEditor, SelectionInfo } from './Editor';
+import { ActionId, useSettings } from '../settings';
 import { ConnectionProfile } from '../types';
 import { useI18n } from '../i18n';
 
@@ -16,8 +21,10 @@ interface EditorAreaProps {
   sql: string;
   onSqlChange: (sql: string) => void;
   currentConnection: ConnectionProfile | null;
-  onRunQuery: () => void;
-  onFormatQuery: () => void;
+  /** 콘솔 탭 바 (App 이 탭 상태를 소유) */
+  tabBar: React.ReactNode;
+  onAction: (action: ActionId) => void;
+  onSelectionChange: (info: SelectionInfo) => void;
   onCheckVariables: () => void;
   onOpenMultiDbModal: () => void;
   isRunning: boolean;
@@ -27,13 +34,16 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
   sql,
   onSqlChange,
   currentConnection,
-  onRunQuery,
-  onFormatQuery,
+  tabBar,
+  onAction,
+  onSelectionChange,
   onCheckVariables,
   onOpenMultiDbModal,
   isRunning,
 }) => {
   const { t } = useI18n();
+  const { settings } = useSettings();
+  const keys = settings.keymap;
   const primaryColor = currentConnection?.environment.primary_color || '#3574f0';
   const envLevel = typeof currentConnection?.environment.level === 'string'
     ? currentConnection.environment.level.toUpperCase()
@@ -43,27 +53,7 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
     <div className="flex-1 flex flex-col h-full bg-jb-bg overflow-hidden">
       {/* 1. DataGrip 스타일 상단 에디터 탭 바 */}
       <div className="h-9 bg-jb-header border-b border-jb-border flex items-center justify-between px-2 select-none">
-        <div className="flex items-center space-x-1 h-full">
-          <div className="flex items-center space-x-2 px-3 h-full bg-jb-bg text-jb-text font-medium text-xs border-r border-jb-border border-b-2 border-b-jb-accent">
-            <FileCode className="w-3.5 h-3.5 text-jb-accent" />
-            <span>console.sql</span>
-            <span
-              className="w-2 h-2 rounded-full inline-block ml-1"
-              style={{ backgroundColor: primaryColor }}
-              title={t('editor.connectionTitle', { name: currentConnection?.name ?? '' })}
-            />
-            <button className="p-0.5 hover:bg-jb-hover rounded text-jb-muted hover:text-jb-text">
-              <X className="w-3 h-3" />
-            </button>
-          </div>
-
-          <button
-            title={t('editor.newConsole')}
-            className="p-1 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded ml-1"
-          >
-            <Plus className="w-3.5 h-3.5" />
-          </button>
-        </div>
+        <div className="flex-1 min-w-0 h-full">{tabBar}</div>
 
         {/* 우측 환경 뱃지 */}
         {currentConnection && (
@@ -87,9 +77,9 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
         <div className="flex items-center space-x-1">
           {/* 실행 버튼 (JetBrains Green 삼각형) */}
           <button
-            onClick={onRunQuery}
+            onClick={() => onAction('run')}
             disabled={isRunning}
-            title={t('editor.runTitle')}
+            title={t('editor.runTitle', { key: keys.run })}
             className="flex items-center space-x-1 px-2.5 py-1 bg-jb-success hover:brightness-110 rounded text-white font-bold transition disabled:opacity-50"
           >
             <Play className="w-3.5 h-3.5 fill-current" />
@@ -97,11 +87,42 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
           </button>
 
           <div className="h-4 w-px bg-jb-border mx-1" />
+          <button
+            onClick={() => onAction('runScript')}
+            disabled={isRunning}
+            title={t('editor.runScriptTitle', { key: keys.runScript })}
+            className="flex items-center space-x-1 px-2 py-1 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded transition disabled:opacity-50"
+          >
+            <ScrollText className="w-3.5 h-3.5 text-jb-icon" />
+            <span className="text-[11px]">{t('editor.runScript')}</span>
+          </button>
+
+          <button
+            onClick={() => onAction('explain')}
+            disabled={isRunning}
+            title={t('editor.explainTitle', { key: keys.explain })}
+            className="flex items-center space-x-1 px-2 py-1 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded transition disabled:opacity-50"
+          >
+            <ListTree className="w-3.5 h-3.5 text-jb-icon" />
+            <span className="text-[11px]">{t('editor.explain')}</span>
+          </button>
+
+          {isRunning && (
+            <button
+              onClick={() => onAction('cancel')}
+              title={t('editor.cancelTitle', { key: keys.cancel })}
+              className="flex items-center space-x-1 px-2 py-1 text-red-400 hover:bg-jb-hover rounded transition"
+            >
+              <Square className="w-3.5 h-3.5 fill-current" />
+              <span className="text-[11px]">{t('editor.cancel')}</span>
+            </button>
+          )}
+
 
           {/* SQL 포맷팅 */}
           <button
-            onClick={onFormatQuery}
-            title={t('editor.formatTitle')}
+            onClick={() => onAction('format')}
+            title={t('editor.formatTitle', { key: keys.format })}
             className="flex items-center space-x-1 px-2 py-1 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded transition"
           >
             <AlignLeft className="w-3.5 h-3.5 text-jb-icon" />
@@ -133,6 +154,13 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
           <span>{t('editor.schema')}: <strong className="text-jb-text">public</strong></span>
           <span>|</span>
           <span>{t('editor.tx')}: <strong className="text-jb-success">Auto-Commit</strong></span>
+          <button
+            onClick={() => onAction('settings')}
+            title={t('settings.open', { key: keys.settings })}
+            className="p-1 ml-1 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded"
+          >
+            <SettingsIcon className="w-3.5 h-3.5" />
+          </button>
         </div>
       </div>
 
@@ -143,8 +171,8 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
           onChange={onSqlChange}
           primaryColor={primaryColor}
           connectionUrl={currentConnection?.connection_url}
-          onRunQuery={onRunQuery}
-          onFormatQuery={onFormatQuery}
+          onAction={onAction}
+          onSelectionChange={onSelectionChange}
         />
       </div>
     </div>

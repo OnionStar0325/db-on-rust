@@ -73,17 +73,23 @@ impl SqlReverseGenerator {
             }
 
             RowChangeAction::Insert => {
+                // 모든 컬럼이 비어 있으면 DB 기본값으로만 한 행을 삽입한다
                 if diff.insert_values.is_empty() {
-                    return Err(DbError::Other("No columns specified for insert".to_string()));
+                    return match dialect {
+                        DatabaseKind::Mysql => Ok(format!("INSERT INTO {} () VALUES ();", table_identifier)),
+                        DatabaseKind::Oracle => Err(DbError::Other(
+                            "Oracle requires at least one column value for INSERT".to_string(),
+                        )),
+                        _ => Ok(format!("INSERT INTO {} DEFAULT VALUES;", table_identifier)),
+                    };
                 }
 
-                let mut cols = Vec::new();
-                let mut vals = Vec::new();
+                // HashMap 순서는 비결정적이므로 컬럼명 순으로 정렬해 항상 같은 SQL 을 만든다
+                let mut entries: Vec<(&String, &DataValue)> = diff.insert_values.iter().collect();
+                entries.sort_by(|a, b| a.0.cmp(b.0));
 
-                for (col, val) in &diff.insert_values {
-                    cols.push(Self::escape_identifier(col, dialect));
-                    vals.push(Self::value_to_sql_literal(val));
-                }
+                let cols: Vec<String> = entries.iter().map(|(c, _)| Self::escape_identifier(c, dialect)).collect();
+                let vals: Vec<String> = entries.iter().map(|(_, v)| Self::value_to_sql_literal(v)).collect();
 
                 Ok(format!(
                     "INSERT INTO {} ({}) VALUES ({});",
@@ -134,12 +140,19 @@ impl SqlReverseGenerator {
         let mut clauses = Vec::new();
 
         if !pks.is_empty() {
-            for (pk_col, pk_val) in pks {
-                clauses.push(format!(
-                    "{} = {}",
-                    Self::escape_identifier(pk_col, dialect),
-                    Self::value_to_sql_literal(pk_val)
-                ));
+            // HashMap 순서는 비결정적이므로 컬럼명 순으로 정렬해 항상 같은 SQL 을 만든다
+            let mut keys: Vec<&String> = pks.keys().collect();
+            keys.sort();
+            for pk_col in keys {
+                let pk_val = &pks[pk_col];
+                clauses.push(match pk_val {
+                    DataValue::Null => format!("{} IS NULL", Self::escape_identifier(pk_col, dialect)),
+                    other => format!(
+                        "{} = {}",
+                        Self::escape_identifier(pk_col, dialect),
+                        Self::value_to_sql_literal(other)
+                    ),
+                });
             }
         } else {
             // PK가 없을 경우 충돌 방지를 위해 변경 전 모든 셀을 WHERE 조건에 대입

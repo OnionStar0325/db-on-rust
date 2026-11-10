@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Code,
   FileCode,
@@ -10,13 +10,14 @@ import {
   Search,
   Sparkles
 } from 'lucide-react';
-import { DataValue } from '../types';
+import { DataValue, SelectedCell } from '../types';
+import { makeMatcher, recordToJsonLines } from '../utils/recordJson';
 import { useI18n } from '../i18n';
 
 interface RightPanelProps {
   isOpen: boolean;
   onToggle: () => void;
-  selectedCellData: { colName: string; value: DataValue } | null;
+  selectedCellData: SelectedCell | null;
   applySql: string | null;
   applyError: string | null;
   onExecuteApply: () => void;
@@ -36,6 +37,13 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   const [activeTab, setActiveTab] = useState<'json' | 'script' | 'apply'>('json');
   const [copied, setCopied] = useState<boolean>(false);
   const [searchPath, setSearchPath] = useState<string>('');
+  const jsonScrollRef = useRef<HTMLDivElement>(null);
+  const search = useMemo(() => makeMatcher(searchPath), [searchPath]);
+
+  // 셀을 선택하면 레코드 JSON 안에서 해당 컬럼 영역이 보이도록 스크롤
+  useEffect(() => {
+    jsonScrollRef.current?.querySelector('[data-hl="1"]')?.scrollIntoView({ block: 'nearest' });
+  }, [selectedCellData]);
 
   if (!isOpen) {
     return (
@@ -52,24 +60,33 @@ export const RightPanel: React.FC<RightPanelProps> = ({
     );
   }
 
-  // JSON 데이터 계산
-  const getJsonString = (): string => {
-    if (!selectedCellData) return JSON.stringify({ message: t('right.noCell') }, null, 2);
-    const val = selectedCellData.value;
-    if (val.type === 'Json') {
-      return JSON.stringify(val.value, null, 2);
-    }
-    if (typeof val.value === 'string' && (val.value.startsWith('{') || val.value.startsWith('['))) {
-      try {
-        return JSON.stringify(JSON.parse(val.value), null, 2);
-      } catch {
-        return val.value;
-      }
-    }
-    return JSON.stringify({ [selectedCellData.colName]: val.value ?? null }, null, 2);
-  };
+  // JSON 데이터 계산: 클릭한 셀이 속한 레코드 전체(검색어가 있으면 일치하는 노드만), 선택한 컬럼 영역은 강조
+  const filtering = !!search.matcher;
+  const jsonLines = selectedCellData
+    ? recordToJsonLines(selectedCellData.record, selectedCellData.colName, search.matcher)
+    : [{ text: JSON.stringify({ message: t('right.noCell') }, null, 2), selected: false }];
+  const jsonContent = jsonLines.map((l) => l.text).join('\n');
 
-  const jsonContent = getJsonString();
+  // 일치한 부분을 <mark> 로 강조
+  const renderText = (text: string): React.ReactNode => {
+    const hl = search.matcher?.highlight;
+    if (!hl || !text) return text || ' ';
+    const parts: React.ReactNode[] = [];
+    let last = 0;
+    for (const m of text.matchAll(hl)) {
+      if (!m[0]) continue;
+      const idx = m.index ?? 0;
+      if (idx > last) parts.push(text.slice(last, idx));
+      parts.push(
+        <mark key={idx} className="bg-amber-400/40 text-white rounded-sm">
+          {m[0]}
+        </mark>,
+      );
+      last = idx + m[0].length;
+    }
+    if (last < text.length) parts.push(text.slice(last));
+    return parts.length > 0 ? parts : text;
+  };
 
   const handleCopy = (text: string) => {
     navigator.clipboard.writeText(text);
@@ -148,7 +165,13 @@ VALUES (101, '홍길동', 'hong@example.com', '{"theme":"dark","roles":["admin"]
               placeholder={t('right.jsonSearch')}
               value={searchPath}
               onChange={(e) => setSearchPath(e.target.value)}
-              className="flex-1 bg-jb-bg border border-jb-border px-2 py-1 text-[11px] rounded text-jb-text font-mono focus:outline-none focus:border-jb-accent"
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setSearchPath('');
+              }}
+              title={search.error ? t('right.regexError', { error: search.error }) : undefined}
+              className={`flex-1 bg-jb-bg border px-2 py-1 text-[11px] rounded text-jb-text font-mono focus:outline-none ${
+                search.error ? 'border-red-500 focus:border-red-500' : 'border-jb-border focus:border-jb-accent'
+              }`}
             />
             <button
               onClick={() => handleCopy(jsonContent)}
@@ -167,8 +190,26 @@ VALUES (101, '홍길동', 'hong@example.com', '{"theme":"dark","roles":["admin"]
             </span>
           </div>
 
-          <div className="flex-1 overflow-auto p-3 font-mono text-[11px] text-emerald-400 leading-relaxed select-text">
-            <pre>{jsonContent}</pre>
+          <div
+            ref={jsonScrollRef}
+            className="flex-1 overflow-auto py-3 font-mono text-[11px] text-emerald-400 leading-relaxed select-text"
+          >
+            {search.error && (
+              <div className="px-3 pb-2 text-[10px] text-red-400">{t('right.regexError', { error: search.error })}</div>
+            )}
+            {filtering && jsonLines.length === 0 ? (
+              <div className="px-3 text-jb-muted italic">{t('right.jsonNoMatch')}</div>
+            ) : (
+              jsonLines.map((line, i) => (
+                <div
+                  key={i}
+                  data-hl={line.selected ? '1' : undefined}
+                  className={`whitespace-pre px-3 ${line.selected ? 'bg-jb-accent/25 border-l-2 border-jb-accent text-white' : 'border-l-2 border-transparent'}`}
+                >
+                  {renderText(line.text)}
+                </div>
+              ))
+            )}
           </div>
         </div>
       )}

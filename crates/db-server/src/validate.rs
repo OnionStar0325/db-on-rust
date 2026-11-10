@@ -36,7 +36,7 @@ const KEYWORDS: &[&str] = &[
     "DELETE", "CREATE", "TABLE", "BETWEEN", "LIKE", "NULL", "EXISTS", "WITH",
 ];
 
-fn dialect_for(kind: DatabaseKind) -> Box<dyn Dialect> {
+pub fn dialect_for(kind: DatabaseKind) -> Box<dyn Dialect> {
     match kind {
         DatabaseKind::Sqlite => Box::new(SQLiteDialect {}),
         DatabaseKind::Postgres => Box::new(PostgreSqlDialect {}),

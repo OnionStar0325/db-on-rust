@@ -47,6 +47,26 @@ export interface OutcomeDto {
   success: boolean;
   data?: QueryResult;
   error?: string;
+  /** 실제로 DB 에 전달된 SQL (변수 치환 후) */
+  executed_sql?: string;
+}
+
+/** 결과 그리드 편집 컨텍스트 (단일 테이블 SELECT 일 때만 table 존재) */
+export interface GridContext {
+  table: string | null;
+  schema: string | null;
+  primary_keys: string[];
+}
+
+export interface ConsoleEntry {
+  id: number;
+  time: string;
+  kind: 'query' | 'apply' | 'error';
+  sql: string;
+  ms?: number;
+  rows?: number;
+  affected?: number;
+  error?: string;
 }
 
 export interface CellDiff {
@@ -62,4 +82,17 @@ export interface RowDiff {
   primary_keys: Record<string, DataValue>;
   changed_cells: CellDiff[];
   insert_values: Record<string, DataValue>;
+}
+
+/** 레코드의 한 필드 (컬럼명 + 값) */
+export interface RecordField {
+  name: string;
+  value: DataValue;
+}
+
+/** JSON View 에 표시할 선택 상태: 레코드 전체 + 클릭한 컬럼 */
+export interface SelectedCell {
+  colName: string;
+  value: DataValue;
+  record: RecordField[];
 }

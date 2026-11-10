@@ -1,0 +1,310 @@
+import React, { useEffect, useState } from 'react';
+import { X, Plus, Trash2, RotateCcw } from 'lucide-react';
+import { useI18n, MessageKey } from '../i18n';
+import { ActionId, ExecOptions, LiveTemplate, useSettings } from '../settings';
+import { ACTION_IDS, comboFromEvent } from '../settings/keymap';
+
+type Tab = 'templates' | 'editor' | 'execution' | 'keymap';
+
+interface Props {
+  isOpen: boolean;
+  initialTab?: Tab;
+  onClose: () => void;
+}
+
+const inputCls =
+  'w-full bg-jb-bg border border-jb-border text-jb-text text-xs rounded px-2 py-1.5 focus:outline-none focus:border-jb-accent font-mono';
+const labelCls = 'block mb-1 text-[10px] text-jb-muted font-semibold uppercase tracking-wider';
+
+export const SettingsModal: React.FC<Props> = ({ isOpen, initialTab = 'templates', onClose }) => {
+  const { t } = useI18n();
+  const [tab, setTab] = useState<Tab>(initialTab);
+
+  useEffect(() => {
+    if (isOpen) setTab(initialTab);
+  }, [isOpen, initialTab]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, onClose]);
+
+  if (!isOpen) return null;
+
+  const tabs: { id: Tab; label: string }[] = [
+    { id: 'editor', label: t('settings.tab.editor') },
+    { id: 'templates', label: t('settings.tab.templates') },
+    { id: 'execution', label: t('settings.tab.execution') },
+    { id: 'keymap', label: t('settings.tab.keymap') },
+  ];
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+      <div className="bg-jb-panel border border-jb-border rounded-lg w-full max-w-4xl h-[600px] max-h-full shadow-2xl overflow-hidden text-xs text-jb-text flex flex-col">
+        <div className="flex items-center justify-between px-4 py-2.5 border-b border-jb-border bg-jb-header shrink-0">
+          <h3 className="text-sm font-semibold">{t('settings.title')}</h3>
+          <button onClick={onClose} title={t('common.close')} className="p-1 text-jb-muted hover:text-jb-text rounded hover:bg-jb-hover">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 flex min-h-0">
+          <nav className="w-44 shrink-0 border-r border-jb-border bg-jb-bg p-1.5 space-y-0.5">
+            {tabs.map((x) => (
+              <button
+                key={x.id}
+                onClick={() => setTab(x.id)}
+                className={`w-full text-left px-2.5 py-1.5 rounded ${
+                  tab === x.id ? 'bg-jb-hover text-jb-accent font-semibold' : 'text-jb-muted hover:text-jb-text hover:bg-jb-hover/60'
+                }`}
+              >
+                {x.label}
+              </button>
+            ))}
+          </nav>
+
+          <div className="flex-1 min-w-0 min-h-0">
+            {tab === 'editor' && <EditorTab />}
+            {tab === 'templates' && <TemplatesTab />}
+            {tab === 'execution' && <ExecutionTab />}
+            {tab === 'keymap' && <KeymapTab />}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ------------------------------------------------------------------ Live Templates */
+
+const TemplatesTab: React.FC = () => {
+  const { t } = useI18n();
+  const { settings, setTemplates, resetTemplates } = useSettings();
+  const list = settings.templates;
+  const [selectedId, setSelectedId] = useState<string | null>(list[0]?.id ?? null);
+  const selected = list.find((x) => x.id === selectedId) ?? null;
+
+  const update = (patch: Partial<LiveTemplate>) =>
+    setTemplates(list.map((x) => (x.id === selectedId ? { ...x, ...patch } : x)));
+
+  const add = () => {
+    const id = `user-${Date.now().toString(36)}`;
+    setTemplates([...list, { id, abbr: '', description: t('lt.newDescription'), text: '', enabled: true }]);
+    setSelectedId(id);
+  };
+
+  const remove = () => {
+    if (!selected) return;
+    const rest = list.filter((x) => x.id !== selected.id);
+    setTemplates(rest);
+    setSelectedId(rest[0]?.id ?? null);
+  };
+
+  const reset = () => {
+    if (window.confirm(t('lt.confirmReset'))) {
+      resetTemplates();
+      setSelectedId(null);
+    }
+  };
+
+  const dup = selected && selected.abbr && list.some((x) => x.id !== selected.id && x.enabled && x.abbr === selected.abbr);
+
+  return (
+    <div className="h-full flex min-h-0">
+      <div className="w-56 shrink-0 border-r border-jb-border flex flex-col">
+        <div className="p-2 border-b border-jb-border flex items-center space-x-1">
+          <button onClick={add} title={t('lt.add')} className="p-1.5 rounded hover:bg-jb-hover text-jb-muted hover:text-jb-text">
+            <Plus className="w-3.5 h-3.5" />
+          </button>
+          <button onClick={remove} disabled={!selected} title={t('lt.delete')} className="p-1.5 rounded hover:bg-jb-hover text-jb-muted hover:text-red-400 disabled:opacity-40">
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+          <button onClick={reset} title={t('lt.reset')} className="p-1.5 rounded hover:bg-jb-hover text-jb-muted hover:text-jb-text">
+            <RotateCcw className="w-3.5 h-3.5" />
+          </button>
+        </div>
+        <div className="flex-1 overflow-y-auto p-1 space-y-0.5">
+          {list.map((x) => (
+            <div
+              key={x.id}
+              onClick={() => setSelectedId(x.id)}
+              className={`flex items-center justify-between px-2 py-1.5 rounded cursor-pointer ${
+                selectedId === x.id ? 'bg-jb-hover' : 'hover:bg-jb-hover/60'
+              } ${x.enabled ? '' : 'opacity-50'}`}
+            >
+              <span className="font-mono font-semibold text-jb-accent truncate">{x.abbr || '—'}</span>
+              <span className="ml-2 text-[10px] text-jb-muted truncate">{x.description}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="flex-1 min-w-0 overflow-y-auto p-4 space-y-3">
+        {!selected ? (
+          <div className="text-jb-muted">{t('lt.empty')}</div>
+        ) : (
+          <>
+            <div className="grid grid-cols-12 gap-3">
+              <div className="col-span-4">
+                <label className={labelCls}>{t('lt.abbr')}</label>
+                <input
+                  value={selected.abbr}
+                  onChange={(e) => update({ abbr: e.target.value.replace(/\s/g, '') })}
+                  className={inputCls}
+                  placeholder="sel"
+                />
+              </div>
+              <div className="col-span-8">
+                <label className={labelCls}>{t('lt.description')}</label>
+                <input value={selected.description} onChange={(e) => update({ description: e.target.value })} className={inputCls} />
+              </div>
+            </div>
+            {dup && <div className="text-amber-400">{t('lt.dupAbbr')}</div>}
+
+            <div>
+              <label className={labelCls}>{t('lt.text')}</label>
+              <textarea
+                value={selected.text}
+                onChange={(e) => update({ text: e.target.value })}
+                rows={12}
+                spellCheck={false}
+                className={`${inputCls} resize-y leading-relaxed`}
+              />
+              <p className="mt-1.5 text-[11px] text-jb-muted leading-relaxed">{t('lt.hint')}</p>
+            </div>
+
+            <label className="flex items-center space-x-1.5 cursor-pointer w-fit">
+              <input type="checkbox" checked={selected.enabled} onChange={(e) => update({ enabled: e.target.checked })} />
+              <span>{t('lt.enabled')}</span>
+            </label>
+          </>
+        )}
+      </div>
+    </div>
+  );
+};
+
+/* ------------------------------------------------------------------ Query Execution */
+
+const ExecutionTab: React.FC = () => {
+  const { t } = useI18n();
+  const { settings, setExec } = useSettings();
+  const exec = settings.exec;
+
+  const rows: { key: keyof ExecOptions; label: MessageKey; desc: MessageKey }[] = [
+    { key: 'confirmDml', label: 'exec.confirmDml', desc: 'exec.confirmDmlDesc' },
+    { key: 'warnNoWhere', label: 'exec.warnNoWhere', desc: 'exec.warnNoWhereDesc' },
+    { key: 'scriptStopOnError', label: 'exec.scriptStop', desc: 'exec.scriptStopDesc' },
+  ];
+
+  return (
+    <div className="h-full overflow-y-auto p-4 space-y-4">
+      {rows.map((r) => (
+        <label key={r.key} className="flex items-start space-x-2 cursor-pointer">
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={exec[r.key]}
+            onChange={(e) => setExec({ ...exec, [r.key]: e.target.checked })}
+          />
+          <span>
+            <span className="block font-semibold">{t(r.label)}</span>
+            <span className="block text-[11px] text-jb-muted leading-relaxed">{t(r.desc)}</span>
+          </span>
+        </label>
+      ))}
+    </div>
+  );
+};
+
+/* ------------------------------------------------------------------ Keymap */
+
+const KeymapTab: React.FC = () => {
+  const { t } = useI18n();
+  const { settings, setKeymap, resetKeymap } = useSettings();
+  const keymap = settings.keymap;
+  const [recording, setRecording] = useState<ActionId | null>(null);
+  const [warn, setWarn] = useState<string | null>(null);
+
+  const onKeyDown = (id: ActionId, e: React.KeyboardEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === 'Backspace' && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+      setKeymap({ ...keymap, [id]: '' });
+      setWarn(null);
+      return;
+    }
+    if (e.key === 'Escape') {
+      setRecording(null);
+      return;
+    }
+    const combo = comboFromEvent(e.nativeEvent);
+    if (!combo) return; // 수식키만 누른 경우
+    const clash = ACTION_IDS.find((other) => other !== id && keymap[other] === combo);
+    setWarn(clash ? t('keymap.conflict', { key: combo, action: t(`keymap.action.${clash}` as MessageKey) }) : null);
+    setKeymap({ ...keymap, [id]: combo });
+    setRecording(null);
+  };
+
+  return (
+    <div className="h-full overflow-y-auto p-4 space-y-3">
+      <div className="flex items-center justify-between">
+        <p className="text-[11px] text-jb-muted">{t('keymap.hint')}</p>
+        <button
+          onClick={() => { resetKeymap(); setWarn(null); }}
+          className="flex items-center space-x-1 px-2 py-1 rounded border border-jb-border text-jb-muted hover:text-jb-text hover:bg-jb-hover"
+        >
+          <RotateCcw className="w-3.5 h-3.5" />
+          <span>{t('keymap.reset')}</span>
+        </button>
+      </div>
+      {warn && <div className="text-amber-400">{warn}</div>}
+
+      <div className="border border-jb-border rounded divide-y divide-jb-border">
+        {ACTION_IDS.map((id) => (
+          <div key={id} className="flex items-center justify-between px-3 py-2">
+            <span>{t(`keymap.action.${id}` as MessageKey)}</span>
+            <input
+              readOnly
+              value={recording === id ? t('keymap.press') : keymap[id] || t('keymap.none')}
+              onFocus={() => setRecording(id)}
+              onBlur={() => setRecording(null)}
+              onKeyDown={(e) => onKeyDown(id, e)}
+              className={`w-48 text-center bg-jb-bg border rounded px-2 py-1 font-mono cursor-pointer focus:outline-none ${
+                recording === id ? 'border-jb-accent text-jb-accent' : 'border-jb-border text-jb-text'
+              }`}
+            />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+/* ------------------------------------------------------------------ Editor */
+
+const EditorTab: React.FC = () => {
+  const { t } = useI18n();
+  const { settings, setEditor } = useSettings();
+
+  return (
+    <div className="h-full overflow-y-auto p-4 space-y-4">
+      <label className="flex items-start space-x-2 cursor-pointer">
+        <input
+          type="checkbox"
+          className="mt-0.5"
+          checked={settings.editor.singleTab}
+          onChange={(e) => setEditor({ ...settings.editor, singleTab: e.target.checked })}
+        />
+        <span>
+          <span className="block font-semibold">{t('editor.singleTab')}</span>
+          <span className="block text-[11px] text-jb-muted leading-relaxed">{t('editor.singleTabDesc', { key: settings.keymap.switchTab })}</span>
+        </span>
+      </label>
+    </div>
+  );
+};

@@ -168,6 +168,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/query/execute", post(execute_query))
         .route("/api/sql/validate", post(validate_sql))
         .route("/api/grid/apply-sql", post(generate_apply_sql))
+        .route("/api/grid/context", post(grid_context))
+        .route("/api/grid/apply", post(grid_apply))
         .fallback_service(serve_dir)
         .layer(cors)
         .with_state(state);
@@ -333,6 +335,8 @@ struct OutcomeDto {
     success: bool,
     data: Option<db_core::QueryResult>,
     error: Option<String>,
+    /// 실제로 DB 에 전달된 SQL (변수 치환 후)
+    executed_sql: Option<String>,
 }
 
 async fn execute_query(
@@ -364,23 +368,31 @@ async fn execute_query(
             .collect()
     };
 
+    let executed: HashMap<String, String> =
+        query_targets.iter().map(|t| (t.id.clone(), t.sql.clone())).collect();
+
     let results = ParallelQueryExecutor::execute_parallel(&state.factory, query_targets, cancel_token).await;
 
     let outcomes = results
         .into_iter()
-        .map(|o| match o.result {
-            Ok(qr) => OutcomeDto {
-                target_id: o.target_id,
-                success: true,
-                data: Some(qr),
-                error: None,
-            },
-            Err(e) => OutcomeDto {
-                target_id: o.target_id,
-                success: false,
-                data: None,
-                error: Some(e.to_string()),
-            },
+        .map(|o| {
+            let executed_sql = executed.get(&o.target_id).cloned();
+            match o.result {
+                Ok(qr) => OutcomeDto {
+                    target_id: o.target_id,
+                    success: true,
+                    data: Some(qr),
+                    error: None,
+                    executed_sql,
+                },
+                Err(e) => OutcomeDto {
+                    target_id: o.target_id,
+                    success: false,
+                    data: None,
+                    error: Some(e.to_string()),
+                    executed_sql,
+                },
+            }
         })
         .collect();
 
@@ -491,4 +503,167 @@ async fn fetch_schema(
         }
     }
     Ok(schema)
+}
+
+
+// ------------------------------------------------------------------ 그리드 편집 컨텍스트 / 적용
+
+#[derive(Deserialize)]
+struct GridContextRequest {
+    sql: String,
+    kind: DatabaseKind,
+    connection_url: String,
+}
+
+#[derive(Serialize)]
+struct GridContextResponse {
+    /// 단일 테이블 SELECT 일 때만 값이 있다 (편집 가능)
+    table: Option<String>,
+    schema: Option<String>,
+    primary_keys: Vec<String>,
+}
+
+/// 결과를 만든 SQL 이 단일 테이블 SELECT 인지 판별하고, 테이블과 PK 를 돌려준다.
+async fn grid_context(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Json(req): Json<GridContextRequest>,
+) -> Json<GridContextResponse> {
+    let masked = state.binder.lock().unwrap().mask_variables(&req.sql);
+    let none = GridContextResponse { table: None, schema: None, primary_keys: vec![] };
+
+    // 동기 블록: 파서/방언 객체(Send 아님)가 await 지점을 넘지 않도록 분리
+    let parsed: Option<(String, Option<String>)> = (|| {
+        let dialect = validate::dialect_for(req.kind);
+        let statements = sqlparser::parser::Parser::parse_sql(dialect.as_ref(), &masked).ok()?;
+        let [sqlparser::ast::Statement::Query(query)] = statements.as_slice() else { return None };
+        if query.with.is_some() {
+            return None;
+        }
+        let sqlparser::ast::SetExpr::Select(select) = query.body.as_ref() else { return None };
+        let [from] = select.from.as_slice() else { return None };
+        if !from.joins.is_empty() {
+            return None;
+        }
+        let sqlparser::ast::TableFactor::Table { name, .. } = &from.relation else { return None };
+        let idents: Vec<String> = name
+            .0
+            .iter()
+            .filter_map(|p| p.as_ident().map(|i| i.value.clone()))
+            .collect();
+        let table = idents.last().cloned()?;
+        let schema = if idents.len() >= 2 { Some(idents[idents.len() - 2].clone()) } else { None };
+        Some((table, schema))
+    })();
+    let Some((table, schema)) = parsed else {
+        return Json(none);
+    };
+
+    // PK 조회 실패 시 빈 목록 → 프론트가 행 전체 값 매칭(낙관적 락)으로 대체
+    let pk_schema = schema.clone().unwrap_or_else(|| "main".to_string());
+    let primary_keys = async {
+        let driver = state.factory.get_driver(req.kind).ok()?;
+        let mut provider = driver.schema_provider(&req.connection_url).await.ok()?;
+        provider.get_primary_keys(&pk_schema, &table).await.ok()
+    };
+    let primary_keys = tokio::time::timeout(std::time::Duration::from_secs(3), primary_keys)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+
+    Json(GridContextResponse { table: Some(table), schema, primary_keys })
+}
+
+#[derive(Deserialize)]
+struct GridApplyRequest {
+    kind: DatabaseKind,
+    connection_url: String,
+    diffs: Vec<RowDiff>,
+    /// true 면 SQL 만 생성하고 실행하지 않는다 (미리보기)
+    #[serde(default)]
+    dry_run: bool,
+}
+
+#[derive(Serialize)]
+struct ExecutedStatement {
+    sql: String,
+    affected: u64,
+}
+
+#[derive(Serialize)]
+struct GridApplyResponse {
+    statements: Vec<ExecutedStatement>,
+    committed: bool,
+    error: Option<String>,
+}
+
+fn apply_error(statements: Vec<ExecutedStatement>, msg: impl Into<String>) -> Json<GridApplyResponse> {
+    Json(GridApplyResponse { statements, committed: false, error: Some(msg.into()) })
+}
+
+/// 그리드 변경을 SQL 로 만들어 하나의 트랜잭션으로 실행한다.
+/// 각 UPDATE 는 정확히 1행에 반영되어야 하며, 아니면 전체 롤백한다.
+async fn grid_apply(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Json(req): Json<GridApplyRequest>,
+) -> Json<GridApplyResponse> {
+    let mut sqls = Vec::new();
+    for diff in &req.diffs {
+        match SqlReverseGenerator::generate_sql(diff, req.kind) {
+            Ok(sql) => sqls.push(sql),
+            Err(e) => return apply_error(vec![], e.to_string()),
+        }
+    }
+
+    if req.dry_run {
+        let statements = sqls.into_iter().map(|sql| ExecutedStatement { sql, affected: 0 }).collect();
+        return Json(GridApplyResponse { statements, committed: false, error: None });
+    }
+
+    let read_only = state
+        .profiles
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|p| p.connection_url == req.connection_url && p.read_only);
+    if read_only {
+        return apply_error(vec![], "read-only connection: changes cannot be applied");
+    }
+
+    let driver = match state.factory.get_driver(req.kind) {
+        Ok(d) => d,
+        Err(e) => return apply_error(vec![], e.to_string()),
+    };
+    let mut conn = match driver.connect(&req.connection_url).await {
+        Ok(c) => c,
+        Err(e) => return apply_error(vec![], e.to_string()),
+    };
+    if let Err(e) = conn.begin_transaction().await {
+        return apply_error(vec![], e.to_string());
+    }
+
+    let mut done = Vec::new();
+    for sql in sqls {
+        match conn.execute_statement(&sql, &[], CancellationToken::new()).await {
+            Ok(1) => done.push(ExecutedStatement { sql, affected: 1 }),
+            Ok(n) => {
+                let _ = conn.rollback().await;
+                done.push(ExecutedStatement { sql, affected: n });
+                return apply_error(
+                    done,
+                    format!("{n} row(s) affected (expected 1): the row was changed or deleted by someone else. Rolled back."),
+                );
+            }
+            Err(e) => {
+                let _ = conn.rollback().await;
+                done.push(ExecutedStatement { sql, affected: 0 });
+                return apply_error(done, format!("{e}. Rolled back."));
+            }
+        }
+    }
+
+    if let Err(e) = conn.commit().await {
+        return apply_error(done, e.to_string());
+    }
+    Json(GridApplyResponse { statements: done, committed: true, error: None })
 }
