@@ -5,6 +5,7 @@ members = [
     "crates/db-drivers",
     "crates/db-formatter",
     "crates/db-cli",
+    "crates/db-server",
 ]
 
 [workspace.package]
@@ -14,11 +15,13 @@ authors = ["Database Tool Team"]
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-# 비동기 런타임
+# 비동기 런타임 & 웹 서버
 tokio = { version = "1.42", features = ["full"] }
 tokio-util = "0.7"
 async-trait = "0.1"
 futures = "0.3"
+axum = { version = "0.7", features = ["macros"] }
+tower-http = { version = "0.6", features = ["cors", "fs"] }
 
 # 데이터 직렬화 & 유틸리티
 serde = { version = "1.0", features = ["derive"] }

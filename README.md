@@ -69,12 +69,41 @@ db-on-rust/
 
 ---
 
-## 🚀 빠른 시작 (CLI 데모 실행)
+## 🚀 빠른 시작
 
+### 1) UI 웹 클라이언트 실행 (Rust 백엔드 + 프론트엔드 연동)
 ```bash
-# 전체 테스트 실행
+# 프론트엔드 빌드 (기본 1회)
+cd frontend
+npm install
+npm run build
+cd ..
+
+# Rust 통합 서버 실행 (포트 8080)
+cargo run -p db-server
+```
+실행 후 웹 브라우저에서 `http://127.0.0.1:8080`에 접속하면 즉시 DBMS 관리자 UI(에디터, 그리드, JSON View, 멀티 DB 실행 등)를 사용할 수 있습니다.
+
+---
+
+### 2) 개발 모드 (Vite HMR + Rust API)
+```bash
+# 터미널 1: Rust 백엔드 API 서버 실행
+cargo run -p db-server
+
+# 터미널 2: 프론트엔드 Vite 핫 리로드 실행
+cd frontend
+npm run dev
+# 브라우저 http://localhost:3000 접속
+```
+
+---
+
+### 3) 단위 테스트 및 CLI 데모
+```bash
+# 전체 Rust 단위 테스트 실행
 cargo test
 
-# 코어 기능 시연 데모 실행
+# 코어 기능 시연 데모 CLI 실행
 cargo run -p db-cli
 ```
