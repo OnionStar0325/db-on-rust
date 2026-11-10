@@ -60,20 +60,63 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         insert_text: None,
     });
 
-    // 3. 샘플 연결 프로필 (운영/개발/스테이징/로컬)
+    // 3. 샘플 연결 프로필 (SQLite 실제 라이브 DB 포함)
+    let factory = Arc::new(DriverFactory::new());
+
+    // 로컬 SQLite 데모 데이터베이스 초기화
+    if let Ok(driver) = factory.get_driver(DatabaseKind::Sqlite) {
+        if let Ok(mut conn) = driver.connect("sqlite://data/local_demo.db").await {
+            let cancel = CancellationToken::new();
+            let _ = conn.execute_statement(
+                "CREATE TABLE IF NOT EXISTS users (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    email TEXT,
+                    extra_info TEXT,
+                    status TEXT DEFAULT 'ACTIVE'
+                );",
+                &[],
+                cancel.clone(),
+            ).await;
+
+            let _ = conn.execute_statement(
+                "INSERT INTO users (name, email, extra_info, status) 
+                SELECT '홍길동', 'hong@test.com', '{\"role\": \"ADMIN\", \"theme\": \"dark\", \"nodes\": [\"n1\",\"n2\"]}', 'ACTIVE'
+                WHERE NOT EXISTS (SELECT 1 FROM users WHERE id = 1);",
+                &[],
+                cancel.clone(),
+            ).await;
+
+            let _ = conn.execute_statement(
+                "INSERT INTO users (name, email, extra_info, status) 
+                SELECT '이순신', 'lee@test.com', '{\"role\": \"DEV\", \"theme\": \"light\", \"timeout\": 5000}', 'ACTIVE'
+                WHERE NOT EXISTS (SELECT 1 FROM users WHERE id = 2);",
+                &[],
+                cancel.clone(),
+            ).await;
+        }
+    }
+
     let profiles = vec![
+        ConnectionProfile {
+            id: "conn-local-sqlite".to_string(),
+            name: "Local SQLite (Live Native)".to_string(),
+            environment: EnvironmentTheme::preset(EnvironmentLevel::Development),
+            connection_url: "sqlite://data/local_demo.db".to_string(),
+            read_only: false,
+        },
+        ConnectionProfile {
+            id: "conn-local-mssql".to_string(),
+            name: "Local MSSQL Server (TDS)".to_string(),
+            environment: EnvironmentTheme::preset(EnvironmentLevel::Local),
+            connection_url: "mssql://localhost:1433/db".to_string(),
+            read_only: false,
+        },
         ConnectionProfile {
             id: "conn-prod-pg".to_string(),
             name: "Production PG (운영)".to_string(),
             environment: EnvironmentTheme::preset(EnvironmentLevel::Production),
             connection_url: "postgres://prod-db:5432/main".to_string(),
-            read_only: false,
-        },
-        ConnectionProfile {
-            id: "conn-dev-pg".to_string(),
-            name: "Development PG (개발)".to_string(),
-            environment: EnvironmentTheme::preset(EnvironmentLevel::Development),
-            connection_url: "postgres://localhost:5432/dev".to_string(),
             read_only: false,
         },
         ConnectionProfile {
@@ -90,17 +133,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             connection_url: "oracle://localhost:1521/xe".to_string(),
             read_only: false,
         },
-        ConnectionProfile {
-            id: "conn-local-mssql".to_string(),
-            name: "Local MSSQL Server".to_string(),
-            environment: EnvironmentTheme::preset(EnvironmentLevel::Local),
-            connection_url: "mssql://localhost:1433/db".to_string(),
-            read_only: false,
-        },
     ];
 
     let state = AppState {
-        factory: Arc::new(DriverFactory::new()),
+        factory: Arc::clone(&factory),
         autocomplete: Arc::new(Mutex::new(ac)),
         binder: Arc::new(Mutex::new(binder)),
         formatter: Arc::new(SqlFormatter::new(FormatterConfig::default())),

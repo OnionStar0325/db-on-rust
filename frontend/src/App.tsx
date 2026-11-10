@@ -201,7 +201,9 @@ export default function App() {
     setIsRunning(true);
 
     try {
-      const dbKind = currentConnection.connection_url.startsWith('postgres')
+      const dbKind: DatabaseKind = currentConnection.connection_url.startsWith('sqlite')
+        ? 'sqlite'
+        : currentConnection.connection_url.startsWith('postgres')
         ? 'postgres'
         : currentConnection.connection_url.startsWith('mysql')
         ? 'mysql'
@@ -250,7 +252,9 @@ export default function App() {
     try {
       const targets = selectedIds.map((id) => {
         const c = connections.find((conn) => conn.id === id)!;
-        const kind: DatabaseKind = c.connection_url.startsWith('postgres')
+        const kind: DatabaseKind = c.connection_url.startsWith('sqlite')
+          ? 'sqlite'
+          : c.connection_url.startsWith('postgres')
           ? 'postgres'
           : c.connection_url.startsWith('mysql')
           ? 'mysql'
