@@ -73,7 +73,7 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
       </div>
 
       {/* 2. DataGrip 스타일 쿼리 실행 툴바 */}
-      <div className="h-8 bg-jb-panel border-b border-jb-border flex items-center justify-between px-2 select-none text-xs">
+      <div className="h-8 bg-jb-panel border-b border-jb-border flex items-center justify-between px-2 select-none text-xs whitespace-nowrap overflow-x-auto">
         <div className="flex items-center space-x-1">
           {/* 실행 버튼 (JetBrains Green 삼각형) */}
           <button

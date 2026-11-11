@@ -4,6 +4,16 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+build = "build.rs"
+
+[lib]
+name = "db_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "db-server"
+path = "src/bin/db-server.rs"
+
 [dependencies]
 db-core = { workspace = true }
 db-drivers = { workspace = true, features = ["oracle"] }
@@ -17,3 +27,16 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 sqlparser = { version = "0.55", features = ["visitor"] }
 regex = { workspace = true }
+chrono = { workspace = true }
+rust-embed = "8"
+mime_guess = "2"
+
+# 비밀번호는 OS 자격 증명 저장소에 보관 (플랫폼별 네이티브 백엔드)
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", default-features = false, features = ["windows-native"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", default-features = false, features = ["apple-native"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+keyring = { version = "3", default-features = false, features = ["sync-secret-service", "crypto-rust"] }

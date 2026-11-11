@@ -3,12 +3,17 @@ import { X, Plus, Trash2, RotateCcw } from 'lucide-react';
 import { useI18n, MessageKey } from '../i18n';
 import { ActionId, ExecOptions, LiveTemplate, useSettings } from '../settings';
 import { ACTION_IDS, comboFromEvent } from '../settings/keymap';
+import { StorageTab } from './StorageTab';
 
-type Tab = 'templates' | 'editor' | 'execution' | 'keymap';
+type Tab = 'templates' | 'editor' | 'execution' | 'keymap' | 'storage';
 
 interface Props {
   isOpen: boolean;
   initialTab?: Tab;
+  /** 접속 가져오기 등으로 접속 목록이 바뀌었을 때 */
+  onConnectionsChanged?: () => void;
+  /** 캐시 파일을 지웠을 때 */
+  onCacheChanged?: () => void;
   onClose: () => void;
 }
 
@@ -16,7 +21,7 @@ const inputCls =
   'w-full bg-jb-bg border border-jb-border text-jb-text text-xs rounded px-2 py-1.5 focus:outline-none focus:border-jb-accent font-mono';
 const labelCls = 'block mb-1 text-[10px] text-jb-muted font-semibold uppercase tracking-wider';
 
-export const SettingsModal: React.FC<Props> = ({ isOpen, initialTab = 'templates', onClose }) => {
+export const SettingsModal: React.FC<Props> = ({ isOpen, initialTab = 'templates', onClose, onConnectionsChanged, onCacheChanged }) => {
   const { t } = useI18n();
   const [tab, setTab] = useState<Tab>(initialTab);
 
@@ -40,6 +45,7 @@ export const SettingsModal: React.FC<Props> = ({ isOpen, initialTab = 'templates
     { id: 'templates', label: t('settings.tab.templates') },
     { id: 'execution', label: t('settings.tab.execution') },
     { id: 'keymap', label: t('settings.tab.keymap') },
+    { id: 'storage', label: t('settings.tab.storage') },
   ];
 
   return (
@@ -72,6 +78,9 @@ export const SettingsModal: React.FC<Props> = ({ isOpen, initialTab = 'templates
             {tab === 'templates' && <TemplatesTab />}
             {tab === 'execution' && <ExecutionTab />}
             {tab === 'keymap' && <KeymapTab />}
+            {tab === 'storage' && (
+              <StorageTab onConnectionsChanged={() => onConnectionsChanged?.()} onCacheChanged={() => onCacheChanged?.()} />
+            )}
           </div>
         </div>
       </div>

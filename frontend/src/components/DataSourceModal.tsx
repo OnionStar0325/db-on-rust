@@ -1,6 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { X, Plus, Trash2, Copy, Link2, PlugZap, CheckCircle2, AlertCircle, Eye, EyeOff, Database } from 'lucide-react';
+import { X, Plus, Trash2, Copy, Link2, PlugZap, CheckCircle2, AlertCircle, Eye, EyeOff, Database, Folder, FolderPlus, ChevronDown, ChevronRight, Pencil } from 'lucide-react';
 import { ConnectionProfile } from '../types';
+import {
+  Section, addGroup, buildSections, deleteGroup, moveConnection, moveGroup, renameGroup, toLayout, LayoutItem,
+} from '../utils/groups';
 import { useI18n, MessageKey } from '../i18n';
 
 /**
@@ -14,6 +17,8 @@ export interface DataSourceInput {
   connection_url: string;
   read_only: boolean;
   cache_schemas: string[];
+  /** 그룹 이름 (빈 문자열이면 미분류) */
+  group: string;
 }
 
 type DbType = 'postgres' | 'mysql' | 'mssql' | 'sqlite' | 'oracle';
@@ -49,6 +54,7 @@ interface FormState {
   readOnly: boolean;
   /** 캐시 대상 스키마 (쉼표 구분 입력) */
   cacheSchemas: string;
+  group: string;
 }
 
 const emptyForm = (type: DbType = 'postgres'): FormState => ({
@@ -66,6 +72,7 @@ const emptyForm = (type: DbType = 'postgres'): FormState => ({
   level: 'local',
   readOnly: false,
   cacheSchemas: '',
+  group: '',
 });
 
 export const detectType = (url: string): DbType =>
@@ -108,12 +115,17 @@ const formFromProfile = (p: ConnectionProfile): FormState => {
     level: typeof lv === 'string' ? lv : lv.custom,
     readOnly: p.read_only,
     cacheSchemas: (p.cache_schemas ?? []).join(', '),
+    group: p.group ?? '',
   };
 };
 
 interface Props {
   isOpen: boolean;
   connections: ConnectionProfile[];
+  /** 그룹 순서 (빈 그룹 포함) */
+  groups: string[];
+  /** 그룹 순서와 접속의 그룹/순서를 서버에 저장 */
+  onLayoutChange: (groups: string[], items: LayoutItem[]) => Promise<void>;
   /** 처음 선택할 접속 (null이면 신규) */
   initial: ConnectionProfile | null;
   onClose: () => void;
@@ -129,9 +141,40 @@ const inputCls =
 const labelCls = 'block mb-1 text-[10px] text-jb-muted font-semibold uppercase tracking-wider';
 
 export const DataSourceModal: React.FC<Props> = ({
-  isOpen, connections, initial, onClose, onSave, onDelete, onTest, onConnect,
+  isOpen, connections, groups, onLayoutChange, initial, onClose, onSave, onDelete, onTest, onConnect,
 }) => {
   const { t } = useI18n();
+  const sections = React.useMemo(() => buildSections(connections, groups), [connections, groups]);
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [drag, setDrag] = useState<{ type: 'conn'; id: string } | { type: 'group'; name: string } | null>(null);
+  const [hover, setHover] = useState<string | null>(null); // 드롭 위치 표시용 키
+
+  const commit = (next: Section[]) => {
+    if (next === sections) return;
+    const layout = toLayout(next);
+    onLayoutChange(layout.groups, layout.items);
+  };
+
+  const createGroup = () => {
+    const name = window.prompt(t('group.newPrompt'));
+    if (name && name.trim()) commit(addGroup(sections, name.trim()));
+  };
+
+  const renameSection = (name: string) => {
+    const to = window.prompt(t('group.renamePrompt'), name);
+    if (to && to.trim() && to.trim() !== name && !sections.some((s) => s.name === to.trim())) {
+      commit(renameGroup(sections, name, to.trim()));
+    }
+  };
+
+  const removeSection = (name: string) => {
+    if (window.confirm(t('group.confirmDelete', { name }))) commit(deleteGroup(sections, name));
+  };
+
+  const pos = (e: React.DragEvent) => {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    return e.clientY > r.top + r.height / 2;
+  };
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [form, setForm] = useState<FormState>(emptyForm());
   const [showPw, setShowPw] = useState(false);
@@ -166,6 +209,7 @@ export const DataSourceModal: React.FC<Props> = ({
     connection_url: url,
     read_only: form.readOnly,
     cache_schemas: form.cacheSchemas.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean),
+    group: form.group.trim(),
   });
 
   const validate = (): string | null => {
@@ -203,7 +247,7 @@ export const DataSourceModal: React.FC<Props> = ({
 
   const handleDuplicate = async (p: ConnectionProfile) => {
     const res = await onSave(
-      { name: `${p.name} ${t('ds.copySuffix')}`, level: typeof p.environment.level === 'string' ? p.environment.level : p.environment.level.custom, connection_url: p.connection_url, read_only: p.read_only, cache_schemas: p.cache_schemas ?? [] },
+      { name: `${p.name} ${t('ds.copySuffix')}`, level: typeof p.environment.level === 'string' ? p.environment.level : p.environment.level.custom, connection_url: p.connection_url, read_only: p.read_only, cache_schemas: p.cache_schemas ?? [], group: p.group ?? '' },
       null,
     );
     if (typeof res !== 'string') select(res);
@@ -237,36 +281,151 @@ export const DataSourceModal: React.FC<Props> = ({
                 <span>{t('ds.new')}</span>
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto p-1 space-y-0.5">
-              <div className="px-2 py-1 text-[10px] text-jb-muted font-semibold uppercase tracking-wider">
-                {t('ds.saved')}
+            <div className="flex-1 overflow-y-auto p-1 space-y-0.5" onDragEnd={() => { setDrag(null); setHover(null); }}>
+              <div className="flex items-center justify-between px-2 py-1">
+                <span className="text-[10px] text-jb-muted font-semibold uppercase tracking-wider">{t('ds.saved')}</span>
+                <button onClick={createGroup} title={t('group.new')} className="flex items-center space-x-0.5 text-[10px] text-jb-muted hover:text-jb-text">
+                  <FolderPlus className="w-3 h-3" />
+                  <span>{t('group.new')}</span>
+                </button>
               </div>
-              {connections.map((c) => {
-                const dbt = DB_TYPES.find((x) => x.kind === detectType(c.connection_url))!;
+
+              {sections.map((section) => {
+                const key = section.name ?? '__ungrouped__';
+                const isOpen = !collapsed[key];
+                const showHeader = section.name !== null || sections.length > 1;
                 return (
-                  <div
-                    key={c.id}
-                    onClick={() => select(c)}
-                    className={`group flex items-center justify-between px-2 py-1.5 rounded cursor-pointer border-l-2 ${
-                      selectedId === c.id ? 'bg-jb-hover' : 'hover:bg-jb-hover/60'
-                    }`}
-                    style={{ borderLeftColor: c.environment.primary_color }}
-                  >
-                    <div className="min-w-0">
-                      <div className="truncate font-semibold">{c.name}</div>
-                      <div className="truncate text-[10px] text-jb-muted">{dbt.label}</div>
-                    </div>
-                    <div className="hidden group-hover:flex items-center text-jb-muted">
-                      <button title={t('ds.duplicate')} onClick={(e) => { e.stopPropagation(); handleDuplicate(c); }} className="p-1 hover:text-jb-text">
-                        <Copy className="w-3 h-3" />
-                      </button>
-                      <button title={t('ds.delete')} onClick={(e) => { e.stopPropagation(); handleDelete(c); }} className="p-1 hover:text-red-400">
-                        <Trash2 className="w-3 h-3" />
-                      </button>
-                    </div>
+                  <div key={key}>
+                    {showHeader && (
+                      <div
+                        draggable={section.name !== null}
+                        onDragStart={(e) => {
+                          if (section.name === null) return;
+                          e.dataTransfer.effectAllowed = 'move';
+                          e.dataTransfer.setData('text/plain', section.name);
+                          setDrag({ type: 'group', name: section.name });
+                        }}
+                        onDragOver={(e) => {
+                          if (!drag) return;
+                          e.preventDefault();
+                          setHover(drag.type === 'group' ? `g:${key}:${pos(e) ? 'a' : 'b'}` : `gh:${key}`);
+                        }}
+                        onDragLeave={() => setHover(null)}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          if (drag?.type === 'conn') commit(moveConnection(sections, drag.id, { kind: 'group', name: section.name }));
+                          else if (drag?.type === 'group' && section.name !== null) commit(moveGroup(sections, drag.name, section.name, pos(e)));
+                          setDrag(null);
+                          setHover(null);
+                        }}
+                        className={`group flex items-center justify-between px-1.5 py-1 rounded cursor-pointer text-jb-text ${
+                          hover === `gh:${key}` ? 'bg-jb-accent/25' : 'hover:bg-jb-hover/60'
+                        } ${hover === `g:${key}:b` ? 'border-t-2 border-jb-accent' : ''} ${hover === `g:${key}:a` ? 'border-b-2 border-jb-accent' : ''}`}
+                        onClick={() => setCollapsed((c) => ({ ...c, [key]: isOpen }))}
+                      >
+                        <span className="flex items-center space-x-1 min-w-0">
+                          {isOpen ? <ChevronDown className="w-3 h-3 text-jb-muted shrink-0" /> : <ChevronRight className="w-3 h-3 text-jb-muted shrink-0" />}
+                          <Folder className="w-3.5 h-3.5 text-amber-500/80 shrink-0" />
+                          <span className="truncate font-semibold">{section.name ?? t('group.ungrouped')}</span>
+                          <span className="text-[10px] text-jb-muted">({section.items.length})</span>
+                        </span>
+                        {section.name !== null && (
+                          <span className="hidden group-hover:flex items-center text-jb-muted">
+                            <button title={t('group.rename')} onClick={(e) => { e.stopPropagation(); renameSection(section.name as string); }} className="p-1 hover:text-jb-text">
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                            <button title={t('group.delete')} onClick={(e) => { e.stopPropagation(); removeSection(section.name as string); }} className="p-1 hover:text-red-400">
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {isOpen && (
+                      <div className={showHeader ? 'ml-3 space-y-0.5' : 'space-y-0.5'}>
+                        {section.items.length === 0 && section.name !== null && (
+                          <div className="px-2 py-1 text-[10px] text-jb-muted italic">{t('group.empty')}</div>
+                        )}
+                        {section.items.map((c) => {
+                          const dbt = DB_TYPES.find((x) => x.kind === detectType(c.connection_url))!;
+                          return (
+                            <div
+                              key={c.id}
+                              draggable
+                              onDragStart={(e) => {
+                                e.dataTransfer.effectAllowed = 'move';
+                                e.dataTransfer.setData('text/plain', c.id);
+                                setDrag({ type: 'conn', id: c.id });
+                              }}
+                              onDragOver={(e) => {
+                                if (drag?.type !== 'conn' || drag.id === c.id) return;
+                                e.preventDefault();
+                                setHover(`c:${c.id}:${pos(e) ? 'a' : 'b'}`);
+                              }}
+                              onDragLeave={() => setHover(null)}
+                              onDrop={(e) => {
+                                e.preventDefault();
+                                if (drag?.type === 'conn' && drag.id !== c.id) {
+                                  commit(moveConnection(sections, drag.id, { kind: 'conn', id: c.id, after: pos(e) }));
+                                }
+                                setDrag(null);
+                                setHover(null);
+                              }}
+                              onClick={() => select(c)}
+                              className={`group flex items-center justify-between px-2 py-1.5 rounded cursor-pointer border-l-2 ${
+                                selectedId === c.id ? 'bg-jb-hover' : 'hover:bg-jb-hover/60'
+                              } ${hover === `c:${c.id}:b` ? 'border-t-2 border-t-jb-accent' : ''} ${hover === `c:${c.id}:a` ? 'border-b-2 border-b-jb-accent' : ''} ${
+                                drag?.type === 'conn' && drag.id === c.id ? 'opacity-40' : ''
+                              }`}
+                              style={{ borderLeftColor: c.environment.primary_color }}
+                            >
+                              <div className="min-w-0">
+                                <div className="truncate font-semibold">
+                                  {c.name}
+                                  {c.secret_missing && (
+                                    <span className="ml-1 text-amber-400" title={t('ds.secretMissing')}>
+                                      ⚠
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="truncate text-[10px] text-jb-muted">{dbt.label}</div>
+                              </div>
+                              <div className="hidden group-hover:flex items-center text-jb-muted">
+                                <button title={t('ds.duplicate')} onClick={(e) => { e.stopPropagation(); handleDuplicate(c); }} className="p-1 hover:text-jb-text">
+                                  <Copy className="w-3 h-3" />
+                                </button>
+                                <button title={t('ds.delete')} onClick={(e) => { e.stopPropagation(); handleDelete(c); }} className="p-1 hover:text-red-400">
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 );
               })}
+
+              {/* 그룹이 있을 때: 여기로 놓으면 그룹에서 빼냄 */}
+              {sections.length > 1 && drag?.type === 'conn' && (
+                <div
+                  onDragOver={(e) => { e.preventDefault(); setHover('ungroup'); }}
+                  onDragLeave={() => setHover(null)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    commit(moveConnection(sections, drag.id, { kind: 'group', name: null }));
+                    setDrag(null);
+                    setHover(null);
+                  }}
+                  className={`mt-1 px-2 py-2 rounded border border-dashed text-[10px] text-center ${
+                    hover === 'ungroup' ? 'border-jb-accent text-jb-accent' : 'border-jb-border text-jb-muted'
+                  }`}
+                >
+                  {t('group.dropUngroup')}
+                </div>
+              )}
             </div>
           </div>
 
@@ -374,6 +533,22 @@ export const DataSourceModal: React.FC<Props> = ({
               <div className="pt-3 border-t border-jb-border space-y-3">
                 <div className="text-[11px] font-semibold">{t('ds.saveSection')}</div>
                 <input value={form.name} onChange={(e) => set('name', e.target.value)} className={inputCls} placeholder={t('ds.name')} />
+                <div>
+                  <label className={labelCls}>{t('group.field')}</label>
+                  <input
+                    value={form.group}
+                    onChange={(e) => set('group', e.target.value)}
+                    list="ds-groups"
+                    className={inputCls}
+                    placeholder={t('group.ungrouped')}
+                  />
+                  <datalist id="ds-groups">
+                    {groups.map((g) => (
+                      <option key={g} value={g} />
+                    ))}
+                  </datalist>
+                  <p className="mt-1 text-[10px] text-jb-muted leading-relaxed">{t('group.fieldHint')}</p>
+                </div>
                 <div>
                   <label className={labelCls}>{t('ds.cacheSchemas')}</label>
                   <input

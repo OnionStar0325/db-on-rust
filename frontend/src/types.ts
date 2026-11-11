@@ -16,6 +16,10 @@ export interface ConnectionProfile {
   read_only: boolean;
   /** 스키마 오브젝트를 캐싱할 대상 스키마 (비어 있으면 자동) */
   cache_schemas?: string[];
+  /** 저장된 비밀번호를 OS 자격 증명 저장소에서 찾지 못해 비밀번호 없이 불러온 접속 */
+  secret_missing?: boolean;
+  /** 소속 그룹 (없으면 미분류) */
+  group?: string | null;
 }
 
 export interface ColumnMeta {

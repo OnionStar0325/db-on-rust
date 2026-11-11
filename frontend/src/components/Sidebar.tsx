@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Database,
   ChevronRight,
   ChevronDown,
   Table2,
@@ -17,7 +16,9 @@ import {
 } from 'lucide-react';
 import { ConnectionProfile } from '../types';
 import { useI18n } from '../i18n';
+import appIcon from '../assets/app-icon.svg';
 import { dbKindFromUrl } from '../utils/dbKind';
+import { buildSections, flattenSections } from '../utils/groups';
 
 interface SidebarProps {
   connections: ConnectionProfile[];
@@ -29,6 +30,8 @@ interface SidebarProps {
   /** 스키마 캐시가 바뀌면 증가 (트리 다시 읽기) */
   reloadToken: number;
   onOpenCacheManager: () => void;
+  /** 접속 그룹 순서 */
+  groups: string[];
 }
 
 /* ------------------------------------------------------------------ 스키마 트리 데이터 */
@@ -63,15 +66,18 @@ const envLabel = (c: ConnectionProfile) =>
 
 interface ComboProps {
   connections: ConnectionProfile[];
+  groups: string[];
   current: ConnectionProfile | null;
   onSelect: (c: ConnectionProfile) => void;
 }
 
-const ConnectionCombobox: React.FC<ComboProps> = ({ connections, current, onSelect }) => {
+const ConnectionCombobox: React.FC<ComboProps> = ({ connections: unordered, groups, current, onSelect }) => {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [cursor, setCursor] = useState(0);
+  // 그룹 순서대로 정렬 (미분류 → 그룹 순서)
+  const connections = useMemo(() => flattenSections(buildSections(unordered, groups)), [unordered, groups]);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -151,8 +157,14 @@ const ConnectionCombobox: React.FC<ComboProps> = ({ connections, current, onSele
             <div className="px-2 py-2 text-jb-muted text-[11px]">{t('sidebar.noMatch')}</div>
           ) : (
             filtered.map((c, idx) => (
+              <React.Fragment key={c.id}>
+                {/* 그룹이 바뀌는 지점에 그룹 제목 (미분류는 제목 없음) */}
+                {c.group && (idx === 0 || filtered[idx - 1].group !== c.group) && (
+                  <div className="px-2 pt-1.5 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-jb-muted border-t border-jb-border/60 first:border-t-0">
+                    {c.group}
+                  </div>
+                )}
               <div
-                key={c.id}
                 data-idx={idx}
                 // blur 로 목록이 닫히기 전에 선택되도록 mousedown 에서 처리
                 onMouseDown={(e) => {
@@ -163,7 +175,14 @@ const ConnectionCombobox: React.FC<ComboProps> = ({ connections, current, onSele
                 className={`flex items-center justify-between px-2 py-1.5 cursor-pointer ${idx === cursor ? 'bg-jb-accent/25' : ''}`}
               >
                 <div className="min-w-0">
-                  <div className={`truncate font-mono ${c.id === current?.id ? 'text-jb-accent font-semibold' : ''}`}>{c.name}</div>
+                  <div className={`truncate font-mono ${c.id === current?.id ? 'text-jb-accent font-semibold' : ''}`}>
+                    {c.name}
+                    {c.secret_missing && (
+                      <span className="ml-1 text-amber-400" title={t('ds.secretMissing')}>
+                        ⚠
+                      </span>
+                    )}
+                  </div>
                   <div className="truncate text-[10px] text-jb-muted">{c.connection_url}</div>
                 </div>
                 <span
@@ -173,6 +192,7 @@ const ConnectionCombobox: React.FC<ComboProps> = ({ connections, current, onSele
                   {envLabel(c)}
                 </span>
               </div>
+              </React.Fragment>
             ))
           )}
         </div>
@@ -192,6 +212,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onEditConnection,
   reloadToken,
   onOpenCacheManager,
+  groups,
 }) => {
   const { t } = useI18n();
   const [trees, setTrees] = useState<Record<string, TreeState>>({});
@@ -362,7 +383,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* 사이드바 헤더 (Database Explorer) */}
       <div className="h-9 px-3 flex items-center justify-between border-b border-jb-border bg-jb-header font-medium text-jb-text">
         <div className="flex items-center space-x-1.5">
-          <Database className="w-4 h-4 text-jb-accent" />
+          <img src={appIcon} alt="db-on-rust" title="db-on-rust" className="w-4 h-4 shrink-0" draggable={false} />
           <span className="font-semibold tracking-tight text-xs">{t('sidebar.title')}</span>
         </div>
         <div className="flex items-center space-x-1 text-jb-muted">
@@ -384,7 +405,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {t('sidebar.activeDataSource')}
         </label>
         <div className="flex items-center space-x-1">
-          <ConnectionCombobox connections={connections} current={conn} onSelect={onSelectConnection} />
+          <ConnectionCombobox connections={connections} groups={groups} current={conn} onSelect={onSelectConnection} />
           <button
             title={t('sidebar.editDataSource')}
             disabled={!conn}

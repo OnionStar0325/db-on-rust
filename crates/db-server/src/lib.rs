@@ -1,9 +1,15 @@
-mod cache;
-mod complete;
-mod validate;
+pub mod cache;
+pub mod complete;
+pub mod embedded;
+pub mod storage;
+pub mod store;
+pub mod validate;
 
 use axum::{
     extract::Json,
+    extract::State,
+    middleware::{self, Next},
+    response::Response,
     extract::Path,
     http::StatusCode,
     routing::{get, post, put},
@@ -17,9 +23,9 @@ use db_drivers::{execute_first_chunk, DriverFactory, ParallelQueryExecutor, Quer
 use db_formatter::{FormatterConfig, SqlFormatter};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
-use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 
 /// 한 쿼리 결과에 대응하는 커서 세션
@@ -42,11 +48,81 @@ pub struct AppState {
     pub cursors: Arc<Mutex<HashMap<String, CursorSession>>>,
     /// 접속별 스키마 오브젝트 캐시 (cache.rs)
     pub cache: cache::CacheStore,
+    /// 파일 저장소 (저장이 꺼져 있으면 None)
+    pub store: Option<Arc<store::Store>>,
+    /// 접속 그룹 순서 (빈 그룹 포함)
+    pub groups: Arc<Mutex<Vec<String>>>,
+    pub storage_warnings: Arc<Mutex<Vec<String>>>,
+    pub last_export: Arc<Mutex<Option<PathBuf>>>,
+    pub data_dir: PathBuf,
+    pub desktop: bool,
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    println!("Starting Rust DBMS Server on http://127.0.0.1:8080 ...");
+/// 서버 설정 (웹 빌드/데스크톱 빌드가 공유)
+#[derive(Clone, Debug)]
+pub struct ServerConfig {
+    /// 데모 SQLite 등 데이터 파일을 두는 폴더
+    pub data_dir: PathBuf,
+    /// 이 서버가 받아들이는 Host 헤더 값 목록(예: "127.0.0.1:8080"). 비어 있으면 Host 검사를 하지 않는다(원격 허용 모드).
+    pub allowed_hosts: Vec<String>,
+    /// Host 와 같은 출처 외에 추가로 허용할 Origin (개발 서버 등)
+    pub extra_origins: Vec<String>,
+    /// 지정하면 내장 UI 대신 이 폴더의 정적 파일을 서빙 (개발/디버깅용)
+    pub static_dir: Option<PathBuf>,
+    /// 접속 목록과 스키마 캐시를 데이터 폴더에 파일로 저장 (비밀번호는 OS 자격 증명 저장소)
+    pub persist: bool,
+    /// 데스크톱 앱으로 실행 중 (폴더 열기, 파일로 내보내기 같은 로컬 기능 허용)
+    pub desktop: bool,
+}
+
+impl ServerConfig {
+    /// 루프백 주소에 바인딩한 서버용 기본 설정: DNS 리바인딩/타 사이트의 API 호출을 막기 위해 Host 를 제한한다.
+    pub fn loopback(port: u16, data_dir: PathBuf) -> Self {
+        let mut extra_origins = Vec::new();
+        // 디버그 빌드에서는 Vite 개발 서버(프록시)에서 오는 요청도 허용
+        if cfg!(debug_assertions) {
+            for p in [3000, 5173] {
+                extra_origins.push(format!("http://localhost:{p}"));
+                extra_origins.push(format!("http://127.0.0.1:{p}"));
+            }
+        }
+        Self {
+            data_dir,
+            allowed_hosts: vec![format!("127.0.0.1:{port}"), format!("localhost:{port}"), format!("[::1]:{port}")],
+            extra_origins,
+            static_dir: None,
+            persist: false,
+            desktop: false,
+        }
+    }
+}
+
+/// 이 서버에 직접 쓸 수 있는 요청인지 검사한다.
+/// - Host 가 허용 목록에 없으면 거부 (DNS 리바인딩 방지)
+/// - Origin 이 있으면 Host 와 같은 출처이거나 허용 목록에 있어야 한다 (다른 웹사이트가 로컬 API 를 호출하는 것을 방지)
+async fn request_guard(State(cfg): State<Arc<ServerConfig>>, req: axum::extract::Request, next: Next) -> Response {
+    use axum::http::header::{HOST, ORIGIN};
+    use axum::response::IntoResponse;
+
+    let host = req.headers().get(HOST).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    if !cfg.allowed_hosts.is_empty() && !cfg.allowed_hosts.iter().any(|h| h.eq_ignore_ascii_case(&host)) {
+        return (StatusCode::FORBIDDEN, "forbidden host").into_response();
+    }
+    if let Some(origin) = req.headers().get(ORIGIN).and_then(|v| v.to_str().ok()) {
+        let authority = origin.split_once("://").map(|(_, a)| a).unwrap_or(origin);
+        let same_origin = authority.eq_ignore_ascii_case(&host);
+        if !same_origin && !cfg.extra_origins.iter().any(|o| o.eq_ignore_ascii_case(origin)) {
+            return (StatusCode::FORBIDDEN, "forbidden origin").into_response();
+        }
+    }
+    next.run(req).await
+}
+
+/// 상태를 만들고 모든 API 와 정적 UI 를 묶은 라우터를 반환한다.
+pub async fn build_app(cfg: ServerConfig) -> Router {
+    let _ = std::fs::create_dir_all(&cfg.data_dir);
+    let demo_path = cfg.data_dir.join("local_demo.db");
+    let demo_url = format!("sqlite://{}", demo_path.to_string_lossy().replace('\\', "/"));
 
     // 1. 변수 바인더 초기화 (MyBatis 및 Template 패턴 추가)
     let mut binder = VariableBinder::new();
@@ -61,7 +137,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 로컬 SQLite 데모 데이터베이스 초기화
     if let Ok(driver) = factory.get_driver(DatabaseKind::Sqlite) {
-        if let Ok(mut conn) = driver.connect("sqlite://data/local_demo.db").await {
+        if let Ok(mut conn) = driver.connect(&demo_url).await {
             let cancel = CancellationToken::new();
             let _ = conn.execute_statement(
                 "CREATE TABLE IF NOT EXISTS users (
@@ -98,9 +174,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             id: "conn-local-sqlite".to_string(),
             name: "Local SQLite (Live Native)".to_string(),
             environment: EnvironmentTheme::preset(EnvironmentLevel::Development),
-            connection_url: "sqlite://data/local_demo.db".to_string(),
+            connection_url: demo_url.clone(),
             read_only: false,
             cache_schemas: vec![],
+            secret_missing: false,
+            group: None,
         },
         ConnectionProfile {
             id: "conn-local-mssql".to_string(),
@@ -109,6 +187,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             connection_url: "mssql://localhost:1433/db".to_string(),
             read_only: false,
             cache_schemas: vec![],
+            secret_missing: false,
+            group: None,
         },
         ConnectionProfile {
             id: "conn-prod-pg".to_string(),
@@ -117,6 +197,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             connection_url: "postgres://prod-db:5432/main".to_string(),
             read_only: false,
             cache_schemas: vec![],
+            secret_missing: false,
+            group: None,
         },
         ConnectionProfile {
             id: "conn-stage-mysql".to_string(),
@@ -125,6 +207,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             connection_url: "mysql://staging:3306/app".to_string(),
             read_only: false,
             cache_schemas: vec![],
+            secret_missing: false,
+            group: None,
         },
         ConnectionProfile {
             id: "conn-local-oracle".to_string(),
@@ -133,9 +217,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             connection_url: "oracle://localhost:1521/xe".to_string(),
             read_only: false,
             cache_schemas: vec![],
+            secret_missing: false,
+            group: None,
         },
     ];
 
+    // 파일 저장: 저장된 접속 목록이 있으면 그것을 쓰고, 처음이면 데모 SQLite 접속만 만들어 저장한다.
+    let store: Option<Arc<store::Store>> = cfg
+        .persist
+        .then(|| Arc::new(store::Store::new(cfg.data_dir.clone(), Arc::new(store::OsSecretStore))));
+    let mut storage_warnings: Vec<String> = Vec::new();
+    let stored_groups: Vec<String> = store.as_ref().map(|s| s.load_groups()).unwrap_or_default();
+    let profiles = match &store {
+        Some(st) if st.has_connections_file() => match st.load_profiles() {
+            Ok(list) => list,
+            Err(e) => {
+                // 손상된 파일은 덮어쓰기 전에 옆에 보관한다
+                let bad = st.connections_path().with_extension("json.bad");
+                let _ = std::fs::rename(st.connections_path(), &bad);
+                storage_warnings.push(format!("{e} (kept as {})", bad.display()));
+                profiles.into_iter().take(1).collect()
+            }
+        },
+        Some(_) => profiles.into_iter().take(1).collect(),
+        None => profiles,
+    };
+
+    let initial_groups = merge_groups(stored_groups, &profiles);
     let state = AppState {
         factory: Arc::clone(&factory),
         autocomplete: Arc::new(Mutex::new(ac)),
@@ -144,7 +252,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         profiles: Arc::new(Mutex::new(profiles)),
         cache: Arc::new(Mutex::new(HashMap::new())),
         cursors: Arc::new(Mutex::new(HashMap::new())),
+        store: store.clone(),
+        groups: Arc::new(Mutex::new(initial_groups)),
+        storage_warnings: Arc::new(Mutex::new(storage_warnings)),
+        last_export: Arc::new(Mutex::new(None)),
+        data_dir: cfg.data_dir.clone(),
+        desktop: cfg.desktop,
     };
+    if store.is_some() {
+        persist_profiles(&state);
+        cache::load_persisted(&state);
+    }
 
     // 오래 쓰지 않은 커서 정리 (연결/메모리 누수 방지)
     {
@@ -158,18 +276,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
-
-    let serve_dir = ServeDir::new("frontend/dist")
-        .fallback(ServeFile::new("frontend/dist/index.html"));
+    let cfg = Arc::new(cfg);
 
     let app = Router::new()
         .route("/api/health", get(|| async { "OK" }))
         .route("/api/connections", get(get_connections).post(create_connection))
+        .route("/api/connections/layout", put(update_layout))
+        .route("/api/connection-groups", get(get_groups))
         .route("/api/connections/:id", put(update_connection).delete(delete_connection))
+        .route("/api/connections/export", post(storage::export_connections))
+        .route("/api/connections/export-file", post(storage::export_connections_file))
+        .route("/api/connections/import", post(storage::import_connections))
+        .route("/api/storage/info", get(storage::storage_info))
+        .route("/api/storage/open-folder", post(storage::open_data_folder))
+        .route("/api/storage/reveal-export", post(storage::reveal_export))
+        .route("/api/storage/cache/delete", post(storage::delete_cache))
         .route("/api/query/format", post(format_sql))
         .route("/api/variables/extract", post(extract_variables))
         .route("/api/autocomplete", post(complete::complete))
@@ -186,15 +307,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/cache/refresh", post(cache::cache_refresh))
         .route("/api/cache/clear", post(cache::cache_clear))
         .route("/api/grid/apply", post(grid_apply))
-        .fallback_service(serve_dir)
-        .layer(cors)
         .with_state(state);
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
-    println!("API Server listening on http://127.0.0.1:8080");
-    axum::serve(listener, app).await?;
-
-    Ok(())
+    // UI: 개발용 정적 폴더가 지정되면 그것을, 아니면 실행 파일에 내장된 UI 를 서빙
+    let app = match &cfg.static_dir {
+        Some(dir) => app.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(dir.join("index.html")))),
+        None => app.fallback(embedded::static_handler),
+    };
+    app.layer(middleware::from_fn_with_state(cfg, request_guard))
 }
 
 async fn get_connections(
@@ -204,7 +324,7 @@ async fn get_connections(
 }
 
 #[derive(Deserialize)]
-struct ProfileInput {
+pub(crate) struct ProfileInput {
     name: String,
     /// production | staging | development | local | (custom name)
     level: String,
@@ -214,9 +334,12 @@ struct ProfileInput {
     /// 캐시 대상 스키마 (복수). 비어 있으면 자동
     #[serde(default)]
     cache_schemas: Vec<String>,
+    /// 소속 그룹 이름 (비우면 미분류)
+    #[serde(default)]
+    group: Option<String>,
 }
 
-fn build_profile(id: String, input: ProfileInput) -> Result<ConnectionProfile, (StatusCode, String)> {
+pub(crate) fn build_profile(id: String, input: ProfileInput) -> Result<ConnectionProfile, (StatusCode, String)> {
     if input.name.trim().is_empty() || input.connection_url.trim().is_empty() {
         return Err((StatusCode::BAD_REQUEST, "name and connection_url are required".into()));
     }
@@ -233,6 +356,8 @@ fn build_profile(id: String, input: ProfileInput) -> Result<ConnectionProfile, (
         environment: EnvironmentTheme::preset(level),
         connection_url: input.connection_url.trim().to_string(),
         read_only: input.read_only,
+        secret_missing: false,
+        group: input.group.as_deref().map(str::trim).filter(|g| !g.is_empty()).map(String::from),
         cache_schemas: {
             // 공백 제거, 빈 값/대소문자 무시 중복 제거 (입력 순서 유지)
             let mut seen = std::collections::HashSet::new();
@@ -246,16 +371,112 @@ fn build_profile(id: String, input: ProfileInput) -> Result<ConnectionProfile, (
     })
 }
 
-async fn create_connection(
+/// 저장된 그룹 순서에 (프로필에만 있는) 그룹을 덧붙이고 중복을 없앤다.
+pub(crate) fn merge_groups(mut groups: Vec<String>, profiles: &[ConnectionProfile]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    groups.retain(|g| !g.trim().is_empty() && seen.insert(g.clone()));
+    for p in profiles {
+        if let Some(g) = &p.group {
+            if seen.insert(g.clone()) {
+                groups.push(g.clone());
+            }
+        }
+    }
+    groups
+}
+
+/// 프로필이 쓰는 그룹이 그룹 목록에 있도록 보장한다.
+pub(crate) fn ensure_group(state: &AppState, group: &Option<String>) {
+    if let Some(g) = group {
+        let mut groups = state.groups.lock().unwrap();
+        if !groups.contains(g) {
+            groups.push(g.clone());
+        }
+    }
+}
+
+async fn get_groups(axum::extract::State(state): axum::extract::State<AppState>) -> Json<Vec<String>> {
+    Json(state.groups.lock().unwrap().clone())
+}
+
+#[derive(Deserialize)]
+struct LayoutItem {
+    id: String,
+    #[serde(default)]
+    group: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct LayoutRequest {
+    /// 그룹 순서 (빈 그룹 포함)
+    groups: Vec<String>,
+    /// 접속의 새 순서와 소속 그룹
+    items: Vec<LayoutItem>,
+}
+
+/// 그룹 순서와 접속의 그룹/순서를 한 번에 바꾼다 (드래그앤드롭, 그룹 이름 변경/삭제).
+/// 요청에 없는 접속은 뒤에 그대로 붙인다. 변경된 그룹 목록을 돌려준다.
+async fn update_layout(
     axum::extract::State(state): axum::extract::State<AppState>,
-    Json(input): Json<ProfileInput>,
-) -> Result<Json<ConnectionProfile>, (StatusCode, String)> {
+    Json(req): Json<LayoutRequest>,
+) -> Json<Vec<String>> {
+    {
+        let mut profiles = state.profiles.lock().unwrap();
+        let mut remaining: Vec<ConnectionProfile> = std::mem::take(&mut *profiles);
+        let mut ordered: Vec<ConnectionProfile> = Vec::with_capacity(remaining.len());
+        for item in &req.items {
+            if let Some(pos) = remaining.iter().position(|p| p.id == item.id) {
+                let mut p = remaining.remove(pos);
+                p.group = item.group.as_deref().map(str::trim).filter(|g| !g.is_empty()).map(String::from);
+                ordered.push(p);
+            }
+        }
+        ordered.extend(remaining);
+        *profiles = ordered;
+    }
+    {
+        let profiles = state.profiles.lock().unwrap().clone();
+        let cleaned: Vec<String> = req.groups.iter().map(|g| g.trim().to_string()).collect();
+        *state.groups.lock().unwrap() = merge_groups(cleaned, &profiles);
+    }
+    persist_profiles(&state);
+    Json(state.groups.lock().unwrap().clone())
+}
+
+/// 새 접속 id (시각 + 카운터)
+pub(crate) fn new_profile_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let profile = build_profile(format!("conn-{nanos:x}"), input)?;
+    format!("conn-{nanos:x}{:x}", SEQ.fetch_add(1, Ordering::Relaxed))
+}
+
+/// 접속 목록을 파일에 저장한다 (저장이 꺼져 있으면 아무 것도 하지 않음).
+pub(crate) fn persist_profiles(state: &AppState) {
+    let Some(store) = &state.store else { return };
+    let list = state.profiles.lock().unwrap().clone();
+    let groups = state.groups.lock().unwrap().clone();
+    let warnings = match store.save_profiles(&list, &groups) {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("warning: could not save connections: {e}");
+            vec![e]
+        }
+    };
+    *state.storage_warnings.lock().unwrap() = warnings;
+}
+
+async fn create_connection(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Json(input): Json<ProfileInput>,
+) -> Result<Json<ConnectionProfile>, (StatusCode, String)> {
+    let profile = build_profile(new_profile_id(), input)?;
+    ensure_group(&state, &profile.group);
     state.profiles.lock().unwrap().push(profile.clone());
+    persist_profiles(&state);
     Ok(Json(profile))
 }
 
@@ -271,11 +492,17 @@ async fn update_connection(
             let old_url = slot.connection_url.clone();
             *slot = profile.clone();
             drop(list);
+            ensure_group(&state, &profile.group);
             // URL 이 바뀌면 이전 캐시는 버리고, 대상 스키마에서 빠진 스키마의 캐시를 정리한다
-            if old_url != profile.connection_url {
+            // 비밀번호만 바뀐 경우는 같은 DB 이므로 캐시를 유지한다
+            if cache::ukey(&old_url) != cache::ukey(&profile.connection_url) {
                 cache::drop_connection(&state, &old_url);
+                if let Some(store) = &state.store {
+                    store.delete_cache(&profile.id);
+                }
             }
             cache::prune(&state, &profile);
+            persist_profiles(&state);
             Ok(Json(profile))
         }
         None => Err((StatusCode::NOT_FOUND, "connection not found".into())),
@@ -292,10 +519,20 @@ async fn delete_connection(
     list.retain(|p| p.id != id);
     let deleted = list.len() < before;
     // 같은 URL 을 쓰는 다른 프로필이 없으면 캐시 삭제
-    let still_used = removed_url.as_ref().map(|u| list.iter().any(|p| &p.connection_url == u)).unwrap_or(true);
+    let still_used = removed_url
+        .as_ref()
+        .map(|u| list.iter().any(|p| cache::ukey(&p.connection_url) == cache::ukey(u)))
+        .unwrap_or(true);
     drop(list);
     if let (true, false, Some(url)) = (deleted, still_used, removed_url) {
         cache::drop_connection(&state, &url);
+    }
+    if deleted {
+        if let Some(store) = &state.store {
+            store.delete_cache(&id);
+            store.delete_secret(&id);
+        }
+        persist_profiles(&state);
     }
     if deleted { StatusCode::NO_CONTENT } else { StatusCode::NOT_FOUND }
 }
@@ -815,4 +1052,58 @@ async fn close_cursor(
 ) -> StatusCode {
     state.cursors.lock().unwrap().remove(&req.cursor_id);
     StatusCode::NO_CONTENT
+}
+
+
+/// 폴더(또는 한 단계 아래 하위 폴더)에서 Oracle Instant Client 라이브러리가 있는 폴더를 찾는다.
+fn find_instantclient(dir: &std::path::Path, depth: u8) -> Option<PathBuf> {
+    let has_lib = ["oci.dll", "libclntsh.so", "libclntsh.dylib"].iter().any(|f| dir.join(f).exists());
+    if has_lib {
+        return Some(dir.to_path_buf());
+    }
+    if depth == 0 {
+        return None;
+    }
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .find_map(|e| find_instantclient(&e.path(), depth - 1))
+}
+
+/// Oracle Instant Client 폴더를 PATH 앞에 추가한다.
+/// 배포본은 실행 파일 옆의 `instantclient*` 폴더, 개발 중에는 저장소의 `.tools/instantclient` 를 찾는다.
+pub fn prepend_instantclient_to_path() {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
+        roots.push(dir);
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd.join(".tools"));
+    }
+
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(&root) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_client_dir = path.is_dir() && entry.file_name().to_string_lossy().to_lowercase().starts_with("instantclient");
+            if !is_client_dir {
+                continue;
+            }
+            if let Some(found) = find_instantclient(&path, 1) {
+                let old = std::env::var_os("PATH").unwrap_or_default();
+                let mut paths = vec![found];
+                paths.extend(std::env::split_paths(&old));
+                if let Ok(joined) = std::env::join_paths(paths) {
+                    std::env::set_var("PATH", joined);
+                }
+                return;
+            }
+        }
+    }
+}
+
+/// 라우터를 리스너에서 서빙한다 (웹 빌드/데스크톱 빌드 공용).
+pub async fn serve(listener: tokio::net::TcpListener, app: Router) -> std::io::Result<()> {
+    axum::serve(listener, app).await
 }

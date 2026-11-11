@@ -79,4 +79,10 @@ pub struct ConnectionProfile {
     /// 스키마 오브젝트를 캐싱할 대상 스키마(복수 가능). 비어 있으면 드라이버가 알려 주는 전체(자동).
     #[serde(default)]
     pub cache_schemas: Vec<String>,
+    /// 저장된 비밀번호를 OS 자격 증명 저장소에서 찾지 못해 비밀번호 없이 불러온 접속 (런타임 표시)
+    #[serde(default)]
+    pub secret_missing: bool,
+    /// 소속 그룹 이름 (None = 미분류). 그룹의 순서는 서버가 따로 관리한다.
+    #[serde(default)]
+    pub group: Option<String>,
 }

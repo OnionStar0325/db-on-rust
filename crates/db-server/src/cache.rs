@@ -16,7 +16,7 @@ use crate::{validate, AppState};
 
 const LOAD_TIMEOUT: Duration = Duration::from_secs(180);
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct CachedColumn {
     pub name: String,
     pub type_name: String,
@@ -24,7 +24,7 @@ pub struct CachedColumn {
     pub nullable: bool,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct CachedTable {
     pub name: String,
     /// 드라이버가 알려 준 실제 스키마명 (컬럼 조회 시 그대로 사용)
@@ -33,10 +33,10 @@ pub struct CachedTable {
     pub columns: Vec<CachedColumn>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct SchemaEntry {
     pub tables: Vec<CachedTable>,
-    pub loaded_at_ms: u128,
+    pub loaded_at_ms: u64,
     pub error: Option<String>,
 }
 
@@ -49,10 +49,15 @@ pub struct ConnCache {
 /// connection_url → 캐시
 pub type CacheStore = Arc<Mutex<HashMap<String, ConnCache>>>;
 
-fn now_ms() -> u128 {
+/// 캐시/파일 키. 비밀번호를 뺀 URL 이라 비밀번호가 바뀌어도 같은 접속의 캐시로 취급한다.
+pub fn ukey(url: &str) -> String {
+    crate::store::split_secret(url).0
+}
+
+fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
+        .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
 }
 
@@ -80,7 +85,7 @@ fn configured(state: &AppState, kind: DatabaseKind, url: &str) -> Vec<String> {
     let profiles = state.profiles.lock().unwrap();
     profiles
         .iter()
-        .find(|p| p.connection_url == url)
+        .find(|p| ukey(&p.connection_url) == ukey(url))
         .map(|p| dedup_norm(kind, p.cache_schemas.clone()))
         .unwrap_or_default()
 }
@@ -130,7 +135,7 @@ pub async fn refresh_schema(state: &AppState, kind: DatabaseKind, url: &str, sch
         .cache
         .lock()
         .unwrap()
-        .entry(url.to_string())
+        .entry(ukey(url))
         .or_default()
         .loading
         .insert(schema.clone());
@@ -142,7 +147,7 @@ pub async fn refresh_schema(state: &AppState, kind: DatabaseKind, url: &str, sch
     .await;
 
     let mut store = state.cache.lock().unwrap();
-    let conn = store.entry(url.to_string()).or_default();
+    let conn = store.entry(ukey(url)).or_default();
     conn.loading.remove(&schema);
 
     let previous = conn.schemas.get(&schema).cloned();
@@ -160,6 +165,8 @@ pub async fn refresh_schema(state: &AppState, kind: DatabaseKind, url: &str, sch
         },
     };
     conn.schemas.insert(schema, entry.clone());
+    drop(store);
+    persist_cache(state, url);
     entry
 }
 
@@ -169,7 +176,7 @@ pub async fn ensure_loaded(state: &AppState, kind: DatabaseKind, url: &str) -> R
     for schema in &targets {
         let missing = {
             let store = state.cache.lock().unwrap();
-            match store.get(url).and_then(|c| c.schemas.get(schema)) {
+            match store.get(&ukey(url)).and_then(|c| c.schemas.get(schema)) {
                 None => true,
                 // 이전 시도가 실패했고 내용이 없으면 다시 시도
                 Some(e) => e.error.is_some() && e.tables.is_empty(),
@@ -188,7 +195,7 @@ pub async fn ensure_loaded(state: &AppState, kind: DatabaseKind, url: &str) -> R
 pub fn schema_for_validation(state: &AppState, kind: DatabaseKind, url: &str) -> Option<validate::Schema> {
     let (schema, any_loading) = {
         let store = state.cache.lock().unwrap();
-        let Some(conn) = store.get(url) else {
+        let Some(conn) = store.get(&ukey(url)) else {
             drop(store);
             spawn_background_load(state, kind, url);
             return None;
@@ -217,7 +224,7 @@ fn spawn_background_load(state: &AppState, kind: DatabaseKind, url: &str) {
     // 이미 적재 중이면 중복 시작하지 않는다
     {
         let mut store = state.cache.lock().unwrap();
-        let conn = store.entry(url.to_string()).or_default();
+        let conn = store.entry(ukey(url)).or_default();
         if !conn.loading.is_empty() {
             return;
         }
@@ -227,7 +234,7 @@ fn spawn_background_load(state: &AppState, kind: DatabaseKind, url: &str) {
     let url = url.to_string();
     tokio::spawn(async move {
         let _ = ensure_loaded(&state, kind, &url).await;
-        if let Some(c) = state.cache.lock().unwrap().get_mut(&url) {
+        if let Some(c) = state.cache.lock().unwrap().get_mut(&ukey(&url)) {
             c.loading.remove("*");
         }
     });
@@ -236,7 +243,7 @@ fn spawn_background_load(state: &AppState, kind: DatabaseKind, url: &str) {
 /// 캐시에서 테이블의 키 컬럼을 찾는다 (없으면 None → 호출자가 DB 에 직접 조회)
 pub fn cached_primary_keys(state: &AppState, url: &str, schema: Option<&str>, table: &str) -> Option<Vec<String>> {
     let store = state.cache.lock().unwrap();
-    let conn = store.get(url)?;
+    let conn = store.get(&ukey(url))?;
     let matches = |t: &CachedTable| t.name == table || t.name.eq_ignore_ascii_case(table);
     let found = conn
         .schemas
@@ -267,7 +274,7 @@ pub struct StatusItem {
     pub views: usize,
     pub columns: usize,
     /// 마지막 갱신 시각 (epoch ms), 없으면 0
-    pub loaded_at_ms: u128,
+    pub loaded_at_ms: u64,
     pub error: Option<String>,
 }
 
@@ -283,7 +290,7 @@ pub struct CacheStatus {
 fn status_of(state: &AppState, kind: DatabaseKind, url: &str) -> CacheStatus {
     let configured = configured(state, kind, url);
     let store = state.cache.lock().unwrap();
-    let conn = store.get(url);
+    let conn = store.get(&ukey(url));
 
     // 지정된 스키마는 적재 여부와 관계없이 모두 표시, 자동 모드는 적재된 것만
     let names: Vec<String> = if configured.is_empty() {
@@ -353,17 +360,18 @@ pub async fn cache_clear(State(state): State<AppState>, Json(req): Json<CacheReq
         let mut store = state.cache.lock().unwrap();
         match &req.schemas {
             Some(list) if !list.is_empty() => {
-                if let Some(conn) = store.get_mut(&req.connection_url) {
+                if let Some(conn) = store.get_mut(&ukey(&req.connection_url)) {
                     for s in dedup_norm(req.kind, list.clone()) {
                         conn.schemas.remove(&s);
                     }
                 }
             }
             _ => {
-                store.remove(&req.connection_url);
+                store.remove(&ukey(&req.connection_url));
             }
         }
     }
+    persist_cache(&state, &req.connection_url);
     Json(status_of(&state, req.kind, &req.connection_url))
 }
 
@@ -381,7 +389,7 @@ pub struct TreeSchema {
     name: String,
     tables: Vec<TreeTable>,
     error: Option<String>,
-    loaded_at_ms: u128,
+    loaded_at_ms: u64,
 }
 
 #[derive(Serialize)]
@@ -397,7 +405,7 @@ pub async fn schema_tree(State(state): State<AppState>, Json(req): Json<CacheReq
         Err(e) => return Json(SchemaTreeResponse { schemas: vec![], error: Some(e.to_string()) }),
     };
     let store = state.cache.lock().unwrap();
-    let conn = store.get(&req.connection_url);
+    let conn = store.get(&ukey(&req.connection_url));
     let schemas = targets
         .into_iter()
         .map(|name| {
@@ -444,7 +452,7 @@ pub struct ColumnsResponse {
 pub async fn schema_columns(State(state): State<AppState>, Json(req): Json<ColumnsRequest>) -> Json<ColumnsResponse> {
     {
         let store = state.cache.lock().unwrap();
-        if let Some(conn) = store.get(&req.connection_url) {
+        if let Some(conn) = store.get(&ukey(&req.connection_url)) {
             let hit = conn
                 .schemas
                 .values()
@@ -496,14 +504,15 @@ pub fn prune(state: &AppState, profile: &db_core::ConnectionProfile) {
     if keep.is_empty() {
         return;
     }
-    if let Some(conn) = state.cache.lock().unwrap().get_mut(&profile.connection_url) {
+    if let Some(conn) = state.cache.lock().unwrap().get_mut(&ukey(&profile.connection_url)) {
         conn.schemas.retain(|name, _| keep.contains(name));
     }
+    persist_cache(state, &profile.connection_url);
 }
 
 /// 접속(URL) 전체 캐시 삭제
 pub fn drop_connection(state: &AppState, url: &str) {
-    state.cache.lock().unwrap().remove(url);
+    state.cache.lock().unwrap().remove(&ukey(url));
 }
 
 /// 연결의 캐시된 스키마들을 빌려 쓴다. 캐시가 비어 있으면 백그라운드 적재를 시작하고 빈 맵을 넘긴다.
@@ -515,7 +524,7 @@ pub fn with_schemas<R>(
 ) -> R {
     {
         let store = state.cache.lock().unwrap();
-        if let Some(conn) = store.get(url) {
+        if let Some(conn) = store.get(&ukey(url)) {
             if conn.schemas.values().any(|e| !e.tables.is_empty()) {
                 return f(&conn.schemas);
             }
@@ -523,4 +532,39 @@ pub fn with_schemas<R>(
     }
     spawn_background_load(state, kind, url);
     f(&BTreeMap::new())
+}
+
+// ---------------------------------------------------------------- 파일 저장/복원
+
+/// 접속 URL 에 대응하는 프로필 id
+fn profile_id_for(state: &AppState, url: &str) -> Option<String> {
+    let key = ukey(url);
+    state.profiles.lock().unwrap().iter().find(|p| ukey(&p.connection_url) == key).map(|p| p.id.clone())
+}
+
+/// 이 접속의 캐시를 파일에 저장한다 (캐시가 비었으면 파일 삭제). 저장이 꺼져 있으면 아무 것도 하지 않는다.
+pub fn persist_cache(state: &AppState, url: &str) {
+    let Some(store) = &state.store else { return };
+    let Some(id) = profile_id_for(state, url) else { return };
+    let snapshot = state.cache.lock().unwrap().get(&ukey(url)).map(|c| c.schemas.clone());
+    match snapshot {
+        Some(schemas) if !schemas.is_empty() => {
+            if let Err(e) = store.save_cache(&id, &schemas) {
+                eprintln!("warning: could not save the schema cache: {e}");
+            }
+        }
+        _ => store.delete_cache(&id),
+    }
+}
+
+/// 시작할 때 저장된 캐시 파일을 메모리로 복원한다 (갱신은 수동).
+pub fn load_persisted(state: &AppState) {
+    let Some(store) = &state.store else { return };
+    let profiles = state.profiles.lock().unwrap().clone();
+    let mut cache = state.cache.lock().unwrap();
+    for p in profiles {
+        if let Some(schemas) = store.load_cache(&p.id) {
+            cache.entry(ukey(&p.connection_url)).or_default().schemas = schemas;
+        }
+    }
 }

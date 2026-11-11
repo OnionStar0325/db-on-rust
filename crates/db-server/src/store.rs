@@ -1,0 +1,541 @@
+//! 접속 정보와 스키마 캐시의 파일 저장 (데스크톱 앱 기본, 웹 빌드는 `--persist`).
+//!
+//! 데이터 폴더 구성
+//!   connections.json        접속 목록 (비밀번호를 뺀 URL)
+//!   cache/<접속 id>.json     접속별 스키마 오브젝트 캐시
+//! 비밀번호는 파일에 쓰지 않고 OS 자격 증명 저장소(Windows 자격 증명 관리자, macOS 키체인,
+//! Linux Secret Service)에 `접속 id` 를 키로 보관한다.
+
+use db_core::{ConnectionProfile, EnvironmentLevel, EnvironmentTheme};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::cache::SchemaEntry;
+
+const SERVICE: &str = "DbTool";
+const FORMAT_VERSION: u32 = 1;
+
+// ---------------------------------------------------------------- 비밀번호 분리/결합
+
+/// 접속 URL 에서 비밀번호를 분리한다. 반환: (비밀번호를 뺀 URL, 비밀번호). 비밀번호는 URL 에 적힌 그대로(퍼센트 인코딩 포함).
+///  - `scheme://user:password@host/db` → `scheme://user@host/db`
+///  - ADO 형식 `...;Password=xxx;...` → `...;...`
+pub fn split_secret(url: &str) -> (String, Option<String>) {
+    if let Some((scheme, rest)) = url.split_once("://") {
+        let auth_end = rest.find(['/', '?']).unwrap_or(rest.len());
+        let authority = &rest[..auth_end];
+        if let Some(at) = authority.rfind('@') {
+            let userinfo = &authority[..at];
+            if let Some((user, password)) = userinfo.split_once(':') {
+                let stripped = format!("{scheme}://{user}@{}{}", &authority[at + 1..], &rest[auth_end..]);
+                return (stripped, Some(password.to_string()));
+            }
+        }
+        return (url.to_string(), None);
+    }
+
+    // ADO.NET 연결 문자열
+    if url.contains(';') && url.contains('=') {
+        let mut secret = None;
+        let kept: Vec<&str> = url
+            .split(';')
+            .filter(|part| {
+                let key = part.split('=').next().unwrap_or("").trim().to_ascii_lowercase();
+                if key == "password" || key == "pwd" {
+                    secret = part.split_once('=').map(|(_, v)| v.to_string());
+                    false
+                } else {
+                    true
+                }
+            })
+            .collect();
+        if secret.is_some() {
+            return (kept.join(";"), secret);
+        }
+    }
+    (url.to_string(), None)
+}
+
+/// `split_secret` 의 반대: 비밀번호가 없는 URL 에 비밀번호를 다시 넣는다.
+pub fn join_secret(url: &str, password: &str) -> String {
+    if let Some((scheme, rest)) = url.split_once("://") {
+        let auth_end = rest.find(['/', '?']).unwrap_or(rest.len());
+        let authority = &rest[..auth_end];
+        if let Some(at) = authority.rfind('@') {
+            let user = &authority[..at];
+            if !user.contains(':') {
+                return format!("{scheme}://{user}:{password}@{}{}", &authority[at + 1..], &rest[auth_end..]);
+            }
+        }
+        return url.to_string();
+    }
+    if url.contains(';') && url.contains('=') {
+        let sep = if url.ends_with(';') { "" } else { ";" };
+        return format!("{url}{sep}Password={password}");
+    }
+    url.to_string()
+}
+
+// ---------------------------------------------------------------- 비밀번호 저장소
+
+pub trait SecretStore: Send + Sync {
+    fn get(&self, key: &str) -> Result<Option<String>, String>;
+    fn set(&self, key: &str, secret: &str) -> Result<(), String>;
+    fn delete(&self, key: &str) -> Result<(), String>;
+    fn name(&self) -> &'static str;
+}
+
+/// OS 자격 증명 저장소
+pub struct OsSecretStore;
+
+impl OsSecretStore {
+    fn entry(key: &str) -> Result<keyring::Entry, String> {
+        keyring::Entry::new(SERVICE, key).map_err(|e| e.to_string())
+    }
+}
+
+impl SecretStore for OsSecretStore {
+    fn get(&self, key: &str) -> Result<Option<String>, String> {
+        match Self::entry(key)?.get_password() {
+            Ok(p) => Ok(Some(p)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn set(&self, key: &str, secret: &str) -> Result<(), String> {
+        Self::entry(key)?.set_password(secret).map_err(|e| e.to_string())
+    }
+
+    fn delete(&self, key: &str) -> Result<(), String> {
+        match Self::entry(key)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        "os-keyring"
+    }
+}
+
+/// 테스트용 메모리 저장소
+#[derive(Default)]
+pub struct MemorySecretStore(pub std::sync::Mutex<std::collections::HashMap<String, String>>);
+
+impl SecretStore for MemorySecretStore {
+    fn get(&self, key: &str) -> Result<Option<String>, String> {
+        Ok(self.0.lock().unwrap().get(key).cloned())
+    }
+    fn set(&self, key: &str, secret: &str) -> Result<(), String> {
+        self.0.lock().unwrap().insert(key.to_string(), secret.to_string());
+        Ok(())
+    }
+    fn delete(&self, key: &str) -> Result<(), String> {
+        self.0.lock().unwrap().remove(key);
+        Ok(())
+    }
+    fn name(&self) -> &'static str {
+        "memory"
+    }
+}
+
+// ---------------------------------------------------------------- 파일 형식
+
+#[derive(Serialize, Deserialize)]
+struct ConnectionsFile {
+    version: u32,
+    /// 그룹 순서 (빈 그룹 포함)
+    #[serde(default)]
+    groups: Vec<String>,
+    connections: Vec<PersistedProfile>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PersistedProfile {
+    id: String,
+    name: String,
+    level: String,
+    /// 비밀번호를 뺀 URL
+    connection_url: String,
+    #[serde(default)]
+    read_only: bool,
+    #[serde(default)]
+    cache_schemas: Vec<String>,
+    #[serde(default)]
+    group: Option<String>,
+    /// 비밀번호가 자격 증명 저장소에 있는지
+    #[serde(default)]
+    has_secret: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CacheFile {
+    version: u32,
+    connection_id: String,
+    saved_at_ms: u64,
+    schemas: BTreeMap<String, SchemaEntry>,
+}
+
+pub fn level_name(level: &EnvironmentLevel) -> String {
+    match level {
+        EnvironmentLevel::Production => "production".into(),
+        EnvironmentLevel::Staging => "staging".into(),
+        EnvironmentLevel::Development => "development".into(),
+        EnvironmentLevel::Local => "local".into(),
+        EnvironmentLevel::Custom(n) => n.clone(),
+    }
+}
+
+pub fn level_from(name: &str) -> EnvironmentLevel {
+    match name.to_lowercase().as_str() {
+        "production" => EnvironmentLevel::Production,
+        "staging" => EnvironmentLevel::Staging,
+        "development" => EnvironmentLevel::Development,
+        "local" => EnvironmentLevel::Local,
+        other => EnvironmentLevel::Custom(other.to_string()),
+    }
+}
+
+/// 저장된 캐시 파일 한 개의 요약 (관리 화면용)
+#[derive(Serialize, Clone, Debug)]
+pub struct CacheFileInfo {
+    pub connection_id: String,
+    pub path: String,
+    pub size_bytes: u64,
+    pub saved_at_ms: u64,
+    pub schemas: usize,
+    pub tables: usize,
+}
+
+// ---------------------------------------------------------------- 저장소
+
+pub struct Store {
+    dir: PathBuf,
+    secrets: Arc<dyn SecretStore>,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// 임시 파일에 쓴 뒤 이름을 바꿔 저장 도중 중단되어도 기존 파일이 깨지지 않게 한다.
+fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, path)
+}
+
+impl Store {
+    pub fn new(dir: PathBuf, secrets: Arc<dyn SecretStore>) -> Self {
+        Self { dir, secrets }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn connections_path(&self) -> PathBuf {
+        self.dir.join("connections.json")
+    }
+
+    pub fn cache_dir(&self) -> PathBuf {
+        self.dir.join("cache")
+    }
+
+    pub fn secret_store_name(&self) -> &'static str {
+        self.secrets.name()
+    }
+
+    pub fn has_connections_file(&self) -> bool {
+        self.connections_path().exists()
+    }
+
+    // ---- 접속 목록
+
+    /// 파일에서 접속 목록을 읽고 자격 증명 저장소에서 비밀번호를 다시 합친다.
+    /// 비밀번호를 가져오지 못한 접속은 `secret_missing` 으로 표시한다(비밀번호 없이 로드).
+    pub fn load_profiles(&self) -> Result<Vec<ConnectionProfile>, String> {
+        let text = std::fs::read_to_string(self.connections_path()).map_err(|e| e.to_string())?;
+        let file: ConnectionsFile = serde_json::from_str(&text).map_err(|e| format!("connections.json is corrupted: {e}"))?;
+        Ok(file
+            .connections
+            .into_iter()
+            .map(|p| {
+                let (url, missing) = if p.has_secret {
+                    match self.secrets.get(&p.id) {
+                        Ok(Some(secret)) => (join_secret(&p.connection_url, &secret), false),
+                        _ => (p.connection_url.clone(), true),
+                    }
+                } else {
+                    (p.connection_url.clone(), false)
+                };
+                ConnectionProfile {
+                    id: p.id,
+                    name: p.name,
+                    environment: EnvironmentTheme::preset(level_from(&p.level)),
+                    connection_url: url,
+                    read_only: p.read_only,
+                    cache_schemas: p.cache_schemas,
+                    secret_missing: missing,
+                    group: p.group,
+                }
+            })
+            .collect())
+    }
+
+    /// 접속 목록을 저장한다 (비밀번호는 자격 증명 저장소로). 저장소를 쓸 수 없으면 오류 메시지를 돌려주고,
+    /// 그 접속은 비밀번호 없이 저장된다.
+    pub fn save_profiles(&self, profiles: &[ConnectionProfile], groups: &[String]) -> Result<Vec<String>, String> {
+        let mut warnings = Vec::new();
+        let mut persisted = Vec::new();
+        for p in profiles {
+            let (stripped, secret) = split_secret(&p.connection_url);
+            let mut has_secret = false;
+            match &secret {
+                Some(s) => match self.secrets.set(&p.id, s) {
+                    Ok(()) => has_secret = true,
+                    Err(e) => warnings.push(format!("{}: could not save the password to the OS credential store ({e})", p.name)),
+                },
+                // 비밀번호를 지운 접속은 저장소의 값도 지운다 (비밀번호가 없어서 missing 표시된 접속은 건드리지 않음)
+                None if !p.secret_missing => {
+                    let _ = self.secrets.delete(&p.id);
+                }
+                None => has_secret = true, // 저장소에는 아직 남아 있을 수 있으므로 표시 유지
+            }
+            persisted.push(PersistedProfile {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                level: level_name(&p.environment.level),
+                connection_url: stripped,
+                read_only: p.read_only,
+                cache_schemas: p.cache_schemas.clone(),
+                group: p.group.clone(),
+                has_secret,
+            });
+        }
+        let file = ConnectionsFile { version: FORMAT_VERSION, groups: groups.to_vec(), connections: persisted };
+        let json = serde_json::to_vec_pretty(&file).map_err(|e| e.to_string())?;
+        atomic_write(&self.connections_path(), &json).map_err(|e| e.to_string())?;
+        Ok(warnings)
+    }
+
+    /// 저장된 그룹 순서
+    pub fn load_groups(&self) -> Vec<String> {
+        std::fs::read_to_string(self.connections_path())
+            .ok()
+            .and_then(|t| serde_json::from_str::<ConnectionsFile>(&t).ok())
+            .map(|f| f.groups)
+            .unwrap_or_default()
+    }
+
+    pub fn delete_secret(&self, id: &str) {
+        let _ = self.secrets.delete(id);
+    }
+
+    // ---- 스키마 캐시
+
+    fn cache_path(&self, id: &str) -> PathBuf {
+        // 접속 id 는 우리가 만든 값이지만 파일 이름으로 쓰기 전에 안전한 문자만 남긴다
+        let safe: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+        self.cache_dir().join(format!("{safe}.json"))
+    }
+
+    pub fn save_cache(&self, id: &str, schemas: &BTreeMap<String, SchemaEntry>) -> Result<(), String> {
+        let file = CacheFile { version: FORMAT_VERSION, connection_id: id.to_string(), saved_at_ms: now_ms(), schemas: schemas.clone() };
+        let json = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
+        atomic_write(&self.cache_path(id), &json).map_err(|e| e.to_string())
+    }
+
+    pub fn load_cache(&self, id: &str) -> Option<BTreeMap<String, SchemaEntry>> {
+        let text = std::fs::read_to_string(self.cache_path(id)).ok()?;
+        let file: CacheFile = serde_json::from_str(&text).ok()?;
+        (file.version == FORMAT_VERSION).then_some(file.schemas)
+    }
+
+    pub fn delete_cache(&self, id: &str) {
+        let _ = std::fs::remove_file(self.cache_path(id));
+    }
+
+    pub fn delete_all_cache(&self) {
+        if let Ok(entries) = std::fs::read_dir(self.cache_dir()) {
+            for e in entries.flatten() {
+                if e.path().extension().map(|x| x == "json").unwrap_or(false) {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+    }
+
+    /// 저장된 캐시 파일 목록
+    pub fn list_cache_files(&self) -> Vec<CacheFileInfo> {
+        let Ok(entries) = std::fs::read_dir(self.cache_dir()) else { return vec![] };
+        let mut out = Vec::new();
+        for e in entries.flatten() {
+            let path = e.path();
+            if path.extension().map(|x| x != "json").unwrap_or(true) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let Ok(file) = serde_json::from_str::<CacheFile>(&text) else { continue };
+            out.push(CacheFileInfo {
+                connection_id: file.connection_id,
+                path: path.to_string_lossy().to_string(),
+                size_bytes: e.metadata().map(|m| m.len()).unwrap_or(0),
+                saved_at_ms: file.saved_at_ms,
+                schemas: file.schemas.len(),
+                tables: file.schemas.values().map(|s| s.tables.len()).sum(),
+            });
+        }
+        out.sort_by(|a, b| a.connection_id.cmp(&b.connection_id));
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cache::{CachedColumn, CachedTable};
+
+    #[test]
+    fn splits_and_joins_url_passwords() {
+        let (u, p) = split_secret("postgres://test:p%40ss%21@localhost:5432/db?sslmode=require");
+        assert_eq!(u, "postgres://test@localhost:5432/db?sslmode=require");
+        assert_eq!(p.as_deref(), Some("p%40ss%21"));
+        assert_eq!(join_secret(&u, p.as_deref().unwrap()), "postgres://test:p%40ss%21@localhost:5432/db?sslmode=require");
+
+        // 비밀번호에 '@' 가 그대로 들어 있어도 마지막 '@' 가 호스트 경계
+        let (u, p) = split_secret("oracle://scott:ti@ger@host:1521/XE");
+        assert_eq!((u.as_str(), p.as_deref()), ("oracle://scott@host:1521/XE", Some("ti@ger")));
+        assert_eq!(join_secret(&u, "ti@ger"), "oracle://scott:ti@ger@host:1521/XE");
+    }
+
+    #[test]
+    fn urls_without_password_are_untouched() {
+        for url in ["sqlite://data/demo.db", "mysql://root@localhost/db", "oracle://localhost:1521/xe", "mssql://sa@host"] {
+            assert_eq!(split_secret(url), (url.to_string(), None), "{url}");
+        }
+    }
+
+    #[test]
+    fn ado_connection_strings() {
+        let (u, p) = split_secret("Server=tcp:db,1433;Database=app;User Id=sa;Password=s;ecret;Encrypt=true");
+        // 세미콜론 구분이므로 비밀번호는 첫 `;` 까지
+        assert_eq!(p.as_deref(), Some("s"));
+        assert!(!u.to_lowercase().contains("password="));
+        let (u, p) = split_secret("Server=db;User Id=sa;Pwd=pw");
+        assert_eq!((u.as_str(), p.as_deref()), ("Server=db;User Id=sa", Some("pw")));
+        assert_eq!(join_secret(&u, "pw"), "Server=db;User Id=sa;Password=pw");
+    }
+
+    fn profile(id: &str, url: &str) -> ConnectionProfile {
+        ConnectionProfile {
+            id: id.into(),
+            name: format!("name-{id}"),
+            environment: EnvironmentTheme::preset(EnvironmentLevel::Production),
+            connection_url: url.into(),
+            read_only: true,
+            cache_schemas: vec!["HR".into()],
+            secret_missing: false,
+            group: Some("Prod".into()),
+        }
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("dbtool-store-{tag}-{}", now_ms()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn profiles_round_trip_without_password_in_file() {
+        let dir = temp_dir("rt");
+        let secrets = Arc::new(MemorySecretStore::default());
+        let store = Store::new(dir.clone(), secrets.clone());
+        let profiles = vec![profile("a", "postgres://u:pw%21@h:5432/d"), profile("b", "sqlite://x.db")];
+        assert!(store.save_profiles(&profiles, &["Prod".to_string(), "Empty".to_string()]).unwrap().is_empty());
+
+        let text = std::fs::read_to_string(store.connections_path()).unwrap();
+        assert!(!text.contains("pw%21"), "password must not be written to the file");
+        assert!(text.contains("postgres://u@h:5432/d"));
+
+        let loaded = store.load_profiles().unwrap();
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].connection_url, "postgres://u:pw%21@h:5432/d");
+        assert_eq!(loaded[0].environment.level, EnvironmentLevel::Production);
+        assert!(loaded[0].read_only && loaded[0].cache_schemas == vec!["HR".to_string()]);
+        assert!(!loaded[0].secret_missing && !loaded[1].secret_missing);
+        assert_eq!(loaded[0].group.as_deref(), Some("Prod"));
+        assert_eq!(store.load_groups(), vec!["Prod".to_string(), "Empty".to_string()]);
+
+        // 자격 증명 저장소에서 사라지면 missing 으로 표시하고 비밀번호 없는 URL 로 로드
+        secrets.delete("a").unwrap();
+        let loaded = store.load_profiles().unwrap();
+        assert!(loaded[0].secret_missing);
+        assert_eq!(loaded[0].connection_url, "postgres://u@h:5432/d");
+
+        // 다시 저장해도 missing 접속의 표시가 유지되고 다른 접속은 영향받지 않는다
+        store.save_profiles(&loaded, &[]).unwrap();
+        assert!(store.load_profiles().unwrap()[0].secret_missing);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn removing_the_password_deletes_the_stored_secret() {
+        let dir = temp_dir("rm");
+        let secrets = Arc::new(MemorySecretStore::default());
+        let store = Store::new(dir.clone(), secrets.clone());
+        store.save_profiles(&[profile("a", "mysql://u:pw@h/d")], &[]).unwrap();
+        assert!(secrets.get("a").unwrap().is_some());
+        store.save_profiles(&[profile("a", "mysql://u@h/d")], &[]).unwrap();
+        assert!(secrets.get("a").unwrap().is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cache_files_round_trip_and_list() {
+        let dir = temp_dir("cache");
+        let store = Store::new(dir.clone(), Arc::new(MemorySecretStore::default()));
+        let mut schemas = BTreeMap::new();
+        schemas.insert(
+            "HR".to_string(),
+            SchemaEntry {
+                tables: vec![CachedTable {
+                    name: "EMP".into(),
+                    schema: "HR".into(),
+                    is_view: false,
+                    columns: vec![CachedColumn { name: "ID".into(), type_name: "NUMBER".into(), is_pk: true, nullable: false }],
+                }],
+                loaded_at_ms: 42,
+                error: None,
+            },
+        );
+        store.save_cache("conn-1", &schemas).unwrap();
+        let loaded = store.load_cache("conn-1").unwrap();
+        assert_eq!(loaded["HR"].tables[0].columns[0].name, "ID");
+        assert_eq!(loaded["HR"].loaded_at_ms, 42);
+
+        let list = store.list_cache_files();
+        assert_eq!((list.len(), list[0].schemas, list[0].tables), (1, 1, 1));
+        store.delete_cache("conn-1");
+        assert!(store.load_cache("conn-1").is_none() && store.list_cache_files().is_empty());
+        // 손상된 파일은 무시
+        std::fs::create_dir_all(store.cache_dir()).unwrap();
+        std::fs::write(store.cache_dir().join("bad.json"), "{not json").unwrap();
+        assert!(store.load_cache("bad").is_none() && store.list_cache_files().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

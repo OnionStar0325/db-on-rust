@@ -1,4 +1,6 @@
-# Rust 기반 고성능 멀티 DBMS 클라이언트
+# db-on-rust
+
+Rust 기반 고성능 멀티 DBMS 클라이언트.
 
 Rust와 비동기 런타임(Tokio)으로 구동되는 크로스플랫폼 멀티 데이터베이스 관리 도구입니다.
 
@@ -107,3 +109,47 @@ cargo test
 # 코어 기능 시연 데모 CLI 실행
 cargo run -p db-cli
 ```
+
+---
+
+## 🏗️ 빌드 모드
+
+같은 서버(`crates/db-server`)와 UI(`frontend`)를 두 가지 형태로 빌드합니다. 두 빌드 모두 **UI 를 실행 파일에 내장**하므로 파일 하나만 배포하면 됩니다.
+
+| | 웹 빌드 | 데스크톱 앱 빌드 |
+|---|---|---|
+| 크레이트 | `db-server` | `db-desktop` |
+| 형태 | HTTP 서버 (브라우저로 접속) | 네이티브 창 안에 같은 서버 + UI |
+| 빌드 | `scripts/build-web.ps1` (`.sh`) | `scripts/build-desktop.ps1` (`.sh`) |
+| 결과 | `release/web/db-server(.exe)` | `release/desktop/db-on-rust(.exe)` |
+| 포트 | 기본 `127.0.0.1:8080` (`--port`) | 시작할 때마다 임의의 빈 포트 (외부 접근 불가) |
+| 데이터 폴더 | `./data` (`--data-dir`, `DBTOOL_DATA_DIR`) | 사용자 데이터 폴더 (`%APPDATA%\DbTool` 등, `DBTOOL_DATA_DIR` 로 변경) |
+| 요구 사항 | 없음 | Windows: WebView2 런타임(Windows 11 기본 포함) / Linux: webkit2gtk |
+
+```
+# 웹 빌드 실행
+release/web/db-server.exe --port 8080        # 옵션: --host, --port, --data-dir, --static-dir, --allow-remote
+
+# 데스크톱 앱 실행
+release/desktop/db-on-rust.exe
+```
+
+- **보안**: 서버는 자체 로그인이 없고 등록된 접속 정보로 SQL 을 실행합니다. 그래서 기본값은 루프백(`127.0.0.1`)만 허용하고, 다른 주소에 바인딩하려면 `--allow-remote`(또는 `DBTOOL_ALLOW_REMOTE=1`)를 명시해야 합니다(인증 프록시/VPN 뒤에서만 사용). 모든 요청은 `Host`/`Origin` 을 검사해 다른 웹사이트에서 로컬 API 를 호출하거나 DNS 리바인딩으로 접근하는 것을 막습니다.
+- **Oracle**: Oracle Instant Client 폴더(`instantclient*`)를 실행 파일 옆에 두면 자동으로 PATH 에 추가됩니다.
+- **개발 모드**: `cargo run -p db-server` + `cd frontend && npm run dev` (Vite 가 `/api` 를 8080 으로 프록시). 디버그 빌드는 UI 를 파일시스템에서 읽으므로 프런트엔드를 다시 빌드하면 바로 반영됩니다.
+- `cargo build` / `cargo test` 의 기본 대상에는 데스크톱 셸이 빠져 있습니다(WebView 의존성). 데스크톱은 `cargo build -p db-desktop` 으로 빌드합니다.
+
+### 접속 정보와 스키마 캐시 저장
+
+데스크톱 앱은 기본으로, 웹 빌드는 `--persist`(또는 `DBTOOL_PERSIST=1`)를 줄 때 데이터 폴더에 파일로 저장합니다.
+
+```
+<데이터 폴더>/
+  connections.json          접속 목록 (비밀번호를 뺀 URL)
+  cache/<접속 id>.json       접속별 스키마 오브젝트 캐시
+```
+
+- **비밀번호**는 파일이 아니라 OS 자격 증명 저장소(Windows 자격 증명 관리자 / macOS 키체인 / Linux Secret Service)에 접속 id 를 키로 보관합니다. 저장소에서 찾지 못하면 비밀번호 없이 불러오고 ⚠ 로 표시하니, 접속 편집에서 다시 입력하세요.
+- **캐시**는 시작할 때 파일에서 바로 복원합니다(트리/자동완성이 즉시 동작). 자동 갱신은 없고, 스키마 캐시 관리 창에서 갱신하거나 DDL 을 실행하면 갱신됩니다. 비밀번호만 바꾸면 같은 DB 이므로 캐시를 유지합니다.
+- **설정 > 저장소**: 저장 위치 표시와 폴더 열기(데스크톱), 접속 내보내기/가져오기(비밀번호 포함은 선택, 평문), 저장된 캐시 파일 목록·삭제.
+- 접속 파일이 손상되면 `connections.json.bad` 로 보관하고 새로 시작합니다. 쓰기는 임시 파일 → 이름 변경 방식이라 중간에 종료되어도 기존 파일이 깨지지 않습니다.

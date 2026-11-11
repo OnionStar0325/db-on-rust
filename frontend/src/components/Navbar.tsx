@@ -35,7 +35,7 @@ export const Navbar: React.FC<NavbarProps> = ({
       <div className="flex items-center space-x-3">
         <div className="flex items-center space-x-2 pr-2 border-r border-slate-700">
           <Database className="w-5 h-5 text-blue-400" />
-          <span className="font-bold text-sm tracking-tight text-white hidden sm:inline">Rust DBMS</span>
+          <span className="font-bold text-sm tracking-tight text-white hidden sm:inline">db-on-rust</span>
         </div>
 
         {/* 커넥션 선택 드롭다운 */}

@@ -6,6 +6,15 @@ members = [
     "crates/db-formatter",
     "crates/db-cli",
     "crates/db-server",
+    "crates/db-desktop",
+]
+# 기본 빌드/테스트에는 데스크톱 셸(WebView 의존성)을 넣지 않는다. 필요할 때 `-p db-desktop` 으로 빌드한다.
+default-members = [
+    "crates/db-core",
+    "crates/db-drivers",
+    "crates/db-formatter",
+    "crates/db-cli",
+    "crates/db-server",
 ]
 
 [workspace.package]

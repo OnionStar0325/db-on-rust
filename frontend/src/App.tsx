@@ -13,9 +13,11 @@ import { useI18n } from './i18n';
 import { SettingsModal } from './components/SettingsModal';
 import type { SelectionInfo } from './components/Editor';
 import { ActionId, useSettings } from './settings';
+import { useMessage } from './components/MessageDialog';
 import { comboFromEvent } from './settings/keymap';
 import { isMutating, isUnboundedWrite, splitStatements, statementAtOffset } from './utils/sqlStatements';
 import { dbKindFromUrl } from './utils/dbKind';
+import { LayoutItem } from './utils/groups';
 import { ConnectionProfile, QueryResult, DataValue, DatabaseKind, RowDiff, CellDiff, GridContext, ConsoleEntry, RecordField, SelectedCell } from './types';
 import { valuesEqual } from './utils/dataValue';
 import { TabBar, TabItem } from './components/TabBar';
@@ -23,7 +25,7 @@ import { TabSwitcher } from './components/TabSwitcher';
 import { SchemaCacheModal } from './components/SchemaCacheModal';
 import { TabState, createTab, loadInitialTabs, nextTabName, persistTabs } from './tabs/tabs';
 
-const DEFAULT_SQL = `-- DataGrip Style Query Console\nSELECT id, name, email, extra_info, status \nFROM users \nWHERE id = :userId AND status = $status \nORDER BY id DESC;`;
+const DEFAULT_SQL = `-- Query Console\nSELECT id, name, email, extra_info, status \nFROM users \nWHERE id = :userId AND status = $status \nORDER BY id DESC;`;
 
 const firstLine = (sql: string) => {
   const lines = sql.split('\n').map((l) => l.trim()).filter(Boolean);
@@ -59,6 +61,7 @@ const preview = (sql: string) => (sql.length > 400 ? sql.slice(0, 400) + '…' :
 export default function App() {
   const { t } = useI18n();
   const { settings } = useSettings();
+  const message = useMessage();
   const initialTabs = useRef(loadInitialTabs(DEFAULT_SQL)).current;
   const [tabs, setTabs] = useState<TabState[]>(initialTabs.tabs);
   const [activeTabId, setActiveTabId] = useState<string>(initialTabs.activeId);
@@ -89,6 +92,8 @@ export default function App() {
   const abortRef = useRef<AbortController | null>(null);
   const [connections, setConnections] = useState<ConnectionProfile[]>([]);
   const [currentConnection, setCurrentConnection] = useState<ConnectionProfile | null>(null);
+  // 접속 그룹 순서 (빈 그룹 포함)
+  const [connectionGroups, setConnectionGroups] = useState<string[]>([]);
 
   const [sql, setSql] = useState<string>(
     () => initialTabs.tabs.find((x) => x.id === initialTabs.activeId)?.sql ?? DEFAULT_SQL,
@@ -142,9 +147,51 @@ export default function App() {
       setConnections((prev) => (id ? prev.map((c) => (c.id === saved.id ? saved : c)) : [...prev, saved]));
       if (!id) selectConnection(saved);
       else if (currentConnection?.id === id) setCurrentConnection(saved);
+      fetch('/api/connection-groups').then((r) => (r.ok ? r.json() : null)).then((g) => g && setConnectionGroups(g)).catch(() => undefined);
       return saved;
     } catch (err) {
       return String(err);
+    }
+  };
+
+  // 서버의 접속 목록을 다시 읽는다 (가져오기 등). 현재 접속이 사라졌으면 첫 접속으로.
+  const reloadConnections = async () => {
+    try {
+      const res = await fetch('/api/connections');
+      if (!res.ok) return;
+      const list: ConnectionProfile[] = await res.json();
+      setConnections(list);
+      // 현재 접속은 최신 프로필로 갱신 (그룹 등), 사라졌으면 첫 접속으로
+      setCurrentConnection(list.find((c) => c.id === currentConnection?.id) ?? list[0] ?? null);
+      const g = await fetch('/api/connection-groups');
+      if (g.ok) setConnectionGroups(await g.json());
+    } catch (err) {
+      console.error('Failed to reload connections:', err);
+    }
+  };
+
+  // 그룹 순서와 접속의 그룹/순서 저장 (드래그앤드롭, 그룹 이름 변경/삭제)
+  const saveLayout = async (groups: string[], items: LayoutItem[]) => {
+    // 화면을 먼저 바꿔 드래그 반응을 즉시 보여 주고, 서버 결과로 다시 맞춘다
+    const order = new Map(items.map((it, i) => [it.id, i]));
+    setConnectionGroups(groups);
+    setConnections((prev) =>
+      [...prev]
+        .map((c) => {
+          const it = items.find((x) => x.id === c.id);
+          return it ? { ...c, group: it.group } : c;
+        })
+        .sort((a, b) => (order.get(a.id) ?? 1e9) - (order.get(b.id) ?? 1e9)),
+    );
+    try {
+      const res = await fetch('/api/connections/layout', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ groups, items }),
+      });
+      if (res.ok) setConnectionGroups(await res.json());
+    } finally {
+      reloadConnections();
     }
   };
 
@@ -159,6 +206,7 @@ export default function App() {
         connection_url: currentConnection.connection_url,
         read_only: currentConnection.read_only,
         cache_schemas: list,
+        group: currentConnection.group ?? '',
       },
       currentConnection.id,
     );
@@ -212,6 +260,10 @@ export default function App() {
         }
       })
       .catch((err) => console.error('Failed to load connections:', err));
+    fetch('/api/connection-groups')
+      .then((res) => (res.ok ? res.json() : []))
+      .then((g: string[]) => setConnectionGroups(g))
+      .catch(() => undefined);
   }, []);
 
   // 기본 샘플 데이터 자동 로드 (사용자가 처음 열었을 때 바로 그리드와 JSON View를 체감할 수 있도록)
@@ -294,7 +346,7 @@ export default function App() {
   // 사이드바에서 테이블 더블 클릭 시 SELECT 템플릿 생성
   const handleTableDoubleClick = (tableName: string) => {
     const kind = currentConnection ? dbKindFromUrl(currentConnection.connection_url) : 'sqlite';
-    setSql(`-- DataGrip Quick Query: ${tableName}\n${topRowsQuery(kind, tableName)};`);
+    setSql(`-- Quick Query: ${tableName}\n${topRowsQuery(kind, tableName)};`);
   };
 
   // SQL 포맷팅
@@ -327,7 +379,7 @@ export default function App() {
         if (data.variables && data.variables.length > 0) {
           setVariableModal({ isOpen: true, variables: data.variables });
         } else {
-          alert(t('app.noVariables'));
+          message.info(t('app.noVariables'));
         }
       }
     } catch (err) {
@@ -347,11 +399,11 @@ export default function App() {
     if (!currentConnection || isRunning) return;
     const text = resolveRunText(mode);
     if (!text.trim()) {
-      alert(t('app.nothingToRun'));
+      message.warning(t('app.nothingToRun'));
       return;
     }
     if (mode === 'explain' && !explainPlan(dbKindFromUrl(currentConnection.connection_url), text)) {
-      alert(t('app.explainUnsupported'));
+      message.warning(t('app.explainUnsupported'));
       return;
     }
 
@@ -467,10 +519,11 @@ export default function App() {
         }
 
         if (failure) {
-          alert(
+          message.error(
             mode === 'script'
-              ? t('app.scriptFailed', { i: i + 1, n: statements.length, error: failure })
-              : t('app.queryFailed', { error: failure }),
+              ? t('app.scriptFailedTitle', { i: i + 1, n: statements.length })
+              : t('app.queryFailedTitle'),
+            failure,
           );
           if (mode !== 'script' || settings.exec.scriptStopOnError) break;
         }
@@ -542,7 +595,7 @@ export default function App() {
 
       if (data.error) {
         log({ kind: 'error', sql: '', error: data.error });
-        alert(data.error);
+        message.error(t('app.fetchFailedTitle'), data.error);
       }
       const hasMore = !data.done;
       const cursorId = hasMore ? info.cursorId : null;
@@ -768,7 +821,7 @@ export default function App() {
 
       if (res.ok) {
         const data = await res.json();
-        alert(t('app.multiDone', { n: data.outcomes.length }));
+        message.success(t('app.multiDone', { n: data.outcomes.length }));
       }
     } catch (err) {
       console.error('Multi DB error:', err);
@@ -1067,6 +1120,7 @@ export default function App() {
             onEditConnection={(c) => setDsModal({ isOpen: true, editing: c })}
             reloadToken={cacheVersion}
             onOpenCacheManager={() => setCacheModalOpen(true)}
+            groups={connectionGroups}
           />
         </div>
         <ResizeHandle
@@ -1207,11 +1261,18 @@ export default function App() {
         onChanged={() => setCacheVersion((v) => v + 1)}
       />
 
-      <SettingsModal isOpen={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <SettingsModal
+        isOpen={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        onConnectionsChanged={reloadConnections}
+        onCacheChanged={() => setCacheVersion((v) => v + 1)}
+      />
 
       <DataSourceModal
         isOpen={dsModal.isOpen}
         connections={connections}
+        groups={connectionGroups}
+        onLayoutChange={saveLayout}
         initial={dsModal.editing}
         onClose={() => setDsModal({ isOpen: false, editing: null })}
         onSave={handleSaveDataSource}

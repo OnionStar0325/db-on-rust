@@ -1,0 +1,25 @@
+[package]
+name = "db-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+description = "db-on-rust desktop app: native window (WebView) around the embedded server and UI"
+
+[[bin]]
+name = "db-on-rust"
+path = "src/main.rs"
+
+[dependencies]
+db-server = { path = "../db-server" }
+tokio = { workspace = true }
+tao = "0.37"
+wry = "0.57"
+
+# Windows 이외: 창 아이콘 PNG 디코딩
+[target.'cfg(not(windows))'.dependencies]
+png = "0.17"
+
+# 실행 파일 아이콘 리소스 (Windows SDK 의 rc.exe 사용)
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
