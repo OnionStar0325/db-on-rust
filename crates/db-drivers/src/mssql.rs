@@ -1,10 +1,12 @@
 use async_trait::async_trait;
 use db_core::{
     BoundValue, ColumnMeta, ColumnType, DataValue, DatabaseKind, DbConnection, DbDriver, DbError,
-    QueryResult, RowData, SchemaProvider, TableMeta,
+    QueryResult, RowCursor, RowData, SchemaProvider, TableMeta,
 };
+use futures::TryStreamExt;
+use std::sync::Arc;
 use std::time::Instant;
-use tiberius::{AuthMethod, Client, ColumnData, Config, Row};
+use tiberius::{AuthMethod, Client, ColumnData, Config, QueryItem, Row};
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 use tokio_util::sync::CancellationToken;
@@ -33,7 +35,7 @@ impl DbDriver for MssqlDriver {
             .await
             .map_err(|e| DbError::ConnectionError(format!("TDS handshake failed: {}", e)))?;
 
-        Ok(Box::new(MssqlConnection { client }))
+        Ok(Box::new(MssqlConnection { client: Arc::new(tokio::sync::Mutex::new(client)) }))
     }
 
     async fn schema_provider(&self, connection_url: &str) -> Result<Box<dyn SchemaProvider>, DbError> {
@@ -105,8 +107,47 @@ fn parse_mssql_config(url: &str) -> Result<Config, DbError> {
     Ok(config)
 }
 
+/// 커서가 연결을 독점(OwnedMutexGuard)할 수 있도록 Arc<Mutex> 로 보관한다.
 pub struct MssqlConnection {
-    client: Client<Compat<TcpStream>>,
+    client: Arc<tokio::sync::Mutex<Client<Compat<TcpStream>>>>,
+}
+
+fn mssql_column_meta(col: &tiberius::Column) -> ColumnMeta {
+    ColumnMeta {
+        name: col.name().to_string(),
+        data_type: ColumnType::Text,
+        raw_type_name: format!("{:?}", col.column_type()),
+        is_nullable: true,
+        is_primary_key: false,
+        comment: None,
+    }
+}
+
+struct MssqlFetchCmd {
+    n: usize,
+    reply: tokio::sync::oneshot::Sender<Result<(Vec<RowData>, bool), DbError>>,
+}
+
+/// MSSQL 네이티브 커서: 전용 태스크가 연결과 TDS 결과 스트림을 소유하고,
+/// 요청받은 만큼만 스트림에서 읽는다 (나머지 행은 서버/소켓 버퍼에 남아 있다).
+pub struct MssqlCursor {
+    columns: Vec<ColumnMeta>,
+    tx: tokio::sync::mpsc::UnboundedSender<MssqlFetchCmd>,
+}
+
+#[async_trait]
+impl RowCursor for MssqlCursor {
+    fn columns(&self) -> &[ColumnMeta] {
+        &self.columns
+    }
+
+    async fn fetch(&mut self, n: usize) -> Result<(Vec<RowData>, bool), DbError> {
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        self.tx
+            .send(MssqlFetchCmd { n: n.max(1), reply })
+            .map_err(|_| DbError::QueryError("cursor is closed".to_string()))?;
+        rx.await.map_err(|_| DbError::QueryError("cursor task ended".to_string()))?
+    }
 }
 
 #[async_trait]
@@ -118,8 +159,8 @@ impl DbConnection for MssqlConnection {
         _cancel_token: CancellationToken,
     ) -> Result<QueryResult, DbError> {
         let start = Instant::now();
-        let stream = self
-            .client
+        let mut client = self.client.lock().await;
+        let stream = client
             .query(sql, &[])
             .await
             .map_err(|e| DbError::QueryError(format!("MSSQL query error: {}", e)))?;
@@ -160,14 +201,94 @@ impl DbConnection for MssqlConnection {
         })
     }
 
+    async fn open_cursor(
+        &mut self,
+        sql: &str,
+        _params: &[BoundValue],
+        _cancel_token: CancellationToken,
+    ) -> Result<Box<dyn RowCursor>, DbError> {
+        let client = Arc::clone(&self.client);
+        let sql = sql.to_string();
+        let (init_tx, init_rx) = tokio::sync::oneshot::channel::<Result<Vec<ColumnMeta>, DbError>>();
+        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<MssqlFetchCmd>();
+
+        tokio::spawn(async move {
+            let mut guard = client.lock_owned().await;
+            let mut stream = match guard.query(sql.as_str(), &[]).await {
+                Ok(s) => s,
+                Err(e) => {
+                    let _ = init_tx.send(Err(DbError::QueryError(format!("MSSQL query error: {}", e))));
+                    return;
+                }
+            };
+
+            // 첫 번째 결과 집합의 메타데이터를 읽는다
+            let mut columns: Vec<ColumnMeta> = Vec::new();
+            let mut pending: Option<Row> = None;
+            let mut finished = false;
+            match stream.try_next().await {
+                Ok(Some(QueryItem::Metadata(meta))) => {
+                    columns = meta.columns().iter().map(mssql_column_meta).collect();
+                }
+                Ok(Some(QueryItem::Row(row))) => {
+                    columns = row.columns().iter().map(mssql_column_meta).collect();
+                    pending = Some(row);
+                }
+                Ok(None) => finished = true,
+                Err(e) => {
+                    let _ = init_tx.send(Err(DbError::QueryError(format!("MSSQL result fetch error: {}", e))));
+                    return;
+                }
+            }
+            let _ = init_tx.send(Ok(columns));
+
+            while let Some(cmd) = cmd_rx.recv().await {
+                let mut out: Vec<RowData> = Vec::new();
+                let mut error: Option<DbError> = None;
+                if let Some(row) = pending.take() {
+                    out.push(convert_mssql_row(row));
+                }
+
+                // 다음 행(또는 종료)을 읽는 도우미: 두 번째 결과 집합이 시작되면 종료로 본다
+                while error.is_none() && !finished && out.len() < cmd.n {
+                    match stream.try_next().await {
+                        Ok(Some(QueryItem::Row(row))) => out.push(convert_mssql_row(row)),
+                        Ok(Some(QueryItem::Metadata(_))) | Ok(None) => finished = true,
+                        Err(e) => error = Some(DbError::QueryError(format!("MSSQL result fetch error: {}", e))),
+                    }
+                }
+
+                // 한 행 미리 읽어 "더 있는지"를 정확히 알려 준다
+                if error.is_none() && !finished && out.len() >= cmd.n {
+                    match stream.try_next().await {
+                        Ok(Some(QueryItem::Row(row))) => pending = Some(row),
+                        Ok(Some(QueryItem::Metadata(_))) | Ok(None) => finished = true,
+                        Err(e) => error = Some(DbError::QueryError(format!("MSSQL result fetch error: {}", e))),
+                    }
+                }
+
+                let done = finished && pending.is_none();
+                let _ = cmd.reply.send(match error {
+                    Some(e) => Err(e),
+                    None => Ok((out, done)),
+                });
+            }
+        });
+
+        let columns = init_rx
+            .await
+            .map_err(|_| DbError::QueryError("cursor task ended".to_string()))??;
+        Ok(Box::new(MssqlCursor { columns, tx: cmd_tx }))
+    }
+
     async fn execute_statement(
         &mut self,
         sql: &str,
         _params: &[BoundValue],
         _cancel_token: CancellationToken,
     ) -> Result<u64, DbError> {
-        let res = self
-            .client
+        let mut client = self.client.lock().await;
+        let res = client
             .execute(sql, &[])
             .await
             .map_err(|e| DbError::QueryError(format!("MSSQL execute statement error: {}", e)))?;

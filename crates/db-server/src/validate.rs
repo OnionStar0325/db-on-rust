@@ -339,7 +339,7 @@ fn check_schema(statements: &[Statement], schema: &Schema, kind: DatabaseKind) -
                 let found = known_scope.iter().any(|(_, t)| {
                     t.as_ref()
                         .and_then(|t| schema.get(t))
-                        .map(|cols| cols.contains(&lname))
+                        .map(|cols| cols.is_empty() || cols.contains(&lname))
                         .unwrap_or(true) // 스키마에 없는 테이블은 위에서 이미 보고됨
                 });
                 if !found {
@@ -360,7 +360,7 @@ fn check_schema(statements: &[Statement], schema: &Schema, kind: DatabaseKind) -
                 };
                 let Some(table) = table else { continue };
                 if let Some(cols) = schema.get(table) {
-                    if !cols.contains(&lname) {
+                    if !cols.is_empty() && !cols.contains(&lname) {
                         if let Some(m) = marker_for(
                             last,
                             format!("Unknown column '{}' in table '{}'", last.value, table),

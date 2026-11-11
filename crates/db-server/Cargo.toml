@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 db-core = { workspace = true }
-db-drivers = { workspace = true }
+db-drivers = { workspace = true, features = ["oracle"] }
 db-formatter = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }

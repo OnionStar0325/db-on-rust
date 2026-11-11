@@ -15,6 +15,8 @@ export interface ExecOptions {
   warnNoWhere: boolean;
   /** 스크립트 실행 중 오류 시 중단 */
   scriptStopOnError: boolean;
+  /** 한 번에 가져올 행 수 (커서 청크 크기). 0 이면 전체를 한 번에 */
+  fetchSize: number;
 }
 
 export type ActionId =

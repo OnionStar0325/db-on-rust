@@ -81,6 +81,12 @@ interface ResultGridProps {
   onNewRowChange: (newRowIndex: number, colIndex: number, value: DataValue) => void;
   /** 현재 선택된 행 (원본 rows 길이 이상이면 새 행) */
   onActiveRowChange: (row: number | null) => void;
+  /** 서버 커서에 더 가져올 행이 남았는지 */
+  hasMore: boolean;
+  fetching: boolean;
+  fetchSize: number;
+  onFetchMore: () => void;
+  onFetchAll: () => void;
   /** 편집 가능 여부 (단일 테이블 SELECT 이고 키 컬럼이 모두 포함된 경우) */
   editable: boolean;
   /** 테이블의 키 컬럼 이름들 (헤더에 키 아이콘 표시) */
@@ -102,7 +108,7 @@ const typeHint = (dataType: string | Record<string, unknown>): DataValue => {
 
 export const ResultGrid: React.FC<ResultGridProps> = ({
   data, dirtyCells, onCellChange, onSelectCell, filterText, newRows, deletedRows, onNewRowChange, onActiveRowChange,
-  editable, primaryKeys, notice,
+  editable, primaryKeys, notice, hasMore, fetching, fetchSize, onFetchMore, onFetchAll,
 }) => {
   const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -265,11 +271,17 @@ export const ResultGrid: React.FC<ResultGridProps> = ({
     const lastCol = columns.length - 1;
 
     switch (e.key) {
-      case 'ArrowDown': pos = pos < 0 ? 0 : Math.min(lastRow, pos + 1); break;
+      case 'ArrowDown':
+        if (hasMore && pos >= lastRow) onFetchMore(); // 마지막 행에서 아래로 가면 다음 청크
+        pos = pos < 0 ? 0 : Math.min(lastRow, pos + 1);
+        break;
       case 'ArrowUp': pos = pos < 0 ? 0 : Math.max(0, pos - 1); break;
       case 'ArrowRight': col = Math.min(lastCol, col + 1); pos = Math.max(pos, 0); break;
       case 'ArrowLeft': col = Math.max(0, col - 1); pos = Math.max(pos, 0); break;
-      case 'PageDown': pos = Math.min(lastRow, Math.max(pos, 0) + PAGE_STEP); break;
+      case 'PageDown':
+        if (hasMore && pos + PAGE_STEP >= lastRow) onFetchMore();
+        pos = Math.min(lastRow, Math.max(pos, 0) + PAGE_STEP);
+        break;
       case 'PageUp': pos = Math.max(0, Math.max(pos, 0) - PAGE_STEP); break;
       case 'Home':
         col = 0;
@@ -375,6 +387,11 @@ export const ResultGrid: React.FC<ResultGridProps> = ({
         onKeyDown={onKeyDown}
         className="flex-1 overflow-auto bg-jb-bg outline-none focus:outline-none"
         style={{ scrollPaddingTop: 28 }}
+        onScroll={(e) => {
+          // 아래쪽 끝에 가까워지면 다음 청크를 자동으로 가져온다
+          const el = e.currentTarget;
+          if (hasMore && !fetching && el.scrollHeight - el.scrollTop - el.clientHeight < 120) onFetchMore();
+        }}
       >
         <table className="border-collapse text-[11px] font-mono text-left" style={{ tableLayout: 'fixed', width: totalWidth }}>
           <colgroup>
@@ -512,6 +529,31 @@ export const ResultGrid: React.FC<ResultGridProps> = ({
         </table>
         {view.length === 0 && <div className="p-4 text-center text-jb-muted">{t('grid.noMatch')}</div>}
       </div>
+
+      {hasMore && (
+        <div className="shrink-0 flex items-center justify-between px-2 py-0.5 text-[10px] border-t border-jb-border bg-jb-panel text-jb-muted">
+          <span className="flex items-center space-x-1">
+            {fetching && <span className="inline-block w-2 h-2 rounded-full bg-jb-accent animate-pulse" />}
+            <span>{fetching ? t('grid.fetching') : t('grid.loadedMore', { n: rows.length })}</span>
+          </span>
+          <span className="flex items-center space-x-1">
+            <button
+              onClick={onFetchMore}
+              disabled={fetching}
+              className="px-1.5 py-0.5 rounded border border-jb-border hover:text-jb-text hover:bg-jb-hover disabled:opacity-50"
+            >
+              {t('grid.fetchMore', { n: fetchSize > 0 ? fetchSize : rows.length })}
+            </button>
+            <button
+              onClick={onFetchAll}
+              disabled={fetching}
+              className="px-1.5 py-0.5 rounded border border-jb-border hover:text-jb-text hover:bg-jb-hover disabled:opacity-50"
+            >
+              {t('grid.fetchAll')}
+            </button>
+          </span>
+        </div>
+      )}
 
       {isFiltered && (
         <div className="shrink-0 px-2 py-0.5 text-[10px] text-jb-warn border-t border-jb-border bg-jb-panel">

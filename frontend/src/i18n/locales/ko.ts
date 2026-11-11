@@ -269,6 +269,16 @@ export const ko = {
   'tree.empty': '테이블이 없습니다.',
   'tree.tables': 'tables',
   'tree.views': 'views',
+
+  'exec.fetchSize': '한 번에 가져올 행 수 (Fetch size)',
+  'exec.fetchAll': '전체',
+  'exec.fetchSizeDesc': '쿼리를 실행하면 서버 커서에서 이 수만큼만 먼저 가져옵니다. 결과 표를 끝까지 스크롤하거나 "더 불러오기"를 누르면 다음 청크를 가져옵니다. 0 이면 전체를 한 번에 가져옵니다.',
+  'grid.loadedMore': '{n}행 로드됨 · 더 있음',
+  'grid.fetchMore': '더 불러오기 ({n})',
+  'grid.fetchAll': '전체 불러오기',
+  'grid.fetching': '불러오는 중...',
+  'status.rowsMore': '({n}행 이상)',
+  'console.fetch': '[FETCH] +{n}행 추가 로드 (총 {total}행)',
 } as const;
 
 export type MessageKey = keyof typeof ko;

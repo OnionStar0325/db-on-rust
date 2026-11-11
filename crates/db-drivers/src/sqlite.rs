@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use db_core::{
     BoundValue, ColumnMeta, ColumnType, DataValue, DatabaseKind, DbConnection, DbDriver, DbError,
-    QueryResult, RowData, SchemaProvider, TableMeta,
+    QueryResult, RowCursor, RowData, SchemaProvider, TableMeta,
 };
 use rusqlite::types::ValueRef;
 use rusqlite::Connection;
@@ -74,6 +74,75 @@ fn parse_sqlite_path(url: &str) -> String {
     }
 }
 
+/// rusqlite 행 → RowData (JSON 문자열은 JSON 값으로 변환)
+fn sqlite_row_to_data(row: &rusqlite::Row<'_>, ncols: usize) -> Result<RowData, DbError> {
+    let mut values = Vec::with_capacity(ncols);
+    for i in 0..ncols {
+        let val_ref = row.get_ref(i).map_err(|e| DbError::QueryError(e.to_string()))?;
+        let data_val = match val_ref {
+            ValueRef::Null => DataValue::Null,
+            ValueRef::Integer(v) => DataValue::Int(v),
+            ValueRef::Real(v) => DataValue::Float(v),
+            ValueRef::Text(v) => {
+                let text = String::from_utf8_lossy(v).to_string();
+                if (text.starts_with('{') && text.ends_with('}')) || (text.starts_with('[') && text.ends_with(']')) {
+                    match serde_json::from_str(&text) {
+                        Ok(json_obj) => DataValue::Json(json_obj),
+                        Err(_) => DataValue::Text(text),
+                    }
+                } else {
+                    DataValue::Text(text)
+                }
+            }
+            ValueRef::Blob(v) => DataValue::Bytes(v.to_vec()),
+        };
+        values.push(data_val);
+    }
+    Ok(RowData { values })
+}
+
+fn text_columns(names: Vec<String>) -> Vec<ColumnMeta> {
+    names
+        .into_iter()
+        .map(|name| ColumnMeta {
+            name,
+            data_type: ColumnType::Text,
+            raw_type_name: "TEXT".to_string(),
+            is_nullable: true,
+            is_primary_key: false,
+            comment: None,
+        })
+        .collect()
+}
+
+struct FetchCmd {
+    n: usize,
+    reply: tokio::sync::oneshot::Sender<Result<(Vec<RowData>, bool), DbError>>,
+}
+
+/// SQLite 네이티브 커서. rusqlite 의 Statement/Rows 는 Connection 을 빌려 쓰므로(자기 참조),
+/// 전용 스레드가 연결·문장·행 반복자를 소유하고 청크 요청을 채널로 받아 처리한다.
+/// 커서가 drop 되면 채널이 닫혀 스레드가 끝나고 연결 잠금이 풀린다.
+pub struct SqliteCursor {
+    columns: Vec<ColumnMeta>,
+    tx: std::sync::mpsc::Sender<FetchCmd>,
+}
+
+#[async_trait]
+impl RowCursor for SqliteCursor {
+    fn columns(&self) -> &[ColumnMeta] {
+        &self.columns
+    }
+
+    async fn fetch(&mut self, n: usize) -> Result<(Vec<RowData>, bool), DbError> {
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        self.tx
+            .send(FetchCmd { n: n.max(1), reply })
+            .map_err(|_| DbError::QueryError("cursor is closed".to_string()))?;
+        rx.await.map_err(|_| DbError::QueryError("cursor thread ended".to_string()))?
+    }
+}
+
 pub struct SqliteConnection {
     conn: Arc<Mutex<Connection>>,
 }
@@ -106,33 +175,7 @@ impl DbConnection for SqliteConnection {
                 .map_err(|e| DbError::QueryError(e.to_string()))?;
 
             while let Some(row) = rows.next().map_err(|e| DbError::QueryError(e.to_string()))? {
-                let mut values = Vec::new();
-                for i in 0..column_names.len() {
-                    let val_ref = row.get_ref(i).map_err(|e| DbError::QueryError(e.to_string()))?;
-                    let data_val = match val_ref {
-                        ValueRef::Null => DataValue::Null,
-                        ValueRef::Integer(v) => DataValue::Int(v),
-                        ValueRef::Real(v) => DataValue::Float(v),
-                        ValueRef::Text(v) => {
-                            let text = String::from_utf8_lossy(v).to_string();
-                            // JSON 포맷 여부 확인
-                            if (text.starts_with('{') && text.ends_with('}'))
-                                || (text.starts_with('[') && text.ends_with(']'))
-                            {
-                                if let Ok(json_obj) = serde_json::from_str(&text) {
-                                    DataValue::Json(json_obj)
-                                } else {
-                                    DataValue::Text(text)
-                                }
-                            } else {
-                                DataValue::Text(text)
-                            }
-                        }
-                        ValueRef::Blob(v) => DataValue::Bytes(v.to_vec()),
-                    };
-                    values.push(data_val);
-                }
-                rows_data.push(RowData { values });
+                rows_data.push(sqlite_row_to_data(row, column_names.len())?);
             }
 
             let elapsed = start.elapsed().as_millis() as u64;
@@ -160,6 +203,90 @@ impl DbConnection for SqliteConnection {
         })
         .await
         .map_err(|e| DbError::QueryError(e.to_string()))?
+    }
+
+    async fn open_cursor(
+        &mut self,
+        sql: &str,
+        _params: &[BoundValue],
+        _cancel_token: CancellationToken,
+    ) -> Result<Box<dyn RowCursor>, DbError> {
+        let sql = sql.to_string();
+        let conn_arc = Arc::clone(&self.conn);
+        let (init_tx, init_rx) = tokio::sync::oneshot::channel::<Result<Vec<String>, DbError>>();
+        let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<FetchCmd>();
+
+        std::thread::spawn(move || {
+            let conn = match conn_arc.lock() {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = init_tx.send(Err(DbError::Other(e.to_string())));
+                    return;
+                }
+            };
+            let mut stmt = match conn.prepare(&sql) {
+                Ok(s) => s,
+                Err(e) => {
+                    let _ = init_tx.send(Err(DbError::QueryError(e.to_string())));
+                    return;
+                }
+            };
+            let names: Vec<String> = stmt.column_names().into_iter().map(|s| s.to_string()).collect();
+            let ncols = names.len();
+            let mut rows = match stmt.query([]) {
+                Ok(r) => r,
+                Err(e) => {
+                    let _ = init_tx.send(Err(DbError::QueryError(e.to_string())));
+                    return;
+                }
+            };
+            let _ = init_tx.send(Ok(names));
+
+            // 한 행 미리 읽어 두어 "더 있는지"를 정확히 알려 준다 (빈 마지막 청크 요청 방지)
+            let mut pending: Option<RowData> = None;
+            let mut finished = false;
+
+            while let Ok(cmd) = cmd_rx.recv() {
+                let mut out: Vec<RowData> = Vec::new();
+                let mut error: Option<DbError> = None;
+                if let Some(p) = pending.take() {
+                    out.push(p);
+                }
+
+                while error.is_none() && !finished && out.len() < cmd.n {
+                    match rows.next() {
+                        Ok(Some(row)) => match sqlite_row_to_data(row, ncols) {
+                            Ok(d) => out.push(d),
+                            Err(e) => error = Some(e),
+                        },
+                        Ok(None) => finished = true,
+                        Err(e) => error = Some(DbError::QueryError(e.to_string())),
+                    }
+                }
+
+                if error.is_none() && !finished && out.len() >= cmd.n {
+                    match rows.next() {
+                        Ok(Some(row)) => match sqlite_row_to_data(row, ncols) {
+                            Ok(d) => pending = Some(d),
+                            Err(e) => error = Some(e),
+                        },
+                        Ok(None) => finished = true,
+                        Err(e) => error = Some(DbError::QueryError(e.to_string())),
+                    }
+                }
+
+                let done = finished && pending.is_none();
+                let _ = cmd.reply.send(match error {
+                    Some(e) => Err(e),
+                    None => Ok((out, done)),
+                });
+            }
+        });
+
+        let names = init_rx
+            .await
+            .map_err(|_| DbError::QueryError("cursor thread ended".to_string()))??;
+        Ok(Box::new(SqliteCursor { columns: text_columns(names), tx: cmd_tx }))
     }
 
     async fn execute_statement(

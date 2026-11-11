@@ -1,3 +1,4 @@
+use crate::cursor::{BufferedCursor, RowCursor};
 use crate::error::DbError;
 use crate::model::{BoundValue, ColumnMeta, DatabaseKind, QueryResult, TableMeta};
 use async_trait::async_trait;
@@ -13,6 +14,18 @@ pub trait DbConnection: Send + Sync {
         params: &[BoundValue],
         cancel_token: CancellationToken,
     ) -> Result<QueryResult, DbError>;
+
+    /// 커서를 열어 결과를 청크 단위로 가져온다 (대용량 결과를 한 번에 메모리에 올리지 않기 위함).
+    /// 기본 구현은 전체 결과를 읽은 뒤 잘라서 내보내며, 드라이버가 네이티브 스트리밍을 지원하면 재정의한다.
+    async fn open_cursor(
+        &mut self,
+        sql: &str,
+        params: &[BoundValue],
+        cancel_token: CancellationToken,
+    ) -> Result<Box<dyn RowCursor>, DbError> {
+        let result = self.execute_query(sql, params, cancel_token).await?;
+        Ok(Box::new(BufferedCursor::new(result.columns, result.rows)))
+    }
 
     /// DML/DDL 구문 실행 (영향받은 행 수 반환)
     async fn execute_statement(
@@ -45,6 +58,18 @@ pub trait SchemaProvider: Send + Sync {
 
     /// 테이블 컬럼 메타데이터 상세 조회
     async fn get_columns(&mut self, schema: &str, table: &str) -> Result<Vec<ColumnMeta>, DbError>;
+
+    /// 스키마 전체의 (테이블명, 컬럼명) 목록. 구문 검사/자동완성용.
+    /// 기본 구현은 테이블마다 `get_columns` 를 호출하므로 왕복이 많은 DB 는 한 번의 쿼리로 재정의한다.
+    async fn get_schema_columns(&mut self, schema: &str) -> Result<Vec<(String, String)>, DbError> {
+        let mut out = Vec::new();
+        for table in self.get_tables(schema).await? {
+            for col in self.get_columns(&table.schema, &table.name).await.unwrap_or_default() {
+                out.push((table.name.clone(), col.name));
+            }
+        }
+        Ok(out)
+    }
 
     /// 테이블의 기본 키(Primary Key) 컬럼명 목록 조회
     async fn get_primary_keys(&mut self, schema: &str, table: &str) -> Result<Vec<String>, DbError>;

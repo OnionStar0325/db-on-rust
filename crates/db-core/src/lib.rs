@@ -1,5 +1,6 @@
 pub mod autocomplete;
 pub mod binder;
+pub mod cursor;
 pub mod diff;
 pub mod env;
 pub mod error;
@@ -8,6 +9,7 @@ pub mod traits;
 
 pub use autocomplete::{AutocompleteIndex, CompletionItem, CompletionKind};
 pub use binder::{BindingPattern, VariableBinder};
+pub use cursor::{BufferedCursor, RowCursor};
 pub use diff::{CellDiff, RowChangeAction, RowDiff, SqlReverseGenerator};
 pub use env::{ConnectionProfile, EnvironmentLevel, EnvironmentTheme};
 pub use error::DbError;

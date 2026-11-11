@@ -24,6 +24,11 @@ interface BottomPanelProps {
   onClearConsole: () => void;
   /** 단일 테이블 SELECT 결과라서 행 추가/삭제/적용이 가능한지 */
   editable: boolean;
+  hasMore: boolean;
+  fetching: boolean;
+  fetchSize: number;
+  onFetchMore: () => void;
+  onFetchAll: () => void;
   primaryKeys: string[];
   /** 편집 불가 사유 (편집 가능하면 null) */
   notice: string | null;
@@ -47,6 +52,11 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
   consoleLog,
   onClearConsole,
   editable,
+  hasMore,
+  fetching,
+  fetchSize,
+  onFetchMore,
+  onFetchAll,
   primaryKeys,
   notice,
   pendingCount,
@@ -77,7 +87,7 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
           >
             <Table2 className="w-3.5 h-3.5" />
             <span>{t('bottom.result', { table: tableName })}</span>
-            {data && <span className="text-[10px] text-jb-muted font-mono">({data.total_rows})</span>}
+            {data && <span className="text-[10px] text-jb-muted font-mono">({data.total_rows}{hasMore ? '+' : ''})</span>}
           </button>
 
           <button
@@ -94,7 +104,7 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
         {/* 우측 결과 통계 */}
         {data && (
           <div className="flex items-center space-x-3 text-[11px] text-jb-muted font-mono">
-            <span>{t('bottom.rows')}: <strong className="text-jb-text">{data.total_rows}</strong></span>
+            <span>{t('bottom.rows')}: <strong className="text-jb-text">{data.total_rows}{hasMore ? '+' : ''}</strong></span>
             <span>|</span>
             <span>{t('bottom.time')}: <strong className="text-jb-success">{data.execution_time_ms}ms</strong></span>
           </div>
@@ -178,6 +188,11 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
             onNewRowChange={onNewRowChange}
             onActiveRowChange={setActiveRow}
             editable={editable}
+            hasMore={hasMore}
+            fetching={fetching}
+            fetchSize={fetchSize}
+            onFetchMore={onFetchMore}
+            onFetchAll={onFetchAll}
             primaryKeys={primaryKeys}
             notice={notice}
           />
@@ -198,6 +213,7 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
                 {e.kind === 'query' && t('console.query', { ms: e.ms ?? 0, rows: e.rows ?? 0 })}
                 {e.kind === 'apply' && t('console.apply', { n: e.affected ?? 0 })}
                 {e.kind === 'error' && t('console.error', { error: e.error ?? '' })}
+                {e.kind === 'fetch' && t('console.fetch', { n: e.rows ?? 0, total: e.total ?? 0 })}
               </div>
               {e.sql && <pre className="whitespace-pre-wrap text-jb-text">{e.sql}</pre>}
             </div>

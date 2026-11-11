@@ -9,9 +9,9 @@ use axum::{
 };
 use db_core::{
     AutocompleteIndex, CompletionItem, CompletionKind, ConnectionProfile, DatabaseKind,
-    EnvironmentLevel, EnvironmentTheme, RowDiff, SqlReverseGenerator, VariableBinder,
+    EnvironmentLevel, EnvironmentTheme, RowCursor, RowData, RowDiff, SqlReverseGenerator, VariableBinder,
 };
-use db_drivers::{DriverFactory, ParallelQueryExecutor, QueryTarget};
+use db_drivers::{execute_first_chunk, DriverFactory, ParallelQueryExecutor, QueryTarget};
 use db_formatter::{FormatterConfig, SqlFormatter};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -20,6 +20,15 @@ use tokio_util::sync::CancellationToken;
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 
+/// 한 쿼리 결과에 대응하는 커서 세션
+pub struct CursorSession {
+    cursor: Arc<tokio::sync::Mutex<Box<dyn RowCursor>>>,
+    last_used: std::time::Instant,
+}
+
+const CURSOR_IDLE_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+const MAX_CURSORS: usize = 64;
+
 #[derive(Clone)]
 pub struct AppState {
     pub factory: Arc<DriverFactory>,
@@ -27,6 +36,8 @@ pub struct AppState {
     pub binder: Arc<Mutex<VariableBinder>>,
     pub formatter: Arc<SqlFormatter>,
     pub profiles: Arc<Mutex<Vec<ConnectionProfile>>>,
+    /// 열려 있는 서버 측 커서 (더 불러오기용). 오래 쓰지 않으면 자동 정리된다.
+    pub cursors: Arc<Mutex<HashMap<String, CursorSession>>>,
     pub schema_cache: Arc<Mutex<HashMap<String, (std::time::Instant, Option<validate::Schema>)>>>,
 }
 
@@ -148,7 +159,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         formatter: Arc::new(SqlFormatter::new(FormatterConfig::default())),
         profiles: Arc::new(Mutex::new(profiles)),
         schema_cache: Arc::new(Mutex::new(HashMap::new())),
+        cursors: Arc::new(Mutex::new(HashMap::new())),
     };
+
+    // 오래 쓰지 않은 커서 정리 (연결/메모리 누수 방지)
+    {
+        let cursors = Arc::clone(&state.cursors);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+            loop {
+                tick.tick().await;
+                cursors.lock().unwrap().retain(|_, s| s.last_used.elapsed() < CURSOR_IDLE_TTL);
+            }
+        });
+    }
 
     let cors = CorsLayer::new()
         .allow_origin(Any)
@@ -166,6 +190,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/variables/extract", post(extract_variables))
         .route("/api/autocomplete", post(autocomplete_search))
         .route("/api/query/execute", post(execute_query))
+        .route("/api/query/fetch", post(fetch_more))
+        .route("/api/query/close-cursor", post(close_cursor))
         .route("/api/sql/validate", post(validate_sql))
         .route("/api/grid/apply-sql", post(generate_apply_sql))
         .route("/api/grid/context", post(grid_context))
@@ -313,6 +339,9 @@ async fn autocomplete_search(
 #[derive(Deserialize)]
 struct ExecuteRequest {
     targets: Vec<TargetDto>,
+    /// 한 번에 가져올 행 수. 지정하면(대상이 1개일 때) 커서로 첫 청크만 읽고 나머지는 /api/query/fetch 로 가져온다.
+    #[serde(default)]
+    fetch_size: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -321,6 +350,9 @@ struct TargetDto {
     kind: DatabaseKind,
     connection_url: String,
     sql: String,
+    /// 본 쿼리 전에 같은 세션에서 실행할 문장들
+    #[serde(default)]
+    pre_statements: Vec<String>,
     /// 바인딩 변수 입력값 (변수명 → 값)
     #[serde(default)]
     variables: HashMap<String, String>,
@@ -339,6 +371,9 @@ struct OutcomeDto {
     error: Option<String>,
     /// 실제로 DB 에 전달된 SQL (변수 치환 후)
     executed_sql: Option<String>,
+    /// 더 가져올 행이 남았을 때 커서 ID
+    cursor_id: Option<String>,
+    has_more: bool,
 }
 
 async fn execute_query(
@@ -365,13 +400,51 @@ async fn execute_query(
                     connection_url: t.connection_url,
                     sql,
                     params: vec![],
+                    pre: t.pre_statements,
                 }
             })
             .collect()
     };
 
     let executed: HashMap<String, String> =
-        query_targets.iter().map(|t| (t.id.clone(), t.sql.clone())).collect();
+        query_targets
+            .iter()
+            .map(|t| {
+                // 로그에는 선행 문장도 함께 보여준다
+                let all: Vec<&str> = t.pre.iter().map(|p| p.as_str()).chain(std::iter::once(t.sql.as_str())).collect();
+                (t.id.clone(), all.join(";\n"))
+            })
+            .collect();
+
+    // 청크 페칭: 대상이 하나이고 fetch_size 가 지정되면 커서로 첫 청크만 읽는다
+    if let (Some(size), [target]) = (payload.fetch_size.filter(|n| *n > 0), query_targets.as_slice()) {
+        let size = size.min(1_000_000);
+        let executed_sql = executed.get(&target.id).cloned();
+        let outcome = match execute_first_chunk(&state.factory, target, size, cancel_token).await {
+            Ok((data, cursor)) => {
+                let cursor_id = cursor.map(|c| register_cursor(&state, c));
+                OutcomeDto {
+                    target_id: target.id.clone(),
+                    success: true,
+                    data: Some(data),
+                    error: None,
+                    executed_sql,
+                    has_more: cursor_id.is_some(),
+                    cursor_id,
+                }
+            }
+            Err(e) => OutcomeDto {
+                target_id: target.id.clone(),
+                success: false,
+                data: None,
+                error: Some(e.to_string()),
+                executed_sql,
+                cursor_id: None,
+                has_more: false,
+            },
+        };
+        return Json(ExecutionResponse { outcomes: vec![outcome] });
+    }
 
     let results = ParallelQueryExecutor::execute_parallel(&state.factory, query_targets, cancel_token).await;
 
@@ -386,6 +459,8 @@ async fn execute_query(
                     data: Some(qr),
                     error: None,
                     executed_sql,
+                    cursor_id: None,
+                    has_more: false,
                 },
                 Err(e) => OutcomeDto {
                     target_id: o.target_id,
@@ -393,6 +468,8 @@ async fn execute_query(
                     data: None,
                     error: Some(e.to_string()),
                     executed_sql,
+                    cursor_id: None,
+                    has_more: false,
                 },
             }
         })
@@ -466,7 +543,7 @@ async fn load_schema(state: &AppState, kind: DatabaseKind, url: &str) -> Option<
         }
     }
 
-    let fetched = tokio::time::timeout(std::time::Duration::from_secs(3), fetch_schema(state, kind, url))
+    let fetched = tokio::time::timeout(std::time::Duration::from_secs(10), fetch_schema(state, kind, url))
         .await
         .ok()
         .and_then(|r| r.ok());
@@ -493,15 +570,12 @@ async fn fetch_schema(
     let schemas = provider.get_schemas(&db).await.unwrap_or_default();
 
     for sch in schemas {
+        // 테이블 목록(뷰 포함)은 컬럼이 없는 빈 테이블도 알 수 있도록 먼저 등록
         for table in provider.get_tables(&sch).await.unwrap_or_default() {
-            let cols = provider
-                .get_columns(&table.schema, &table.name)
-                .await
-                .unwrap_or_default();
-            schema
-                .entry(table.name.to_lowercase())
-                .or_default()
-                .extend(cols.into_iter().map(|c| c.name.to_lowercase()));
+            schema.entry(table.name.to_lowercase()).or_default();
+        }
+        for (table, column) in provider.get_schema_columns(&sch).await.unwrap_or_default() {
+            schema.entry(table.to_lowercase()).or_default().insert(column.to_lowercase());
         }
     }
     Ok(schema)
@@ -547,10 +621,13 @@ async fn grid_context(
             return None;
         }
         let sqlparser::ast::TableFactor::Table { name, .. } = &from.relation else { return None };
+        // Oracle 은 따옴표 없는 식별자를 대문자로 저장하므로 대문자로 맞춘다 (생성되는 SQL 은 따옴표로 감싸므로 필수)
+        let fold_upper = req.kind == DatabaseKind::Oracle;
         let idents: Vec<String> = name
             .0
             .iter()
-            .filter_map(|p| p.as_ident().map(|i| i.value.clone()))
+            .filter_map(|p| p.as_ident())
+            .map(|i| if fold_upper && i.quote_style.is_none() { i.value.to_uppercase() } else { i.value.clone() })
             .collect();
         let table = idents.last().cloned()?;
         let schema = if idents.len() >= 2 { Some(idents[idents.len() - 2].clone()) } else { None };
@@ -561,7 +638,13 @@ async fn grid_context(
     };
 
     // PK 조회 실패 시 빈 목록 → 프론트가 행 전체 값 매칭(낙관적 락)으로 대체
-    let pk_schema = schema.clone().unwrap_or_else(|| "main".to_string());
+    let pk_schema = schema.clone().unwrap_or_else(|| match req.kind {
+        // Oracle: 스키마를 생략한 테이블은 접속 사용자의 스키마
+        DatabaseKind::Oracle => db_drivers::oracle::parse_oracle_url(&req.connection_url)
+            .map(|t| t.user.to_uppercase())
+            .unwrap_or_default(),
+        _ => "main".to_string(),
+    });
     let primary_keys = async {
         let driver = state.factory.get_driver(req.kind).ok()?;
         let mut provider = driver.schema_provider(&req.connection_url).await.ok()?;
@@ -780,4 +863,110 @@ async fn schema_columns(
         Ok(Err(e)) => Json(SchemaColumnsResponse { columns: vec![], error: Some(e.to_string()) }),
         Err(_) => Json(SchemaColumnsResponse { columns: vec![], error: Some("timeout (8s)".to_string()) }),
     }
+}
+
+
+// ------------------------------------------------------------------ 커서 (청크 더 가져오기)
+
+fn register_cursor(state: &AppState, cursor: Box<dyn RowCursor>) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let id = format!("cur-{:x}-{}", nanos, SEQ.fetch_add(1, Ordering::Relaxed));
+
+    let mut map = state.cursors.lock().unwrap();
+    // 상한 초과 시 가장 오래 안 쓴 커서부터 닫는다
+    while map.len() >= MAX_CURSORS {
+        let Some(oldest) = map.iter().min_by_key(|(_, s)| s.last_used).map(|(k, _)| k.clone()) else { break };
+        map.remove(&oldest);
+    }
+    map.insert(
+        id.clone(),
+        CursorSession { cursor: Arc::new(tokio::sync::Mutex::new(cursor)), last_used: std::time::Instant::now() },
+    );
+    id
+}
+
+#[derive(Deserialize)]
+struct FetchRequest {
+    cursor_id: String,
+    /// 가져올 행 수. 생략하면 남은 행 전부.
+    count: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct FetchResponse {
+    rows: Vec<RowData>,
+    /// 더 이상 가져올 행이 없음 (커서는 서버에서 닫힘)
+    done: bool,
+    error: Option<String>,
+}
+
+async fn fetch_more(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Json(req): Json<FetchRequest>,
+) -> Json<FetchResponse> {
+    let cursor = {
+        let mut map = state.cursors.lock().unwrap();
+        match map.get_mut(&req.cursor_id) {
+            Some(s) => {
+                s.last_used = std::time::Instant::now();
+                Arc::clone(&s.cursor)
+            }
+            None => {
+                return Json(FetchResponse {
+                    rows: vec![],
+                    done: true,
+                    error: Some("cursor not found or expired. Run the query again.".to_string()),
+                })
+            }
+        }
+    };
+
+    let mut guard = cursor.lock().await;
+    let mut rows: Vec<RowData> = Vec::new();
+    #[allow(unused_assignments)]
+    let mut done = false;
+    let mut error = None;
+
+    // count 가 없으면 남은 행을 큰 청크로 반복해서 전부 가져온다
+    let chunk = req.count.map(|c| c.clamp(1, 1_000_000)).unwrap_or(5_000);
+    loop {
+        match guard.fetch(chunk).await {
+            Ok((mut got, finished)) => {
+                rows.append(&mut got);
+                done = finished;
+                if finished || req.count.is_some() {
+                    break;
+                }
+            }
+            Err(e) => {
+                error = Some(e.to_string());
+                done = true;
+                break;
+            }
+        }
+    }
+    drop(guard);
+
+    if done {
+        state.cursors.lock().unwrap().remove(&req.cursor_id);
+    }
+    Json(FetchResponse { rows, done, error })
+}
+
+#[derive(Deserialize)]
+struct CloseCursorRequest {
+    cursor_id: String,
+}
+
+async fn close_cursor(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Json(req): Json<CloseCursorRequest>,
+) -> StatusCode {
+    state.cursors.lock().unwrap().remove(&req.cursor_id);
+    StatusCode::NO_CONTENT
 }

@@ -15,6 +15,9 @@ export interface TabState {
   applySql: string | null;
   applyError: string | null;
   lastRun: { text: string; variables: Record<string, string> } | null;
+  /** 이 탭 결과의 서버 커서 (더 불러올 행이 있을 때) */
+  cursorId: string | null;
+  hasMore: boolean;
   selection: { offset: number; selectedText: string };
   /** 최근 사용 시각 (Ctrl+E 목록 정렬용) */
   lastUsed: number;
@@ -50,6 +53,8 @@ export const createTab = (name: string, sql: string, connectionId: string | null
   applySql: null,
   applyError: null,
   lastRun: null,
+  cursorId: null,
+  hasMore: false,
   selection: { offset: 0, selectedText: '' },
   lastUsed: Date.now(),
 });

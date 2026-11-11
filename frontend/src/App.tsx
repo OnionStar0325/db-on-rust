@@ -32,8 +32,26 @@ const firstLine = (sql: string) => {
 type RunMode = 'statement' | 'script' | 'explain';
 
 /** DB별 Explain 접두사 (미지원이면 null) */
-const explainPrefix = (kind: DatabaseKind): string | null =>
-  kind === 'sqlite' ? 'EXPLAIN QUERY PLAN ' : kind === 'postgres' || kind === 'mysql' ? 'EXPLAIN ' : null;
+/** Explain: 선행 문장(같은 세션에서 먼저 실행)과 결과를 읽는 본 쿼리. 미지원 DB 는 null */
+const explainPlan = (kind: DatabaseKind, text: string): { pre: string[]; main: string } | null => {
+  switch (kind) {
+    case 'sqlite': return { pre: [], main: `EXPLAIN QUERY PLAN ${text}` };
+    case 'postgres':
+    case 'mysql': return { pre: [], main: `EXPLAIN ${text}` };
+    // Oracle: 계획을 PLAN_TABLE(세션 전용)에 저장한 뒤 같은 세션에서 DBMS_XPLAN 으로 읽는다
+    case 'oracle':
+      return { pre: [`EXPLAIN PLAN FOR ${text}`], main: 'SELECT PLAN_TABLE_OUTPUT FROM TABLE(DBMS_XPLAN.DISPLAY())' };
+    default: return null;
+  }
+};
+
+/** DB 별 "상위 N행" 조회 문법 */
+const topRowsQuery = (kind: DatabaseKind, table: string, n = 100): string =>
+  kind === 'oracle'
+    ? `SELECT * FROM ${table} FETCH FIRST ${n} ROWS ONLY`
+    : kind === 'mssql'
+    ? `SELECT TOP ${n} * FROM ${table}`
+    : `SELECT * FROM ${table} LIMIT ${n}`;
 
 const preview = (sql: string) => (sql.length > 400 ? sql.slice(0, 400) + '…' : sql);
 
@@ -46,6 +64,12 @@ export default function App() {
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [gridContext, setGridContext] = useState<GridContext | null>(null);
+  // 서버 커서 상태 (결과에 더 가져올 행이 있을 때)
+  const [fetchInfo, setFetchInfo] = useState<{ cursorId: string | null; hasMore: boolean; loading: boolean }>({
+    cursorId: null,
+    hasMore: false,
+    loading: false,
+  });
   // 적용 대기 중인 행 단위 변경: 추가(INSERT) 행, 삭제(DELETE) 표시된 원본 행
   const [newRows, setNewRows] = useState<DataValue[][]>([]);
   const [deletedRows, setDeletedRows] = useState<Set<number>>(new Set());
@@ -248,7 +272,8 @@ export default function App() {
 
   // 사이드바에서 테이블 더블 클릭 시 SELECT 템플릿 생성
   const handleTableDoubleClick = (tableName: string) => {
-    setSql(`-- DataGrip Quick Query: ${tableName}\nSELECT * FROM ${tableName} LIMIT 100;`);
+    const kind = currentConnection ? dbKindFromUrl(currentConnection.connection_url) : 'sqlite';
+    setSql(`-- DataGrip Quick Query: ${tableName}\n${topRowsQuery(kind, tableName)};`);
   };
 
   // SQL 포맷팅
@@ -304,7 +329,7 @@ export default function App() {
       alert(t('app.nothingToRun'));
       return;
     }
-    if (mode === 'explain' && !explainPrefix(dbKindFromUrl(currentConnection.connection_url))) {
+    if (mode === 'explain' && !explainPlan(dbKindFromUrl(currentConnection.connection_url), text)) {
       alert(t('app.explainUnsupported'));
       return;
     }
@@ -339,7 +364,10 @@ export default function App() {
     const statements =
       mode === 'script'
         ? splitStatements(text).map((s) => s.text)
-        : [mode === 'explain' ? (explainPrefix(kind) ?? '') + text : text];
+        : mode === 'explain'
+        ? [explainPlan(kind, text)?.main ?? text]
+        : [text];
+    const explainPre = mode === 'explain' ? explainPlan(kind, text)?.pre ?? [] : [];
     if (statements.length === 0) return;
 
     // 위험 쿼리 확인 (운영 환경 DML, WHERE 없는 UPDATE/DELETE)
@@ -368,6 +396,7 @@ export default function App() {
     try {
       let last: QueryResult | null = null;
       let lastSql = '';
+      let lastCursor: string | null = null;
       for (let i = 0; i < statements.length; i++) {
         let failure: string | null = null;
         const res = await fetch('/api/query/execute', {
@@ -381,9 +410,11 @@ export default function App() {
                 kind,
                 connection_url: currentConnection.connection_url,
                 sql: statements[i],
+                pre_statements: explainPre,
                 variables,
               },
             ],
+            fetch_size: settings.exec.fetchSize > 0 ? settings.exec.fetchSize : undefined,
           }),
         });
 
@@ -394,6 +425,9 @@ export default function App() {
           const executedSql: string = first?.executed_sql ?? statements[i];
           if (first?.success && first.data) {
             last = first.data;
+            // 스크립트에서 이전 문장의 커서는 결과가 버려지므로 닫는다
+            if (lastCursor && lastCursor !== first.cursor_id) closeCursor(lastCursor);
+            lastCursor = first.cursor_id ?? null;
             lastSql = statements[i];
             lastRun.current = { text: statements[i], variables };
             log({
@@ -420,6 +454,9 @@ export default function App() {
       }
 
       if (last) {
+        // 이전 결과의 커서는 더 이상 필요 없다
+        if (fetchInfo.cursorId && fetchInfo.cursorId !== lastCursor) closeCursor(fetchInfo.cursorId);
+        setFetchInfo({ cursorId: lastCursor, hasMore: !!lastCursor, loading: false });
         setQueryResult(last);
         setDirtyCells({});
         setNewRows([]);
@@ -440,6 +477,71 @@ export default function App() {
 
   const handleCancel = () => abortRef.current?.abort();
 
+  // 서버 커서 정리 (실패해도 무시: 서버가 유휴 시간 후 자동 정리)
+  const closeCursor = (id: string | null) => {
+    if (!id) return;
+    fetch('/api/query/close-cursor', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cursor_id: id }),
+    }).catch(() => undefined);
+  };
+
+  // 다음 청크 가져오기. all=true 이면 남은 행 전부.
+  const activeTabIdRef = useRef(activeTabId);
+  activeTabIdRef.current = activeTabId;
+  const fetchMore = async (all = false) => {
+    const info = fetchInfo;
+    if (!info.cursorId || info.loading || !queryResult) return;
+    const tabId = activeTabId;
+    const size = settings.exec.fetchSize;
+    setFetchInfo({ ...info, loading: true });
+
+    try {
+      const res = await fetch('/api/query/fetch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cursor_id: info.cursorId, count: all || size <= 0 ? null : size }),
+      });
+      const data: { rows: { values: DataValue[] }[]; done: boolean; error: string | null } = await res.json();
+      const newRows = data.rows;
+
+      if (data.error) {
+        log({ kind: 'error', sql: '', error: data.error });
+        alert(data.error);
+      }
+      const hasMore = !data.done;
+      const cursorId = hasMore ? info.cursorId : null;
+
+      if (activeTabIdRef.current === tabId) {
+        setQueryResult((prev) =>
+          prev ? { ...prev, rows: [...prev.rows, ...newRows], total_rows: prev.rows.length + newRows.length } : prev,
+        );
+        setFetchInfo({ cursorId, hasMore, loading: false });
+        if (newRows.length > 0) {
+          log({ kind: 'fetch', sql: '', rows: newRows.length, total: queryResult.rows.length + newRows.length });
+        }
+      } else {
+        // 가져오는 동안 다른 탭으로 전환했다면 원래 탭의 보관 상태에 반영
+        setTabs((prev) =>
+          prev.map((x) =>
+            x.id === tabId && x.result
+              ? {
+                  ...x,
+                  result: { ...x.result, rows: [...x.result.rows, ...newRows], total_rows: x.result.rows.length + newRows.length },
+                  cursorId,
+                  hasMore,
+                }
+              : x,
+          ),
+        );
+      }
+    } catch (err) {
+      if (activeTabIdRef.current === tabId) setFetchInfo({ ...info, loading: false });
+      console.error('Fetch more failed:', err);
+    }
+  };
+
   // ---------------------------------------------------------------- 콘솔 탭
   // 활성 탭의 실시간 작업 상태(state)를 TabState 로 스냅샷
   const liveOf = (base: TabState): TabState => ({
@@ -455,6 +557,8 @@ export default function App() {
     applySql,
     applyError,
     lastRun: lastRun.current,
+    cursorId: fetchInfo.cursorId,
+    hasMore: fetchInfo.hasMore,
     selection: selectionRef.current,
   });
 
@@ -472,6 +576,7 @@ export default function App() {
     setApplySql(tab.applySql);
     setApplyError(tab.applyError);
     lastRun.current = tab.lastRun;
+    setFetchInfo({ cursorId: tab.cursorId, hasMore: tab.hasMore, loading: false });
     selectionRef.current = tab.selection;
     pendingRun.current = null;
   };
@@ -539,6 +644,7 @@ export default function App() {
       ? pendingCount > 0
       : Object.keys(target.dirtyCells).length + target.newRows.length + target.deletedRows.length > 0;
     if (hasPending && !window.confirm(t('tab.confirmClose', { name: target.name }))) return;
+    closeCursor(isActive ? fetchInfo.cursorId : target.cursorId);
 
     const base = syncedTabs();
     const rest = base.filter((x) => x.id !== id);
@@ -979,6 +1085,11 @@ export default function App() {
               consoleLog={consoleLog}
               onClearConsole={() => setConsoleLog([])}
               editable={editable}
+              hasMore={fetchInfo.hasMore}
+              fetching={fetchInfo.loading}
+              fetchSize={settings.exec.fetchSize}
+              onFetchMore={() => fetchMore(false)}
+              onFetchAll={() => fetchMore(true)}
               primaryKeys={pkNames}
               notice={gridNotice}
               pendingCount={pendingCount}
@@ -1018,6 +1129,7 @@ export default function App() {
         currentConnection={currentConnection}
         queryResult={queryResult}
         dirtyCount={dirtyCount}
+        hasMore={fetchInfo.hasMore}
       />
 
       {/* 팝업 모달들 */}

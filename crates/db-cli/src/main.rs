@@ -119,6 +119,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             connection_url: "postgres://localhost/mydb".to_string(),
             sql: "SELECT version()".to_string(),
             params: vec![],
+            pre: vec![],
         },
         QueryTarget {
             id: "conn-mysql".to_string(),
@@ -126,6 +127,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             connection_url: "mysql://localhost/mydb".to_string(),
             sql: "SELECT version()".to_string(),
             params: vec![],
+            pre: vec![],
         },
         QueryTarget {
             id: "conn-oracle".to_string(),
@@ -133,6 +135,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             connection_url: "oracle://localhost/xe".to_string(),
             sql: "SELECT banner FROM v$version".to_string(),
             params: vec![],
+            pre: vec![],
         },
     ];
 

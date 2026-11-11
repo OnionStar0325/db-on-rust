@@ -8,12 +8,15 @@ interface StatusBarProps {
   currentConnection: ConnectionProfile | null;
   queryResult: QueryResult | null;
   dirtyCount: number;
+  /** 서버 커서에 더 가져올 행이 남음 */
+  hasMore?: boolean;
 }
 
 export const StatusBar: React.FC<StatusBarProps> = ({
   currentConnection,
   queryResult,
   dirtyCount,
+  hasMore = false,
 }) => {
   const { t } = useI18n();
   const primaryColor = currentConnection?.environment.primary_color || '#3574f0';
@@ -60,7 +63,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
           <div className="flex items-center space-x-1 text-jb-text">
             <Clock className="w-3 h-3 text-jb-muted" />
             <span>{queryResult.execution_time_ms} ms</span>
-            <span>{t('status.rows', { n: queryResult.total_rows })}</span>
+            <span>{t(hasMore ? 'status.rowsMore' : 'status.rows', { n: queryResult.total_rows })}</span>
           </div>
         )}
 

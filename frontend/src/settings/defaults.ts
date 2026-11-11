@@ -9,6 +9,7 @@ export const DEFAULT_EXEC: ExecOptions = {
   confirmDml: true,
   warnNoWhere: true,
   scriptStopOnError: true,
+  fetchSize: 500,
 };
 
 /** DataGrip 기본 단축키를 참조한 기본 키맵 */

@@ -254,4 +254,14 @@ export const en: Record<MessageKey, string> = {
   'tree.empty': 'No tables.',
   'tree.tables': 'tables',
   'tree.views': 'views',
+
+  'exec.fetchSize': 'Rows per fetch (fetch size)',
+  'exec.fetchAll': 'All',
+  'exec.fetchSizeDesc': 'A query first reads only this many rows from a server-side cursor. Scroll to the end of the result or press "Fetch more" to read the next chunk. 0 fetches everything at once.',
+  'grid.loadedMore': '{n} rows loaded · more available',
+  'grid.fetchMore': 'Fetch more ({n})',
+  'grid.fetchAll': 'Fetch all',
+  'grid.fetching': 'Fetching...',
+  'status.rowsMore': '({n}+ rows)',
+  'console.fetch': '[FETCH] +{n} row(s) loaded (total {total})',
 };

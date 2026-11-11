@@ -57,7 +57,7 @@ impl SqlReverseGenerator {
                         format!(
                             "{} = {}",
                             Self::escape_identifier(&c.column_name, dialect),
-                            Self::value_to_sql_literal(&c.new_value)
+                            Self::value_to_sql_literal(&c.new_value, dialect)
                         )
                     })
                     .collect();
@@ -89,7 +89,7 @@ impl SqlReverseGenerator {
                 entries.sort_by(|a, b| a.0.cmp(b.0));
 
                 let cols: Vec<String> = entries.iter().map(|(c, _)| Self::escape_identifier(c, dialect)).collect();
-                let vals: Vec<String> = entries.iter().map(|(_, v)| Self::value_to_sql_literal(v)).collect();
+                let vals: Vec<String> = entries.iter().map(|(_, v)| Self::value_to_sql_literal(v, dialect)).collect();
 
                 Ok(format!(
                     "INSERT INTO {} ({}) VALUES ({});",
@@ -117,17 +117,50 @@ impl SqlReverseGenerator {
         }
     }
 
-    /// 리터럴 값 변환
-    fn value_to_sql_literal(value: &DataValue) -> String {
+    /// 리터럴 값 변환 (DBMS 별로 불리언/바이너리/날짜 표기가 다르다)
+    fn value_to_sql_literal(value: &DataValue, dialect: DatabaseKind) -> String {
         match value {
             DataValue::Null => "NULL".to_string(),
-            DataValue::Bool(b) => if *b { "TRUE".to_string() } else { "FALSE".to_string() },
+            DataValue::Bool(b) => match dialect {
+                // BOOLEAN 리터럴이 없거나(Oracle < 23c, SQL Server) 숫자형 플래그로 쓰는 DB
+                DatabaseKind::Oracle | DatabaseKind::Mssql => if *b { "1" } else { "0" }.to_string(),
+                _ => if *b { "TRUE" } else { "FALSE" }.to_string(),
+            },
             DataValue::Int(i) => i.to_string(),
             DataValue::Float(f) => f.to_string(),
-            DataValue::Text(s) => format!("'{}'", s.replace('\'', "''")),
+            DataValue::Text(s) => match dialect {
+                DatabaseKind::Mssql => format!("N'{}'", s.replace('\'', "''")),
+                _ => format!("'{}'", s.replace('\'', "''")),
+            },
             DataValue::Json(j) => format!("'{}'", j.to_string().replace('\'', "''")),
-            DataValue::DateTime(dt) => format!("'{}'", dt.replace('\'', "''")),
-            DataValue::Bytes(b) => format!("X'{}'", hex::encode(b)),
+            DataValue::DateTime(dt) => match dialect {
+                DatabaseKind::Oracle => Self::oracle_datetime_literal(dt),
+                _ => format!("'{}'", dt.replace('\'', "''")),
+            },
+            DataValue::Bytes(b) => match dialect {
+                DatabaseKind::Oracle => format!("HEXTORAW('{}')", hex::encode(b)),
+                DatabaseKind::Mssql => format!("0x{}", hex::encode(b)),
+                DatabaseKind::Postgres => format!("'\\x{}'::bytea", hex::encode(b)),
+                _ => format!("X'{}'", hex::encode(b)),
+            },
+        }
+    }
+
+    /// Oracle 은 문자열을 날짜 컬럼에 암묵 변환할 때 세션 NLS 설정에 의존하므로, 형식을 명시한다.
+    /// 입력 형식: `YYYY-MM-DD HH24:MI:SS[.FFFFFF][ +HH:MM]`
+    fn oracle_datetime_literal(dt: &str) -> String {
+        let s = dt.trim().replace('\'', "''");
+        let has_fraction = s.contains('.');
+        // 끝의 UTC 오프셋( +09:00 / -05:00 ) 여부
+        let has_tz = s.len() > 6 && {
+            let tail = &s[s.len() - 6..];
+            (tail.starts_with('+') || tail.starts_with('-')) && tail.as_bytes()[3] == b':'
+        };
+        match (has_tz, has_fraction) {
+            (true, true) => format!("TO_TIMESTAMP_TZ('{s}', 'YYYY-MM-DD HH24:MI:SS.FF TZH:TZM')"),
+            (true, false) => format!("TO_TIMESTAMP_TZ('{s}', 'YYYY-MM-DD HH24:MI:SS TZH:TZM')"),
+            (false, true) => format!("TO_TIMESTAMP('{s}', 'YYYY-MM-DD HH24:MI:SS.FF')"),
+            (false, false) => format!("TO_TIMESTAMP('{s}', 'YYYY-MM-DD HH24:MI:SS')"),
         }
     }
 
@@ -150,7 +183,7 @@ impl SqlReverseGenerator {
                     other => format!(
                         "{} = {}",
                         Self::escape_identifier(pk_col, dialect),
-                        Self::value_to_sql_literal(other)
+                        Self::value_to_sql_literal(other, dialect)
                     ),
                 });
             }
@@ -162,7 +195,7 @@ impl SqlReverseGenerator {
                     other => format!(
                         "{} = {}",
                         Self::escape_identifier(&cell.column_name, dialect),
-                        Self::value_to_sql_literal(other)
+                        Self::value_to_sql_literal(other, dialect)
                     ),
                 };
                 clauses.push(val_str);
@@ -210,5 +243,26 @@ mod tests {
 
         let sql = SqlReverseGenerator::generate_sql(&diff, DatabaseKind::Postgres).unwrap();
         assert_eq!(sql, "UPDATE \"public\".\"users\" SET \"nickname\" = 'new_nick' WHERE \"id\" = 100;");
+    }
+
+    #[test]
+    fn dialect_specific_literals() {
+        let b = DataValue::Bool(true);
+        assert_eq!(SqlReverseGenerator::value_to_sql_literal(&b, DatabaseKind::Oracle), "1");
+        assert_eq!(SqlReverseGenerator::value_to_sql_literal(&b, DatabaseKind::Mssql), "1");
+        assert_eq!(SqlReverseGenerator::value_to_sql_literal(&b, DatabaseKind::Postgres), "TRUE");
+        let bytes = DataValue::Bytes(vec![0xDE, 0xAD]);
+        assert_eq!(SqlReverseGenerator::value_to_sql_literal(&bytes, DatabaseKind::Oracle), "HEXTORAW('DEAD')");
+        assert_eq!(SqlReverseGenerator::value_to_sql_literal(&bytes, DatabaseKind::Mssql), "0xDEAD");
+        let dt = DataValue::DateTime("2024-05-06 07:08:09".to_string());
+        assert_eq!(
+            SqlReverseGenerator::value_to_sql_literal(&dt, DatabaseKind::Oracle),
+            "TO_TIMESTAMP('2024-05-06 07:08:09', 'YYYY-MM-DD HH24:MI:SS')"
+        );
+        let dt = DataValue::DateTime("2024-05-06 07:08:09.123456 +09:00".to_string());
+        assert_eq!(
+            SqlReverseGenerator::value_to_sql_literal(&dt, DatabaseKind::Oracle),
+            "TO_TIMESTAMP_TZ('2024-05-06 07:08:09.123456 +09:00', 'YYYY-MM-DD HH24:MI:SS.FF TZH:TZM')"
+        );
     }
 }

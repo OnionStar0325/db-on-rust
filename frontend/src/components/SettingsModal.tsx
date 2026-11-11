@@ -195,14 +195,42 @@ const ExecutionTab: React.FC = () => {
   const { settings, setExec } = useSettings();
   const exec = settings.exec;
 
-  const rows: { key: keyof ExecOptions; label: MessageKey; desc: MessageKey }[] = [
+  const rows: { key: 'confirmDml' | 'warnNoWhere' | 'scriptStopOnError'; label: MessageKey; desc: MessageKey }[] = [
     { key: 'confirmDml', label: 'exec.confirmDml', desc: 'exec.confirmDmlDesc' },
     { key: 'warnNoWhere', label: 'exec.warnNoWhere', desc: 'exec.warnNoWhereDesc' },
     { key: 'scriptStopOnError', label: 'exec.scriptStop', desc: 'exec.scriptStopDesc' },
   ];
 
+  const presets = [100, 500, 1000, 5000, 0];
+
   return (
     <div className="h-full overflow-y-auto p-4 space-y-4">
+      <div className="space-y-1.5">
+        <div className="font-semibold">{t('exec.fetchSize')}</div>
+        <div className="flex items-center space-x-2">
+          <input
+            type="number"
+            min={0}
+            step={100}
+            value={exec.fetchSize}
+            onChange={(e) => setExec({ ...exec, fetchSize: Math.max(0, Math.floor(Number(e.target.value) || 0)) })}
+            className="w-28 bg-jb-bg border border-jb-border text-jb-text text-xs rounded px-2 py-1.5 focus:outline-none focus:border-jb-accent font-mono"
+          />
+          {presets.map((p) => (
+            <button
+              key={p}
+              onClick={() => setExec({ ...exec, fetchSize: p })}
+              className={`px-2 py-1 rounded border text-[11px] ${
+                exec.fetchSize === p ? 'border-jb-accent text-jb-accent' : 'border-jb-border text-jb-muted hover:text-jb-text hover:bg-jb-hover'
+              }`}
+            >
+              {p === 0 ? t('exec.fetchAll') : p}
+            </button>
+          ))}
+        </div>
+        <div className="text-[11px] text-jb-muted leading-relaxed">{t('exec.fetchSizeDesc')}</div>
+      </div>
+
       {rows.map((r) => (
         <label key={r.key} className="flex items-start space-x-2 cursor-pointer">
           <input

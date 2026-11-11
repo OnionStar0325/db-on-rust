@@ -49,6 +49,9 @@ export interface OutcomeDto {
   error?: string;
   /** 실제로 DB 에 전달된 SQL (변수 치환 후) */
   executed_sql?: string;
+  /** 더 가져올 행이 남았을 때 서버 커서 ID */
+  cursor_id?: string | null;
+  has_more?: boolean;
 }
 
 /** 결과 그리드 편집 컨텍스트 (단일 테이블 SELECT 일 때만 table 존재) */
@@ -61,11 +64,13 @@ export interface GridContext {
 export interface ConsoleEntry {
   id: number;
   time: string;
-  kind: 'query' | 'apply' | 'error';
+  kind: 'query' | 'apply' | 'error' | 'fetch';
   sql: string;
   ms?: number;
   rows?: number;
   affected?: number;
+  /** fetch 로그: 추가로 불러온 행 수(rows)와 현재까지 로드된 총 행 수 */
+  total?: number;
   error?: string;
 }
 

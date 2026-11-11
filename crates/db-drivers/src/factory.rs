@@ -3,7 +3,8 @@ use crate::mysql::MysqlDriver;
 use crate::oracle::OracleDriver;
 use crate::postgres::PostgresDriver;
 use crate::sqlite::SqliteDriver;
-use db_core::{BoundValue, DatabaseKind, DbDriver, DbError, QueryResult};
+use db_core::{BoundValue, DatabaseKind, DbDriver, DbError, QueryResult, RowCursor};
+use std::time::Instant;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
@@ -56,6 +57,8 @@ pub struct QueryTarget {
     pub connection_url: String,
     pub sql: String,
     pub params: Vec<BoundValue>,
+    /// 본 쿼리 직전에 같은 세션에서 실행할 문장들 (예: Oracle `EXPLAIN PLAN FOR ...`)
+    pub pre: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -81,7 +84,10 @@ impl ParallelQueryExecutor {
                 let outcome = match driver_result {
                     Ok(driver) => match driver.connect(&target.connection_url).await {
                         Ok(mut conn) => {
-                            let res = conn.execute_query(&target.sql, &target.params, token).await;
+                            let res = match run_pre(conn.as_mut(), &target.pre, &token).await {
+                                Ok(()) => conn.execute_query(&target.sql, &target.params, token).await,
+                                Err(e) => Err(e),
+                            };
                             ExecutionOutcome {
                                 target_id: target.id,
                                 result: res,
@@ -110,4 +116,41 @@ impl ParallelQueryExecutor {
 
         results
     }
+}
+
+/// 커서를 열어 첫 `fetch_size` 행만 가져온다.
+/// 남은 행이 있으면 열려 있는 커서를 함께 돌려주고, 모두 읽었으면 `None` 이다.
+pub async fn execute_first_chunk(
+    factory: &DriverFactory,
+    target: &QueryTarget,
+    fetch_size: usize,
+    cancel_token: CancellationToken,
+) -> Result<(QueryResult, Option<Box<dyn RowCursor>>), DbError> {
+    let start = Instant::now();
+    let driver = factory.get_driver(target.kind)?;
+    let mut conn = driver.connect(&target.connection_url).await?;
+    run_pre(conn.as_mut(), &target.pre, &cancel_token).await?;
+    let mut cursor = conn.open_cursor(&target.sql, &target.params, cancel_token).await?;
+    let (rows, done) = cursor.fetch(fetch_size).await?;
+
+    let result = QueryResult {
+        columns: cursor.columns().to_vec(),
+        total_rows: rows.len(),
+        rows,
+        affected_rows: 0,
+        execution_time_ms: start.elapsed().as_millis() as u64,
+    };
+    Ok((result, if done { None } else { Some(cursor) }))
+}
+
+/// 선행 문장들을 같은 연결에서 순서대로 실행한다.
+async fn run_pre(
+    conn: &mut dyn db_core::DbConnection,
+    pre: &[String],
+    cancel: &CancellationToken,
+) -> Result<(), DbError> {
+    for stmt in pre {
+        conn.execute_statement(stmt, &[], cancel.clone()).await?;
+    }
+    Ok(())
 }
