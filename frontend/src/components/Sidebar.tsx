@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Database,
   ChevronRight,
@@ -9,10 +9,14 @@ import {
   RefreshCw,
   Plus,
   Server,
-  Pencil
+  Pencil,
+  Eye,
+  Loader2,
+  AlertCircle,
 } from 'lucide-react';
 import { ConnectionProfile } from '../types';
 import { useI18n } from '../i18n';
+import { dbKindFromUrl } from '../utils/dbKind';
 
 interface SidebarProps {
   connections: ConnectionProfile[];
@@ -23,6 +27,156 @@ interface SidebarProps {
   onEditConnection: (conn: ConnectionProfile) => void;
 }
 
+/* ------------------------------------------------------------------ 스키마 트리 데이터 */
+
+interface TreeTable {
+  name: string;
+  schema: string;
+  is_view: boolean;
+}
+interface TreeSchema {
+  name: string;
+  tables: TreeTable[];
+}
+interface TreeColumn {
+  name: string;
+  type_name: string;
+  is_pk: boolean;
+  nullable: boolean;
+}
+type TreeState = { status: 'loading' } | { status: 'ok'; schemas: TreeSchema[] } | { status: 'error'; error: string };
+type ColumnState = { status: 'loading' } | { status: 'ok'; columns: TreeColumn[] } | { status: 'error'; error: string };
+
+/** 접속이 바뀌거나 URL 이 수정되면 다른 캐시 키가 되어 자동으로 새로 조회된다. */
+const cacheKeyOf = (c: ConnectionProfile) => `${c.id}|${c.connection_url}`;
+
+const envLabel = (c: ConnectionProfile) =>
+  typeof c.environment.level === 'string' ? c.environment.level.toUpperCase() : 'CUSTOM';
+
+/* ------------------------------------------------------------------ Active Data Source: 입력으로 검색하는 콤보박스 */
+
+interface ComboProps {
+  connections: ConnectionProfile[];
+  current: ConnectionProfile | null;
+  onSelect: (c: ConnectionProfile) => void;
+}
+
+const ConnectionCombobox: React.FC<ComboProps> = ({ connections, current, onSelect }) => {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [cursor, setCursor] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  // 이름, URL, 환경(production 등)에서 부분 일치 (대소문자 무시)
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return connections;
+    return connections.filter((c) => `${c.name} ${c.connection_url} ${envLabel(c)}`.toLowerCase().includes(q));
+  }, [connections, query]);
+
+  useEffect(() => {
+    listRef.current?.querySelector(`[data-idx="${cursor}"]`)?.scrollIntoView({ block: 'nearest' });
+  }, [cursor, open]);
+
+  const openList = () => {
+    setQuery('');
+    setCursor(Math.max(0, connections.findIndex((c) => c.id === current?.id)));
+    setOpen(true);
+  };
+
+  const pick = (c: ConnectionProfile | undefined) => {
+    if (c) onSelect(c);
+    setOpen(false);
+    inputRef.current?.blur();
+  };
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (!open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      e.preventDefault();
+      openList();
+      return;
+    }
+    switch (e.key) {
+      case 'ArrowDown':
+        e.preventDefault();
+        setCursor((c) => Math.min(filtered.length - 1, c + 1));
+        break;
+      case 'ArrowUp':
+        e.preventDefault();
+        setCursor((c) => Math.max(0, c - 1));
+        break;
+      case 'Enter':
+        e.preventDefault();
+        pick(filtered[cursor]);
+        break;
+      case 'Escape':
+        e.preventDefault();
+        setOpen(false);
+        inputRef.current?.blur();
+        break;
+      default:
+    }
+  };
+
+  return (
+    <div className="relative flex-1 min-w-0">
+      <input
+        ref={inputRef}
+        value={open ? query : current?.name ?? ''}
+        placeholder={open ? t('sidebar.searchPlaceholder') : undefined}
+        onFocus={openList}
+        onBlur={() => setOpen(false)}
+        onChange={(e) => {
+          setQuery(e.target.value);
+          setCursor(0);
+          setOpen(true);
+        }}
+        onKeyDown={onKeyDown}
+        className="w-full bg-jb-bg border border-jb-border text-jb-text text-xs rounded px-2 py-1.5 focus:outline-none focus:border-jb-accent font-mono truncate"
+      />
+      {open && (
+        <div
+          ref={listRef}
+          className="absolute z-30 left-0 right-0 mt-1 max-h-60 overflow-y-auto bg-jb-panel border border-jb-border rounded shadow-2xl"
+        >
+          {filtered.length === 0 ? (
+            <div className="px-2 py-2 text-jb-muted text-[11px]">{t('sidebar.noMatch')}</div>
+          ) : (
+            filtered.map((c, idx) => (
+              <div
+                key={c.id}
+                data-idx={idx}
+                // blur 로 목록이 닫히기 전에 선택되도록 mousedown 에서 처리
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  pick(c);
+                }}
+                onMouseEnter={() => setCursor(idx)}
+                className={`flex items-center justify-between px-2 py-1.5 cursor-pointer ${idx === cursor ? 'bg-jb-accent/25' : ''}`}
+              >
+                <div className="min-w-0">
+                  <div className={`truncate font-mono ${c.id === current?.id ? 'text-jb-accent font-semibold' : ''}`}>{c.name}</div>
+                  <div className="truncate text-[10px] text-jb-muted">{c.connection_url}</div>
+                </div>
+                <span
+                  className="ml-2 shrink-0 text-[10px] font-bold px-1.5 rounded"
+                  style={{ backgroundColor: `${c.environment.primary_color}22`, color: c.environment.primary_color }}
+                >
+                  {envLabel(c)}
+                </span>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
+/* ------------------------------------------------------------------ 사이드바 */
+
 export const Sidebar: React.FC<SidebarProps> = ({
   connections,
   currentConnection,
@@ -32,44 +186,152 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onEditConnection,
 }) => {
   const { t } = useI18n();
-  const [expandedNodes, setExpandedNodes] = useState<Record<string, boolean>>({
-    'schemas': true,
-    'tables': true,
-  });
+  const [trees, setTrees] = useState<Record<string, TreeState>>({});
+  const [columns, setColumns] = useState<Record<string, ColumnState>>({});
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
-  const toggleNode = (nodeId: string) => {
-    setExpandedNodes((prev) => ({ ...prev, [nodeId]: !prev[nodeId] }));
+  const conn = currentConnection;
+  const key = conn ? cacheKeyOf(conn) : null;
+  const tree = key ? trees[key] : undefined;
+
+  const post = async <T,>(path: string, body: unknown): Promise<T> => {
+    const res = await fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
   };
 
-  const sampleTables = [
-    {
-      name: 'users',
-      columns: [
-        { name: 'id', type: 'INT', isPk: true },
-        { name: 'name', type: 'VARCHAR(100)', isPk: false },
-        { name: 'email', type: 'VARCHAR(255)', isPk: false },
-        { name: 'extra_info', type: 'JSONB', isPk: false },
-        { name: 'status', type: 'VARCHAR(20)', isPk: false },
-      ],
-    },
-    {
-      name: 'orders',
-      columns: [
-        { name: 'order_id', type: 'BIGINT', isPk: true },
-        { name: 'user_id', type: 'INT', isPk: false },
-        { name: 'order_payload', type: 'JSON', isPk: false },
-        { name: 'amount', type: 'DECIMAL(10,2)', isPk: false },
-      ],
-    },
-    {
-      name: 'products',
-      columns: [
-        { name: 'product_id', type: 'INT', isPk: true },
-        { name: 'title', type: 'VARCHAR(200)', isPk: false },
-        { name: 'spec_json', type: 'JSON', isPk: false },
-      ],
-    },
-  ];
+  const loadTree = async (c: ConnectionProfile) => {
+    const k = cacheKeyOf(c);
+    setTrees((prev) => ({ ...prev, [k]: { status: 'loading' } }));
+    try {
+      const data = await post<{ schemas: TreeSchema[]; error: string | null }>('/api/schema/tree', {
+        kind: dbKindFromUrl(c.connection_url),
+        connection_url: c.connection_url,
+      });
+      setTrees((prev) => ({
+        ...prev,
+        [k]: data.error ? { status: 'error', error: data.error } : { status: 'ok', schemas: data.schemas },
+      }));
+    } catch (err) {
+      setTrees((prev) => ({ ...prev, [k]: { status: 'error', error: String(err) } }));
+    }
+  };
+
+  // 선택된 접속이 바뀌면(또는 접속 정보가 수정되면) 해당 접속의 트리를 불러온다. 이미 불러온 접속은 캐시를 재사용.
+  useEffect(() => {
+    if (conn && !trees[cacheKeyOf(conn)]) loadTree(conn);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+
+  const refresh = () => {
+    if (!conn || !key) return;
+    setColumns((prev) => Object.fromEntries(Object.entries(prev).filter(([k]) => !k.startsWith(`${key}|`))));
+    loadTree(conn);
+  };
+
+  const toggle = (nodeId: string) => setExpanded((prev) => ({ ...prev, [nodeId]: !prev[nodeId] }));
+
+  // 테이블을 펼칠 때 컬럼을 지연 조회
+  const toggleTable = (tbl: TreeTable) => {
+    if (!conn || !key) return;
+    const nodeId = `${key}|tbl|${tbl.schema}|${tbl.name}`;
+    const colKey = `${key}|col|${tbl.schema}|${tbl.name}`;
+    toggle(nodeId);
+    if (columns[colKey]) return;
+
+    setColumns((prev) => ({ ...prev, [colKey]: { status: 'loading' } }));
+    post<{ columns: TreeColumn[]; error: string | null }>('/api/schema/columns', {
+      kind: dbKindFromUrl(conn.connection_url),
+      connection_url: conn.connection_url,
+      schema: tbl.schema,
+      table: tbl.name,
+    })
+      .then((data) =>
+        setColumns((prev) => ({
+          ...prev,
+          [colKey]: data.error ? { status: 'error', error: data.error } : { status: 'ok', columns: data.columns },
+        })),
+      )
+      .catch((err) => setColumns((prev) => ({ ...prev, [colKey]: { status: 'error', error: String(err) } })));
+  };
+
+  // 루트/스키마/폴더 노드는 기본 펼침(false 로 명시한 것만 접힘)
+  const isOpen = (nodeId: string) => expanded[nodeId] !== false;
+
+  const renderTable = (tbl: TreeTable) => {
+    if (!key) return null;
+    const nodeId = `${key}|tbl|${tbl.schema}|${tbl.name}`;
+    const colState = columns[`${key}|col|${tbl.schema}|${tbl.name}`];
+    const open = !!expanded[nodeId];
+    return (
+      <div key={`${tbl.schema}.${tbl.name}`}>
+        <div
+          onClick={() => toggleTable(tbl)}
+          onDoubleClick={() => onTableDoubleClick(tbl.name)}
+          className="flex items-center justify-between px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer group"
+        >
+          <div className="flex items-center space-x-1.5 truncate">
+            {open ? <ChevronDown className="w-3 h-3 text-jb-muted" /> : <ChevronRight className="w-3 h-3 text-jb-muted" />}
+            {tbl.is_view ? <Eye className="w-3.5 h-3.5 text-purple-400" /> : <Table2 className="w-3.5 h-3.5 text-cyan-400" />}
+            <span className="font-semibold text-jb-text group-hover:text-jb-accent truncate">{tbl.name}</span>
+          </div>
+          {colState?.status === 'ok' && <span className="text-[10px] text-jb-muted">{colState.columns.length}</span>}
+        </div>
+
+        {open && (
+          <div className="ml-4 pl-1 border-l border-jb-border/40 space-y-0.5 mt-0.5">
+            {!colState || colState.status === 'loading' ? (
+              <div className="flex items-center space-x-1 px-1 text-[10px] text-jb-muted">
+                <Loader2 className="w-3 h-3 animate-spin" />
+                <span>{t('tree.loading')}</span>
+              </div>
+            ) : colState.status === 'error' ? (
+              <div className="px-1 text-[10px] text-red-400 break-words">{colState.error}</div>
+            ) : (
+              colState.columns.map((col) => (
+                <div key={col.name} className="flex items-center justify-between px-1 py-0.5 hover:bg-jb-hover rounded text-[10px]">
+                  <div className="flex items-center space-x-1 text-jb-text truncate">
+                    {col.is_pk ? (
+                      <Key className="w-3 h-3 text-amber-400 shrink-0" />
+                    ) : (
+                      <span className="w-3 text-center text-jb-muted">·</span>
+                    )}
+                    <span className={col.is_pk ? 'text-amber-300 font-semibold truncate' : 'truncate'}>{col.name}</span>
+                  </div>
+                  <span className="text-[9px] text-jb-muted ml-2 shrink-0">{col.type_name}</span>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderFolder = (folderId: string, label: string, icon: string, tables: TreeTable[]) => {
+    if (tables.length === 0) return null;
+    return (
+      <div>
+        <div
+          onClick={() => toggle(folderId)}
+          className="flex items-center space-x-1 px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer text-jb-muted hover:text-jb-text"
+        >
+          {isOpen(folderId) ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+          <Folder className={`w-3.5 h-3.5 ${icon}`} />
+          <span>
+            {label} ({tables.length})
+          </span>
+        </div>
+        {isOpen(folderId) && <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">{tables.map(renderTable)}</div>}
+      </div>
+    );
+  };
+
+  const rootId = key ? `${key}|root` : 'root';
 
   return (
     <aside className="w-full bg-jb-panel border-r border-jb-border flex flex-col h-full select-none text-xs">
@@ -83,175 +345,104 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button title={t('sidebar.addDataSource')} onClick={onAddConnection} className="p-1 hover:text-jb-text hover:bg-jb-hover rounded">
             <Plus className="w-3.5 h-3.5" />
           </button>
-          <button title={t('sidebar.refresh')} className="p-1 hover:text-jb-text hover:bg-jb-hover rounded">
-            <RefreshCw className="w-3.5 h-3.5" />
+          <button title={t('sidebar.refresh')} onClick={refresh} disabled={!conn} className="p-1 hover:text-jb-text hover:bg-jb-hover rounded disabled:opacity-40">
+            <RefreshCw className={`w-3.5 h-3.5 ${tree?.status === 'loading' ? 'animate-spin' : ''}`} />
           </button>
         </div>
       </div>
 
-      {/* 접속 목록 셀렉터 */}
+      {/* 접속 선택: 입력으로 검색 */}
       <div className="p-2 border-b border-jb-border bg-jb-panel">
         <label className="text-[10px] text-jb-muted font-semibold uppercase tracking-wider block mb-1">
           {t('sidebar.activeDataSource')}
         </label>
         <div className="flex items-center space-x-1">
-        <select
-          value={currentConnection?.id || ''}
-          onChange={(e) => {
-            const found = connections.find((c) => c.id === e.target.value);
-            if (found) onSelectConnection(found);
-          }}
-          className="flex-1 min-w-0 bg-jb-bg border border-jb-border text-jb-text text-xs rounded px-2 py-1.5 focus:outline-none focus:border-jb-accent font-mono truncate"
-        >
-          {connections.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
+          <ConnectionCombobox connections={connections} current={conn} onSelect={onSelectConnection} />
           <button
             title={t('sidebar.editDataSource')}
-            disabled={!currentConnection}
-            onClick={() => currentConnection && onEditConnection(currentConnection)}
+            disabled={!conn}
+            onClick={() => conn && onEditConnection(conn)}
             className="p-1.5 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded disabled:opacity-40"
           >
             <Pencil className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        {currentConnection && (
+        {conn && (
           <div className="mt-1.5 flex items-center justify-between text-[11px] text-jb-muted">
             <span className="flex items-center space-x-1.5 truncate">
-              <span
-                className="w-2 h-2 rounded-full inline-block"
-                style={{ backgroundColor: currentConnection.environment.primary_color }}
-              />
-              <span className="truncate">{currentConnection.connection_url}</span>
+              <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: conn.environment.primary_color }} />
+              <span className="truncate">{conn.connection_url}</span>
             </span>
             <span
               className="text-[10px] font-bold px-1.5 py-0.2 rounded"
-              style={{
-                backgroundColor: `${currentConnection.environment.primary_color}22`,
-                color: currentConnection.environment.primary_color,
-              }}
+              style={{ backgroundColor: `${conn.environment.primary_color}22`, color: conn.environment.primary_color }}
             >
-              {typeof currentConnection.environment.level === 'string'
-                ? currentConnection.environment.level.toUpperCase()
-                : 'CUSTOM'}
+              {envLabel(conn)}
             </span>
           </div>
         )}
       </div>
 
-      {/* 데이터베이스 객체 트리 (DataGrip 스타일 트리) */}
+      {/* 데이터베이스 객체 트리: 선택된 접속과 동기화 */}
       <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5 font-mono text-[11px] text-jb-text">
-        {/* 루트: 현재 데이터베이스 노드 */}
-        <div>
-          <div
-            onClick={() => toggleNode('db-root')}
-            className="flex items-center space-x-1 px-1.5 py-1 hover:bg-jb-hover rounded cursor-pointer text-jb-text font-semibold"
-          >
-            {expandedNodes['db-root'] !== false ? (
-              <ChevronDown className="w-3.5 h-3.5 text-jb-muted" />
-            ) : (
-              <ChevronRight className="w-3.5 h-3.5 text-jb-muted" />
-            )}
-            <Server className="w-3.5 h-3.5 text-jb-accent" />
-            <span>{currentConnection?.name || 'Local Database'}</span>
-          </div>
+        {conn && (
+          <div>
+            <div
+              onClick={() => toggle(rootId)}
+              className="flex items-center space-x-1 px-1.5 py-1 hover:bg-jb-hover rounded cursor-pointer text-jb-text font-semibold"
+            >
+              {isOpen(rootId) ? <ChevronDown className="w-3.5 h-3.5 text-jb-muted" /> : <ChevronRight className="w-3.5 h-3.5 text-jb-muted" />}
+              <Server className="w-3.5 h-3.5" style={{ color: conn.environment.primary_color }} />
+              <span className="truncate">{conn.name}</span>
+            </div>
 
-          {expandedNodes['db-root'] !== false && (
-            <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">
-              {/* 스키마 노드 */}
-              <div>
-                <div
-                  onClick={() => toggleNode('schemas')}
-                  className="flex items-center space-x-1 px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer text-jb-muted hover:text-jb-text"
-                >
-                  {expandedNodes['schemas'] ? (
-                    <ChevronDown className="w-3 h-3" />
-                  ) : (
-                    <ChevronRight className="w-3 h-3" />
-                  )}
-                  <Folder className="w-3.5 h-3.5 text-amber-500/80" />
-                  <span className="font-medium text-jb-text">public (schema)</span>
-                </div>
-
-                {expandedNodes['schemas'] && (
-                  <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">
-                    {/* 테이블 노드 */}
-                    <div>
-                      <div
-                        onClick={() => toggleNode('tables')}
-                        className="flex items-center space-x-1 px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer text-jb-muted hover:text-jb-text"
-                      >
-                        {expandedNodes['tables'] ? (
-                          <ChevronDown className="w-3 h-3" />
-                        ) : (
-                          <ChevronRight className="w-3 h-3" />
-                        )}
-                        <Folder className="w-3.5 h-3.5 text-blue-400/80" />
-                        <span>tables ({sampleTables.length})</span>
-                      </div>
-
-                      {expandedNodes['tables'] && (
-                        <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">
-                          {sampleTables.map((tbl) => (
-                            <div key={tbl.name}>
-                              <div
-                                onClick={() => toggleNode(`tbl-${tbl.name}`)}
-                                onDoubleClick={() => onTableDoubleClick(tbl.name)}
-                                className="flex items-center justify-between px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer group"
-                              >
-                                <div className="flex items-center space-x-1.5 truncate">
-                                  {expandedNodes[`tbl-${tbl.name}`] ? (
-                                    <ChevronDown className="w-3 h-3 text-jb-muted" />
-                                  ) : (
-                                    <ChevronRight className="w-3 h-3 text-jb-muted" />
-                                  )}
-                                  <Table2 className="w-3.5 h-3.5 text-cyan-400" />
-                                  <span className="font-semibold text-jb-text group-hover:text-jb-accent truncate">
-                                    {tbl.name}
-                                  </span>
-                                </div>
-                                <span className="text-[10px] text-jb-muted group-hover:text-jb-text">
-                                  {tbl.columns.length}
-                                </span>
-                              </div>
-
-                              {expandedNodes[`tbl-${tbl.name}`] && (
-                                <div className="ml-4 pl-1 border-l border-jb-border/40 space-y-0.5 mt-0.5">
-                                  {tbl.columns.map((col) => (
-                                    <div
-                                      key={col.name}
-                                      className="flex items-center justify-between px-1 py-0.5 hover:bg-jb-hover rounded text-[10px]"
-                                    >
-                                      <div className="flex items-center space-x-1 text-jb-text truncate">
-                                        {col.isPk ? (
-                                          <Key className="w-3 h-3 text-amber-400 shrink-0" />
-                                        ) : (
-                                          <span className="w-3 text-center text-jb-muted">·</span>
-                                        )}
-                                        <span className={col.isPk ? 'text-amber-300 font-semibold truncate' : 'truncate'}>
-                                          {col.name}
-                                        </span>
-                                      </div>
-                                      <span className="text-[9px] text-jb-muted">{col.type}</span>
-                                    </div>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
+            {isOpen(rootId) && (
+              <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">
+                {!tree || tree.status === 'loading' ? (
+                  <div className="flex items-center space-x-1.5 px-1.5 py-1 text-jb-muted">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>{t('tree.loading')}</span>
                   </div>
+                ) : tree.status === 'error' ? (
+                  <div className="px-1.5 py-1 space-y-1">
+                    <div className="flex items-start space-x-1.5 text-red-400">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      <span className="break-words">{t('tree.error', { error: tree.error })}</span>
+                    </div>
+                    <button onClick={refresh} className="px-2 py-0.5 rounded border border-jb-border text-jb-muted hover:text-jb-text hover:bg-jb-hover">
+                      {t('tree.retry')}
+                    </button>
+                  </div>
+                ) : tree.schemas.every((s) => s.tables.length === 0) ? (
+                  <div className="px-1.5 py-1 text-jb-muted">{t('tree.empty')}</div>
+                ) : (
+                  tree.schemas.map((sch) => {
+                    const schemaId = `${key}|sch|${sch.name}`;
+                    return (
+                      <div key={sch.name}>
+                        <div
+                          onClick={() => toggle(schemaId)}
+                          className="flex items-center space-x-1 px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer text-jb-muted hover:text-jb-text"
+                        >
+                          {isOpen(schemaId) ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                          <Folder className="w-3.5 h-3.5 text-amber-500/80" />
+                          <span className="font-medium text-jb-text">{sch.name}</span>
+                        </div>
+                        {isOpen(schemaId) && (
+                          <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">
+                            {renderFolder(`${schemaId}|tables`, t('tree.tables'), 'text-blue-400/80', sch.tables.filter((x) => !x.is_view))}
+                            {renderFolder(`${schemaId}|views`, t('tree.views'), 'text-purple-400/80', sch.tables.filter((x) => x.is_view))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
                 )}
               </div>
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        )}
       </div>
     </aside>
   );

@@ -35,6 +35,12 @@ export type Keymap = Record<ActionId, string>;
 export interface EditorOptions {
   /** 단일 탭 모드: 활성 탭 하나만 표시 (DataGrip 의 single tab) */
   singleTab: boolean;
+  /**
+   * 탭 구성 방식
+   *  perConnection: 접속(Data Source)마다 탭 세트를 따로 관리. 접속을 바꾸면 그 접속의 탭 세트로 전환
+   *  perTab: 탭마다 접속을 따로 가짐. 모든 탭이 한 줄에 보임
+   */
+  tabScope: 'perConnection' | 'perTab';
 }
 
 export interface Settings {

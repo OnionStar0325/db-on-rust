@@ -55,7 +55,6 @@ export const ko = {
   'right.closeTitle': '패널 닫기',
   'right.inspector': 'Value Inspector / JSON',
   'right.tabJson': 'JSON View',
-  'right.tabScript': 'Script',
   'right.tabApply': 'Apply SQL',
   'right.jsonSearch': '키워드 또는 /정규식/ 으로 필터 (예: email, /^user_\\d+/i)',
   'right.copyJson': 'JSON 복사',
@@ -63,8 +62,6 @@ export const ko = {
   'right.targetNone': '없음',
   'right.autoFormatted': 'Auto Formatted',
   'right.noCell': '선택된 셀이 없습니다.',
-  'right.scriptSnapshot': 'DataGrip Script Snapshot',
-  'right.copyScript': '스크립트 복사',
   'right.reverseSql': 'Reverse Generated SQL',
   'right.copySql': 'SQL 복사',
   'right.prodWarnTitle': '운영 환경(Prod) 안전 알림:',
@@ -257,6 +254,21 @@ export const ko = {
   'keymap.action.switchTab': '탭 전환 목록',
   'keymap.action.newTab': '새 콘솔 탭',
   'keymap.action.closeTab': '현재 탭 닫기',
+
+  'editor.tabScope': '탭 구성',
+  'editor.tabScopeConnection': '접속별 세트',
+  'editor.tabScopeConnectionDesc': '접속(Data Source)마다 탭 세트를 따로 관리합니다. 접속을 바꾸면 그 접속의 탭만 표시되고, 새 탭은 현재 접속에 속합니다. 탭 전환 목록(Ctrl+E)에는 모든 접속의 탭이 나옵니다.',
+  'editor.tabScopePerTab': '탭별 접속',
+  'editor.tabScopePerTabDesc': '탭마다 접속을 따로 가지며 모든 탭이 한 줄에 표시됩니다. 탭을 전환하면 그 탭의 접속으로 바뀌고, 접속을 바꾸면 현재 탭의 접속이 바뀝니다.',
+
+  'sidebar.searchPlaceholder': '데이터 소스 검색 (이름, URL, 환경)...',
+  'sidebar.noMatch': '일치하는 데이터 소스가 없습니다.',
+  'tree.loading': '불러오는 중...',
+  'tree.error': '스키마를 불러오지 못했습니다: {error}',
+  'tree.retry': '다시 시도',
+  'tree.empty': '테이블이 없습니다.',
+  'tree.tables': 'tables',
+  'tree.views': 'views',
 } as const;
 
 export type MessageKey = keyof typeof ko;

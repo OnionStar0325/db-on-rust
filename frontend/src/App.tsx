@@ -112,7 +112,8 @@ export default function App() {
       if (!res.ok) return (await res.text()) || t('ds.errSave', { status: res.status });
       const saved: ConnectionProfile = await res.json();
       setConnections((prev) => (id ? prev.map((c) => (c.id === saved.id ? saved : c)) : [...prev, saved]));
-      if (!id || currentConnection?.id === id) setCurrentConnection(saved);
+      if (!id) selectConnection(saved);
+      else if (currentConnection?.id === id) setCurrentConnection(saved);
       return saved;
     } catch (err) {
       return String(err);
@@ -121,11 +122,14 @@ export default function App() {
 
   const handleDeleteDataSource = async (id: string) => {
     const res = await fetch(`/api/connections/${id}`, { method: 'DELETE' });
-    if (res.ok) {
-      const rest = connections.filter((c) => c.id !== id);
-      setConnections(rest);
-      if (currentConnection?.id === id) setCurrentConnection(rest[0] ?? null);
-    }
+    if (!res.ok) return;
+    const rest = connections.filter((c) => c.id !== id);
+    setConnections(rest);
+
+    // 접속을 삭제해도 탭(SQL)은 유지하고 접속만 해제한다
+    const base = syncedTabs().map((x) => (x.connectionId === id ? { ...x, connectionId: null } : x));
+    if (currentConnection?.id === id) selectConnection(rest[0] ?? null, base);
+    else setTabs(base);
   };
 
   // 접속 테스트: 기존 execute API로 경량 쿼리 실행
@@ -154,7 +158,12 @@ export default function App() {
         setConnections(data);
         if (data.length > 0) {
           const wanted = initialTabs.tabs.find((x) => x.id === initialTabs.activeId)?.connectionId;
-          setCurrentConnection(data.find((c) => c.id === wanted) ?? data[0]);
+          const chosen = data.find((c) => c.id === wanted) ?? data[0];
+          setCurrentConnection(chosen);
+          // 접속이 없거나 삭제된 접속의 활성 탭은 선택된 접속에 연결
+          setTabs((prev) =>
+            prev.map((x) => (x.id === initialTabs.activeId && !data.some((c) => c.id === x.connectionId) ? { ...x, connectionId: chosen.id } : x)),
+          );
         }
       })
       .catch((err) => console.error('Failed to load connections:', err));
@@ -450,9 +459,9 @@ export default function App() {
   });
 
   // 저장해 둔 탭 상태를 실시간 state 로 복원
-  const loadTab = (tab: TabState) => {
+  const loadTab = (tab: TabState, connOverride?: ConnectionProfile | null) => {
     setSql(tab.sql);
-    const conn = connections.find((c) => c.id === tab.connectionId);
+    const conn = connOverride ?? connections.find((c) => c.id === tab.connectionId);
     if (conn) setCurrentConnection(conn);
     setQueryResult(tab.result);
     setGridContext(tab.gridContext);
@@ -469,23 +478,57 @@ export default function App() {
 
   const syncedTabs = () => tabs.map((x) => (x.id === activeTabId ? liveOf(x) : x));
 
+  const perConnection = settings.editor.tabScope === 'perConnection';
+  // 접속 변경 직후(리렌더 전)에 같은 호출이 다시 들어와도 중복 처리되지 않도록 즉시 갱신하는 ref
+  const currentConnRef = useRef<ConnectionProfile | null>(currentConnection);
+  currentConnRef.current = currentConnection;
+
+  const mru = (list: TabState[]) => [...list].sort((x, y) => y.lastUsed - x.lastUsed)[0];
+
+  // 탭 활성화: 실행 중이면 취소(결과가 다른 탭에 섞이지 않도록), 목록/활성 탭 갱신, 상태 복원
+  const activate = (target: TabState, list: TabState[], conn?: ConnectionProfile | null) => {
+    if (isRunning) handleCancel();
+    setTabs(list.map((x) => (x.id === target.id ? { ...target, lastUsed: Date.now() } : x)));
+    setActiveTabId(target.id);
+    loadTab(target, conn);
+  };
+
   const switchTab = (id: string) => {
     if (id === activeTabId) return;
-    const target = tabs.find((x) => x.id === id);
+    const base = syncedTabs();
+    let target = base.find((x) => x.id === id);
     if (!target) return;
-    if (isRunning) handleCancel(); // 실행 결과가 다른 탭에 섞이지 않도록 취소
-    const now = Date.now();
-    setTabs(syncedTabs().map((x) => (x.id === id ? { ...x, lastUsed: now } : x)));
-    setActiveTabId(id);
-    loadTab(target);
+    // 접속이 없거나 삭제된 탭은 현재 접속에 연결
+    if (!connections.some((c) => c.id === target!.connectionId) && currentConnection) {
+      target = { ...target, connectionId: currentConnection.id };
+    }
+    activate(target, base);
   };
 
   const addTab = () => {
-    if (isRunning) handleCancel();
-    const fresh = createTab(nextTabName(tabs), '', currentConnection?.id ?? null);
-    setTabs([...syncedTabs(), fresh]);
-    setActiveTabId(fresh.id);
-    loadTab(fresh);
+    const base = syncedTabs();
+    const fresh = createTab(nextTabName(base), '', currentConnection?.id ?? null);
+    activate(fresh, [...base, fresh]);
+  };
+
+  // 접속 선택. 접속별 세트 모드에서는 그 접속의 탭 세트(가장 최근 탭)로 전환하고, 탭이 없으면 빈 콘솔을 만든다.
+  const selectConnection = (conn: ConnectionProfile | null, base: TabState[] = syncedTabs()) => {
+    if (!conn) {
+      setCurrentConnection(null);
+      setTabs(base);
+      return;
+    }
+    if (!perConnection) {
+      currentConnRef.current = conn;
+      setCurrentConnection(conn);
+      setTabs(base);
+      return;
+    }
+    if (currentConnRef.current?.id === conn.id) return;
+    currentConnRef.current = conn;
+    const sameSet = base.filter((x) => x.connectionId === conn.id);
+    const target = sameSet.length > 0 ? mru(sameSet) : createTab(nextTabName(base), '', conn.id);
+    activate(target, sameSet.length > 0 ? base : [...base, target], conn);
   };
 
   const closeTab = (id: string) => {
@@ -497,24 +540,21 @@ export default function App() {
       : Object.keys(target.dirtyCells).length + target.newRows.length + target.deletedRows.length > 0;
     if (hasPending && !window.confirm(t('tab.confirmClose', { name: target.name }))) return;
 
-    const rest = syncedTabs().filter((x) => x.id !== id);
-    if (rest.length === 0) {
+    const base = syncedTabs();
+    const rest = base.filter((x) => x.id !== id);
+    const scopeConn = isActive ? currentConnection?.id ?? null : target.connectionId;
+    // 접속별 세트 모드에서는 같은 접속의 탭만 "남은 탭"으로 본다
+    const scoped = perConnection && scopeConn ? rest.filter((x) => x.connectionId === scopeConn) : rest;
+
+    if (scoped.length === 0) {
       // 마지막 탭을 닫으면 빈 콘솔 하나를 유지
-      const fresh = createTab('console', '', currentConnection?.id ?? null);
-      setTabs([fresh]);
-      setActiveTabId(fresh.id);
-      loadTab(fresh);
+      const fresh = createTab(nextTabName(rest), '', scopeConn);
+      if (isActive) activate(fresh, [...rest, fresh]);
+      else setTabs([...rest, fresh]);
       return;
     }
-    if (isActive) {
-      if (isRunning) handleCancel();
-      const next = [...rest].sort((x, y) => y.lastUsed - x.lastUsed)[0];
-      setTabs(rest.map((x) => (x.id === next.id ? { ...x, lastUsed: Date.now() } : x)));
-      setActiveTabId(next.id);
-      loadTab(next);
-    } else {
-      setTabs(rest);
-    }
+    if (isActive) activate(mru(scoped), rest);
+    else setTabs(rest);
   };
 
   const renameTab = (id: string, name: string) =>
@@ -855,6 +895,13 @@ export default function App() {
       preview: firstLine(live ? sql : x.sql),
     };
   });
+  // 탭 줄: 접속별 세트 모드에서는 현재 접속의 탭만 표시 (Ctrl+E 목록은 전체)
+  const visibleTabItems = perConnection
+    ? tabItems.filter((it) => {
+        if (it.id === activeTabId) return true;
+        return tabs.find((x) => x.id === it.id)?.connectionId === currentConnection?.id;
+      })
+    : tabItems;
   // Ctrl+E 목록: 현재 탭 → 최근 사용 순
   const switcherItems = [...tabItems].sort((p, q) => {
     if (p.id === activeTabId) return -1;
@@ -874,7 +921,7 @@ export default function App() {
           <Sidebar
             connections={connections}
             currentConnection={currentConnection}
-            onSelectConnection={setCurrentConnection}
+            onSelectConnection={(c) => selectConnection(c)}
             onTableDoubleClick={handleTableDoubleClick}
             onAddConnection={() => setDsModal({ isOpen: true, editing: null })}
             onEditConnection={(c) => setDsModal({ isOpen: true, editing: c })}
@@ -896,7 +943,7 @@ export default function App() {
               currentConnection={currentConnection}
               tabBar={
                 <TabBar
-                  tabs={tabItems}
+                  tabs={visibleTabItems}
                   activeId={activeTabId}
                   singleTab={settings.editor.singleTab}
                   switchKey={settings.keymap.switchTab}
@@ -1014,7 +1061,7 @@ export default function App() {
         onSave={handleSaveDataSource}
         onDelete={handleDeleteDataSource}
         onTest={handleTestDataSource}
-        onConnect={setCurrentConnection}
+        onConnect={(c) => selectConnection(c)}
       />
 
       <MultiDbQueryModal

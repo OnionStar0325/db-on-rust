@@ -291,8 +291,32 @@ const EditorTab: React.FC = () => {
   const { t } = useI18n();
   const { settings, setEditor } = useSettings();
 
+  const scopes: { value: 'perConnection' | 'perTab'; label: 'editor.tabScopeConnection' | 'editor.tabScopePerTab'; desc: 'editor.tabScopeConnectionDesc' | 'editor.tabScopePerTabDesc' }[] = [
+    { value: 'perConnection', label: 'editor.tabScopeConnection', desc: 'editor.tabScopeConnectionDesc' },
+    { value: 'perTab', label: 'editor.tabScopePerTab', desc: 'editor.tabScopePerTabDesc' },
+  ];
+
   return (
-    <div className="h-full overflow-y-auto p-4 space-y-4">
+    <div className="h-full overflow-y-auto p-4 space-y-5">
+      <div className="space-y-2">
+        <div className="text-[10px] text-jb-muted font-semibold uppercase tracking-wider">{t('editor.tabScope')}</div>
+        {scopes.map((s) => (
+          <label key={s.value} className="flex items-start space-x-2 cursor-pointer">
+            <input
+              type="radio"
+              name="tabScope"
+              className="mt-0.5"
+              checked={settings.editor.tabScope === s.value}
+              onChange={() => setEditor({ ...settings.editor, tabScope: s.value })}
+            />
+            <span>
+              <span className="block font-semibold">{t(s.label)}</span>
+              <span className="block text-[11px] text-jb-muted leading-relaxed">{t(s.desc)}</span>
+            </span>
+          </label>
+        ))}
+      </div>
+
       <label className="flex items-start space-x-2 cursor-pointer">
         <input
           type="checkbox"

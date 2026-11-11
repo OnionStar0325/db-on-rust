@@ -2,6 +2,7 @@ import type { EditorOptions, ExecOptions, Keymap, LiveTemplate } from './types';
 
 export const DEFAULT_EDITOR: EditorOptions = {
   singleTab: false,
+  tabScope: 'perConnection',
 };
 
 export const DEFAULT_EXEC: ExecOptions = {

@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Code,
-  FileCode,
   CheckCircle2,
   Copy,
   Check,
@@ -34,7 +33,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   isProduction = false,
 }) => {
   const { t } = useI18n();
-  const [activeTab, setActiveTab] = useState<'json' | 'script' | 'apply'>('json');
+  const [activeTab, setActiveTab] = useState<'json' | 'apply'>('json');
   const [copied, setCopied] = useState<boolean>(false);
   const [searchPath, setSearchPath] = useState<string>('');
   const jsonScrollRef = useRef<HTMLDivElement>(null);
@@ -94,20 +93,6 @@ export const RightPanel: React.FC<RightPanelProps> = ({
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const sampleDdlScript = `-- DataGrip Style Reverse Generated DDL / Script
-CREATE TABLE public.users (
-  id INT NOT NULL,
-  name VARCHAR(100) NOT NULL,
-  email VARCHAR(255),
-  extra_info JSONB,
-  status VARCHAR(20) NOT NULL,
-  CONSTRAINT pk_users PRIMARY KEY (id)
-);
-
--- Row Data Snapshot
-INSERT INTO public.users (id, name, email, extra_info, status)
-VALUES (101, '홍길동', 'hong@example.com', '{"theme":"dark","roles":["admin"]}', 'ACTIVE');`;
-
   return (
     <aside className="w-full bg-jb-panel border-l border-jb-border flex flex-col h-full select-none text-xs">
       {/* 상단 탭 헤더 */}
@@ -121,16 +106,6 @@ VALUES (101, '홍길동', 'hong@example.com', '{"theme":"dark","roles":["admin"]
           >
             <Code className="w-3.5 h-3.5" />
             <span>{t('right.tabJson')}</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('script')}
-            className={`flex items-center space-x-1 px-2.5 py-1.5 text-xs rounded transition ${
-              activeTab === 'script' ? 'bg-jb-bg text-jb-accent font-semibold shadow-sm' : 'text-jb-muted hover:text-jb-text'
-            }`}
-          >
-            <FileCode className="w-3.5 h-3.5" />
-            <span>{t('right.tabScript')}</span>
           </button>
 
           <button
@@ -214,26 +189,7 @@ VALUES (101, '홍길동', 'hong@example.com', '{"theme":"dark","roles":["admin"]
         </div>
       )}
 
-      {/* 탭 2: SCRIPT / DDL */}
-      {activeTab === 'script' && (
-        <div className="flex-1 flex flex-col overflow-hidden bg-jb-bg">
-          <div className="flex items-center justify-between px-3 py-1.5 border-b border-jb-border bg-jb-panel text-[11px] text-jb-muted">
-            <span>{t('right.scriptSnapshot')}</span>
-            <button
-              onClick={() => handleCopy(sampleDdlScript)}
-              className="flex items-center space-x-1 text-jb-accent hover:underline"
-            >
-              <Copy className="w-3 h-3" />
-              <span>{t('right.copyScript')}</span>
-            </button>
-          </div>
-          <div className="flex-1 overflow-auto p-3 font-mono text-[11px] text-blue-300 leading-relaxed select-text">
-            <pre>{sampleDdlScript}</pre>
-          </div>
-        </div>
-      )}
-
-      {/* 탭 3: APPLY SQL (Diff & 실행) */}
+      {/* 탭 2: APPLY SQL (Diff & 실행) */}
       {activeTab === 'apply' && (
         <div className="flex-1 flex flex-col overflow-hidden bg-jb-bg">
           <div className="p-3 border-b border-jb-border bg-jb-panel space-y-2">

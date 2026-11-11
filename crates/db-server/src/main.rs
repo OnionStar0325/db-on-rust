@@ -169,6 +169,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/sql/validate", post(validate_sql))
         .route("/api/grid/apply-sql", post(generate_apply_sql))
         .route("/api/grid/context", post(grid_context))
+        .route("/api/schema/tree", post(schema_tree))
+        .route("/api/schema/columns", post(schema_columns))
         .route("/api/grid/apply", post(grid_apply))
         .fallback_service(serve_dir)
         .layer(cors)
@@ -666,4 +668,116 @@ async fn grid_apply(
         return apply_error(done, e.to_string());
     }
     Json(GridApplyResponse { statements: done, committed: true, error: None })
+}
+
+// ------------------------------------------------------------------ 스키마 트리 (사이드바)
+
+#[derive(Deserialize)]
+struct SchemaTreeRequest {
+    kind: DatabaseKind,
+    connection_url: String,
+}
+
+#[derive(Serialize)]
+struct TreeTable {
+    name: String,
+    /// 컬럼 조회 시 그대로 되돌려 보내는 스키마 값
+    schema: String,
+    is_view: bool,
+}
+
+#[derive(Serialize)]
+struct TreeSchema {
+    name: String,
+    tables: Vec<TreeTable>,
+}
+
+#[derive(Serialize)]
+struct SchemaTreeResponse {
+    schemas: Vec<TreeSchema>,
+    error: Option<String>,
+}
+
+/// 선택된 접속의 스키마/테이블 목록 (컬럼은 펼칠 때 /api/schema/columns 로 지연 조회)
+async fn schema_tree(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Json(req): Json<SchemaTreeRequest>,
+) -> Json<SchemaTreeResponse> {
+    let work = async {
+        let driver = state.factory.get_driver(req.kind)?;
+        let mut provider = driver.schema_provider(&req.connection_url).await?;
+        let databases = provider.get_databases().await.unwrap_or_default();
+        let db = databases.first().cloned().unwrap_or_default();
+        let schema_names = provider.get_schemas(&db).await?;
+
+        let mut schemas = Vec::new();
+        for sch in schema_names {
+            let tables = provider.get_tables(&sch).await.unwrap_or_default();
+            // 드라이버가 테이블에 실제 스키마명을 채워 주면 그 이름을 표시 (예: SQLite "default" → "main")
+            let display = tables.first().map(|t| t.schema.clone()).unwrap_or_else(|| sch.clone());
+            let mut tables: Vec<TreeTable> = tables
+                .into_iter()
+                .map(|t| TreeTable { name: t.name, schema: t.schema, is_view: t.is_view })
+                .collect();
+            tables.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+            schemas.push(TreeSchema { name: display, tables });
+        }
+        Ok::<_, db_core::DbError>(schemas)
+    };
+
+    match tokio::time::timeout(std::time::Duration::from_secs(8), work).await {
+        Ok(Ok(schemas)) => Json(SchemaTreeResponse { schemas, error: None }),
+        Ok(Err(e)) => Json(SchemaTreeResponse { schemas: vec![], error: Some(e.to_string()) }),
+        Err(_) => Json(SchemaTreeResponse { schemas: vec![], error: Some("timeout (8s)".to_string()) }),
+    }
+}
+
+#[derive(Deserialize)]
+struct SchemaColumnsRequest {
+    kind: DatabaseKind,
+    connection_url: String,
+    schema: String,
+    table: String,
+}
+
+#[derive(Serialize)]
+struct TreeColumn {
+    name: String,
+    type_name: String,
+    is_pk: bool,
+    nullable: bool,
+}
+
+#[derive(Serialize)]
+struct SchemaColumnsResponse {
+    columns: Vec<TreeColumn>,
+    error: Option<String>,
+}
+
+async fn schema_columns(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Json(req): Json<SchemaColumnsRequest>,
+) -> Json<SchemaColumnsResponse> {
+    let work = async {
+        let driver = state.factory.get_driver(req.kind)?;
+        let mut provider = driver.schema_provider(&req.connection_url).await?;
+        provider.get_columns(&req.schema, &req.table).await
+    };
+
+    match tokio::time::timeout(std::time::Duration::from_secs(8), work).await {
+        Ok(Ok(cols)) => Json(SchemaColumnsResponse {
+            columns: cols
+                .into_iter()
+                .map(|c| TreeColumn {
+                    name: c.name,
+                    type_name: c.raw_type_name,
+                    is_pk: c.is_primary_key,
+                    nullable: c.is_nullable,
+                })
+                .collect(),
+            error: None,
+        }),
+        Ok(Err(e)) => Json(SchemaColumnsResponse { columns: vec![], error: Some(e.to_string()) }),
+        Err(_) => Json(SchemaColumnsResponse { columns: vec![], error: Some("timeout (8s)".to_string()) }),
+    }
 }
