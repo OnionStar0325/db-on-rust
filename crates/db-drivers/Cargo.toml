@@ -17,6 +17,7 @@ futures = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+chrono = { workspace = true }
 bb8 = "0.9"
 
 # SQLite 네이티브 (외부 의존성 없는 bundled 모드)
@@ -27,3 +28,11 @@ tiberius = { version = "0.12", default-features = false, features = ["tds73", "c
 
 # Oracle (ODPI-C 바인딩, 선택적 기능)
 oracle = { version = "0.6", optional = true }
+
+# PostgreSQL (순수 Rust, 텍스트 프로토콜 + 서버 측 커서)
+tokio-postgres = "0.7"
+tokio-postgres-rustls = "0.13"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+# MySQL / MariaDB (순수 Rust, 스트리밍 결과)
+mysql_async = { version = "0.35", default-features = false, features = ["default-rustls-ring"] }

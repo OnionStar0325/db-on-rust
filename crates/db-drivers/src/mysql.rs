@@ -1,60 +1,524 @@
+//! MySQL / MariaDB 드라이버 (mysql_async).
+//!
+//! - 쿼리는 텍스트 프로토콜로 실행하고, 컬럼 타입/문자셋을 보고 값을 변환한다.
+//! - 커서: 전용 태스크가 연결과 결과 스트림을 소유하고 요청한 만큼만 읽는다 (서버가 결과를 스트리밍).
+//! - MySQL 에서 "스키마"는 데이터베이스다. 캐시 대상 스키마 = 데이터베이스 이름.
+//!
+//! 접속 URL: `mysql://사용자:비밀번호@호스트:3306/데이터베이스` (TLS: `?require_ssl=true&verify_ca=false`)
+
 use async_trait::async_trait;
 use db_core::{
-    BoundValue, ColumnMeta, ColumnType, DataValue, DatabaseKind, DbConnection, DbDriver, DbError,
-    QueryResult, RowData, SchemaProvider, TableMeta,
+    BoundValue, ColumnMeta, ColumnType, DataValue, DatabaseKind, DbConnection, DbDriver, DbError, QueryResult,
+    RowCursor, RowData, SchemaProvider, TableMeta,
 };
+use mysql_async::consts::ColumnType as MyType;
+use mysql_async::prelude::*;
+use mysql_async::{Column, Conn, Opts, Row, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 pub struct MysqlDriver;
 
+fn qerr(e: mysql_async::Error) -> DbError {
+    match &e {
+        mysql_async::Error::Server(s) => DbError::QueryError(format!("{} (error {}, SQLSTATE {})", s.message, s.code, s.state)),
+        other => DbError::QueryError(other.to_string()),
+    }
+}
+
+fn serr(e: mysql_async::Error) -> DbError {
+    DbError::SchemaError(match &e {
+        mysql_async::Error::Server(s) => s.message.clone(),
+        other => other.to_string(),
+    })
+}
+
+/// URL 을 해석해 연결한다.
+pub async fn connect_conn(url: &str) -> Result<Conn, DbError> {
+    let opts = Opts::from_url(url.trim()).map_err(|e| DbError::ConnectionError(format!("Invalid MySQL URL: {e}")))?;
+    if opts.user().is_none() {
+        return Err(DbError::ConnectionError(
+            "MySQL connection requires a user: mysql://user:password@host:3306/database".to_string(),
+        ));
+    }
+    Conn::new(opts).await.map_err(|e| {
+        DbError::ConnectionError(format!(
+            "MySQL connection failed: {}",
+            match &e {
+                mysql_async::Error::Server(s) => s.message.clone(),
+                other => other.to_string(),
+            }
+        ))
+    })
+}
+
 #[async_trait]
 impl DbDriver for MysqlDriver {
-    fn kind(&self) -> DatabaseKind { DatabaseKind::Mysql }
-    fn display_name(&self) -> &'static str { "MySQL / MariaDB" }
+    fn kind(&self) -> DatabaseKind {
+        DatabaseKind::Mysql
+    }
+
+    fn display_name(&self) -> &'static str {
+        "MySQL / MariaDB"
+    }
 
     async fn connect(&self, connection_url: &str) -> Result<Box<dyn DbConnection>, DbError> {
-        Ok(Box::new(MysqlConnection { _url: connection_url.to_string() }))
+        let conn = connect_conn(connection_url).await?;
+        Ok(Box::new(MysqlConnection { conn: Arc::new(tokio::sync::Mutex::new(conn)) }))
     }
 
     async fn schema_provider(&self, connection_url: &str) -> Result<Box<dyn SchemaProvider>, DbError> {
-        Ok(Box::new(MysqlSchemaProvider { _url: connection_url.to_string() }))
+        Ok(Box::new(MysqlSchemaProvider { conn: connect_conn(connection_url).await? }))
     }
 }
 
-pub struct MysqlConnection { _url: String }
+// ----------------------------------------------------------------------------- 타입 변환
+
+fn numeric_value(s: &str) -> DataValue {
+    if let Ok(i) = s.parse::<i64>() {
+        return DataValue::Int(i);
+    }
+    match s.parse::<f64>() {
+        Ok(f) if s.len() <= 15 && f.is_finite() => DataValue::Float(f),
+        _ => DataValue::Text(s.to_string()),
+    }
+}
+
+fn column_type_of(col: &Column) -> ColumnType {
+    match col.column_type() {
+        MyType::MYSQL_TYPE_TINY if col.column_length() == 1 => ColumnType::Boolean,
+        MyType::MYSQL_TYPE_TINY
+        | MyType::MYSQL_TYPE_SHORT
+        | MyType::MYSQL_TYPE_LONG
+        | MyType::MYSQL_TYPE_LONGLONG
+        | MyType::MYSQL_TYPE_INT24
+        | MyType::MYSQL_TYPE_YEAR => ColumnType::Integer,
+        MyType::MYSQL_TYPE_FLOAT
+        | MyType::MYSQL_TYPE_DOUBLE
+        | MyType::MYSQL_TYPE_DECIMAL
+        | MyType::MYSQL_TYPE_NEWDECIMAL => ColumnType::Float,
+        MyType::MYSQL_TYPE_DATE | MyType::MYSQL_TYPE_NEWDATE => ColumnType::Date,
+        MyType::MYSQL_TYPE_TIME | MyType::MYSQL_TYPE_TIME2 => ColumnType::Time,
+        MyType::MYSQL_TYPE_DATETIME
+        | MyType::MYSQL_TYPE_TIMESTAMP
+        | MyType::MYSQL_TYPE_DATETIME2
+        | MyType::MYSQL_TYPE_TIMESTAMP2 => ColumnType::DateTime,
+        MyType::MYSQL_TYPE_JSON => ColumnType::Json,
+        MyType::MYSQL_TYPE_TINY_BLOB
+        | MyType::MYSQL_TYPE_MEDIUM_BLOB
+        | MyType::MYSQL_TYPE_LONG_BLOB
+        | MyType::MYSQL_TYPE_BLOB
+        | MyType::MYSQL_TYPE_VARCHAR
+        | MyType::MYSQL_TYPE_VAR_STRING
+        | MyType::MYSQL_TYPE_STRING
+            if col.character_set() == 63 =>
+        {
+            ColumnType::Blob
+        }
+        MyType::MYSQL_TYPE_GEOMETRY => ColumnType::Blob,
+        _ => ColumnType::Text,
+    }
+}
+
+fn column_meta(col: &Column) -> ColumnMeta {
+    use mysql_async::consts::ColumnFlags;
+    ColumnMeta {
+        name: col.name_str().to_string(),
+        data_type: column_type_of(col),
+        raw_type_name: format!("{:?}", col.column_type()).trim_start_matches("MYSQL_TYPE_").to_string(),
+        is_nullable: !col.flags().contains(ColumnFlags::NOT_NULL_FLAG),
+        is_primary_key: col.flags().contains(ColumnFlags::PRI_KEY_FLAG),
+        comment: None,
+    }
+}
+
+fn fmt_time(neg: bool, days: u32, h: u8, m: u8, s: u8, us: u32) -> String {
+    let hours = days * 24 + h as u32;
+    let base = format!("{}{:02}:{:02}:{:02}", if neg { "-" } else { "" }, hours, m, s);
+    if us > 0 { format!("{base}.{us:06}") } else { base }
+}
+
+fn convert_value(v: &Value, col: &Column) -> DataValue {
+    match v {
+        Value::NULL => DataValue::Null,
+        Value::Int(i) => DataValue::Int(*i),
+        Value::UInt(u) => i64::try_from(*u).map(DataValue::Int).unwrap_or_else(|_| DataValue::Text(u.to_string())),
+        Value::Float(f) => DataValue::Float(*f as f64),
+        Value::Double(d) => DataValue::Float(*d),
+        Value::Date(y, mo, d, h, mi, s, us) => {
+            let date_only = matches!(col.column_type(), MyType::MYSQL_TYPE_DATE | MyType::MYSQL_TYPE_NEWDATE);
+            let mut out = format!("{y:04}-{mo:02}-{d:02}");
+            if !date_only {
+                out.push_str(&format!(" {h:02}:{mi:02}:{s:02}"));
+                if *us > 0 {
+                    out.push_str(&format!(".{us:06}"));
+                }
+            }
+            DataValue::DateTime(out)
+        }
+        Value::Time(neg, days, h, m, s, us) => DataValue::DateTime(fmt_time(*neg, *days, *h, *m, *s, *us)),
+        Value::Bytes(b) => convert_bytes(b, col),
+    }
+}
+
+/// 텍스트 프로토콜의 값은 모두 바이트 문자열이므로 컬럼 타입을 보고 해석한다.
+fn convert_bytes(b: &[u8], col: &Column) -> DataValue {
+    let text = || String::from_utf8_lossy(b).to_string();
+    match col.column_type() {
+        MyType::MYSQL_TYPE_TINY
+        | MyType::MYSQL_TYPE_SHORT
+        | MyType::MYSQL_TYPE_LONG
+        | MyType::MYSQL_TYPE_LONGLONG
+        | MyType::MYSQL_TYPE_INT24
+        | MyType::MYSQL_TYPE_YEAR => {
+            let s = text();
+            s.parse::<i64>().map(DataValue::Int).unwrap_or(DataValue::Text(s))
+        }
+        MyType::MYSQL_TYPE_FLOAT | MyType::MYSQL_TYPE_DOUBLE => {
+            let s = text();
+            s.parse::<f64>().ok().filter(|f| f.is_finite()).map(DataValue::Float).unwrap_or(DataValue::Text(s))
+        }
+        MyType::MYSQL_TYPE_DECIMAL | MyType::MYSQL_TYPE_NEWDECIMAL => numeric_value(&text()),
+        MyType::MYSQL_TYPE_BIT if b.len() <= 8 => DataValue::Int(b.iter().fold(0i64, |acc, x| (acc << 8) | *x as i64)),
+        MyType::MYSQL_TYPE_JSON => {
+            let s = text();
+            serde_json::from_str(&s).map(DataValue::Json).unwrap_or(DataValue::Text(s))
+        }
+        MyType::MYSQL_TYPE_DATE
+        | MyType::MYSQL_TYPE_NEWDATE
+        | MyType::MYSQL_TYPE_DATETIME
+        | MyType::MYSQL_TYPE_TIMESTAMP
+        | MyType::MYSQL_TYPE_DATETIME2
+        | MyType::MYSQL_TYPE_TIMESTAMP2
+        | MyType::MYSQL_TYPE_TIME
+        | MyType::MYSQL_TYPE_TIME2 => DataValue::DateTime(text()),
+        MyType::MYSQL_TYPE_GEOMETRY => DataValue::Bytes(b.to_vec()),
+        MyType::MYSQL_TYPE_TINY_BLOB
+        | MyType::MYSQL_TYPE_MEDIUM_BLOB
+        | MyType::MYSQL_TYPE_LONG_BLOB
+        | MyType::MYSQL_TYPE_BLOB
+        | MyType::MYSQL_TYPE_VARCHAR
+        | MyType::MYSQL_TYPE_VAR_STRING
+        | MyType::MYSQL_TYPE_STRING
+            if col.character_set() == 63 =>
+        {
+            DataValue::Bytes(b.to_vec()) // binary 문자셋: BLOB / VARBINARY / BINARY
+        }
+        _ => DataValue::Text(text()),
+    }
+}
+
+fn convert_row(row: &Row, cols: &[Column]) -> RowData {
+    RowData {
+        values: (0..row.len())
+            .map(|i| match (row.as_ref(i), cols.get(i)) {
+                (Some(v), Some(c)) => convert_value(v, c),
+                (Some(Value::NULL), None) | (None, _) => DataValue::Null,
+                (Some(v), None) => DataValue::Text(format!("{v:?}")),
+            })
+            .collect(),
+    }
+}
+
+// ----------------------------------------------------------------------------- 연결
+
+pub struct MysqlConnection {
+    conn: Arc<tokio::sync::Mutex<Conn>>,
+}
+
+struct FetchCmd {
+    n: usize,
+    reply: tokio::sync::oneshot::Sender<Result<(Vec<RowData>, bool), DbError>>,
+}
+
+/// 전용 태스크가 연결(OwnedMutexGuard)과 결과 스트림을 소유한다. 커서가 drop 되면 태스크가 끝나 연결이 풀린다.
+pub struct MysqlCursor {
+    columns: Vec<ColumnMeta>,
+    tx: tokio::sync::mpsc::UnboundedSender<FetchCmd>,
+}
+
+#[async_trait]
+impl RowCursor for MysqlCursor {
+    fn columns(&self) -> &[ColumnMeta] {
+        &self.columns
+    }
+
+    async fn fetch(&mut self, n: usize) -> Result<(Vec<RowData>, bool), DbError> {
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        self.tx
+            .send(FetchCmd { n: n.max(1), reply })
+            .map_err(|_| DbError::QueryError("cursor is closed".to_string()))?;
+        rx.await.map_err(|_| DbError::QueryError("cursor task ended".to_string()))?
+    }
+}
 
 #[async_trait]
 impl DbConnection for MysqlConnection {
-    async fn execute_query(&mut self, _sql: &str, _params: &[BoundValue], _cancel_token: CancellationToken) -> Result<QueryResult, DbError> {
+    async fn execute_query(
+        &mut self,
+        sql: &str,
+        _params: &[BoundValue],
+        _cancel_token: CancellationToken,
+    ) -> Result<QueryResult, DbError> {
+        let start = Instant::now();
+        let mut conn = self.conn.lock().await;
+        let mut result = conn.query_iter(sql).await.map_err(qerr)?;
+        let cols: Vec<Column> = result.columns_ref().to_vec();
+        let raw: Vec<Row> = result.collect().await.map_err(qerr)?;
+        let affected = result.affected_rows();
+        result.drop_result().await.map_err(qerr)?;
+
+        let rows: Vec<RowData> = raw.iter().map(|r| convert_row(r, &cols)).collect();
+        let total_rows = rows.len();
         Ok(QueryResult {
-            columns: vec![ColumnMeta {
-                name: "version()".to_string(),
-                data_type: ColumnType::Text,
-                raw_type_name: "VARCHAR".to_string(),
-                is_nullable: false,
-                is_primary_key: false,
-                comment: None,
-            }],
-            rows: vec![RowData { values: vec![DataValue::Text("8.0.36 MySQL Community Server".to_string())] }],
-            total_rows: 1,
-            affected_rows: 0,
-            execution_time_ms: 2,
+            columns: cols.iter().map(column_meta).collect(),
+            rows,
+            total_rows,
+            affected_rows: if cols.is_empty() { affected } else { 0 },
+            execution_time_ms: start.elapsed().as_millis() as u64,
         })
     }
-    async fn execute_statement(&mut self, _sql: &str, _params: &[BoundValue], _cancel_token: CancellationToken) -> Result<u64, DbError> { Ok(1) }
-    async fn begin_transaction(&mut self) -> Result<(), DbError> { Ok(()) }
-    async fn commit(&mut self) -> Result<(), DbError> { Ok(()) }
-    async fn rollback(&mut self) -> Result<(), DbError> { Ok(()) }
-    async fn ping(&mut self) -> Result<(), DbError> { Ok(()) }
+
+    async fn open_cursor(
+        &mut self,
+        sql: &str,
+        _params: &[BoundValue],
+        _cancel_token: CancellationToken,
+    ) -> Result<Box<dyn RowCursor>, DbError> {
+        let conn = Arc::clone(&self.conn);
+        let sql = sql.to_string();
+        let (init_tx, init_rx) = tokio::sync::oneshot::channel::<Result<Vec<ColumnMeta>, DbError>>();
+        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<FetchCmd>();
+
+        tokio::spawn(async move {
+            let mut guard = conn.lock_owned().await;
+            let mut result = match guard.query_iter(sql.as_str()).await {
+                Ok(r) => r,
+                Err(e) => {
+                    let _ = init_tx.send(Err(qerr(e)));
+                    return;
+                }
+            };
+            let cols: Vec<Column> = result.columns_ref().to_vec();
+            let _ = init_tx.send(Ok(cols.iter().map(column_meta).collect()));
+
+            // 한 행 미리 읽어 "더 있는지"를 정확히 알려 준다
+            let mut pending: Option<RowData> = None;
+            let mut finished = cols.is_empty(); // 결과 집합이 없는 문장(DML 등)은 이미 실행이 끝났다
+            if cols.is_empty() {
+                let _ = result.affected_rows();
+            }
+
+            while let Some(cmd) = cmd_rx.recv().await {
+                let mut out: Vec<RowData> = Vec::new();
+                let mut error: Option<DbError> = None;
+                if let Some(p) = pending.take() {
+                    out.push(p);
+                }
+                while error.is_none() && !finished && out.len() < cmd.n {
+                    match result.next().await {
+                        Ok(Some(row)) => out.push(convert_row(&row, &cols)),
+                        Ok(None) => finished = true,
+                        Err(e) => error = Some(qerr(e)),
+                    }
+                }
+                if error.is_none() && !finished && out.len() >= cmd.n {
+                    match result.next().await {
+                        Ok(Some(row)) => pending = Some(convert_row(&row, &cols)),
+                        Ok(None) => finished = true,
+                        Err(e) => error = Some(qerr(e)),
+                    }
+                }
+                let done = finished && pending.is_none();
+                let _ = cmd.reply.send(match error {
+                    Some(e) => Err(e),
+                    None => Ok((out, done)),
+                });
+            }
+        });
+
+        let columns = init_rx
+            .await
+            .map_err(|_| DbError::QueryError("cursor task ended".to_string()))??;
+        Ok(Box::new(MysqlCursor { columns, tx: cmd_tx }))
+    }
+
+    async fn execute_statement(
+        &mut self,
+        sql: &str,
+        _params: &[BoundValue],
+        _cancel_token: CancellationToken,
+    ) -> Result<u64, DbError> {
+        let mut conn = self.conn.lock().await;
+        let result = conn.query_iter(sql).await.map_err(qerr)?;
+        let affected = result.affected_rows();
+        result.drop_result().await.map_err(qerr)?;
+        Ok(affected)
+    }
+
+    async fn begin_transaction(&mut self) -> Result<(), DbError> {
+        self.conn.lock().await.query_drop("START TRANSACTION").await.map_err(|e| DbError::TransactionError(e.to_string()))
+    }
+
+    async fn commit(&mut self) -> Result<(), DbError> {
+        self.conn.lock().await.query_drop("COMMIT").await.map_err(|e| DbError::TransactionError(e.to_string()))
+    }
+
+    async fn rollback(&mut self) -> Result<(), DbError> {
+        self.conn.lock().await.query_drop("ROLLBACK").await.map_err(|e| DbError::TransactionError(e.to_string()))
+    }
+
+    async fn ping(&mut self) -> Result<(), DbError> {
+        self.conn.lock().await.ping().await.map_err(qerr)
+    }
 }
 
-pub struct MysqlSchemaProvider { _url: String }
+// ----------------------------------------------------------------------------- 스키마
+
+pub struct MysqlSchemaProvider {
+    conn: Conn,
+}
+
+fn my_column_type(column_type: &str) -> ColumnType {
+    let t = column_type.to_lowercase();
+    if t == "tinyint(1)" {
+        ColumnType::Boolean
+    } else if t.starts_with("datetime") || t.starts_with("timestamp") {
+        ColumnType::DateTime
+    } else if t.starts_with("date") {
+        ColumnType::Date
+    } else if t.starts_with("time") {
+        ColumnType::Time
+    } else if t.contains("int") || t.starts_with("year") || t.starts_with("bit") {
+        ColumnType::Integer
+    } else if t.starts_with("decimal") || t.starts_with("numeric") || t.starts_with("float") || t.starts_with("double") {
+        ColumnType::Float
+    } else if t.starts_with("json") {
+        ColumnType::Json
+    } else if t.contains("blob") || t.contains("binary") {
+        ColumnType::Blob
+    } else {
+        ColumnType::Text
+    }
+}
+
+const COLUMNS_SQL: &str = "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, NULLIF(COLUMN_COMMENT, '') \
+    FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ?";
+
+type ColumnRow = (String, String, String, String, String, Option<String>);
+
+fn column_from(row: ColumnRow) -> (String, ColumnMeta) {
+    let (table, name, column_type, nullable, key, comment) = row;
+    (
+        table,
+        ColumnMeta {
+            name,
+            data_type: my_column_type(&column_type),
+            raw_type_name: column_type,
+            is_nullable: nullable == "YES",
+            is_primary_key: key == "PRI",
+            comment,
+        },
+    )
+}
 
 #[async_trait]
 impl SchemaProvider for MysqlSchemaProvider {
-    async fn get_databases(&mut self) -> Result<Vec<String>, DbError> { Ok(vec!["mysql".to_string(), "information_schema".to_string()]) }
-    async fn get_schemas(&mut self, database: &str) -> Result<Vec<String>, DbError> { Ok(vec![database.to_string()]) }
-    async fn get_tables(&mut self, _schema: &str) -> Result<Vec<TableMeta>, DbError> { Ok(vec![]) }
-    async fn get_columns(&mut self, _schema: &str, _table: &str) -> Result<Vec<ColumnMeta>, DbError> { Ok(vec![]) }
-    async fn get_primary_keys(&mut self, _schema: &str, _table: &str) -> Result<Vec<String>, DbError> { Ok(vec![]) }
+    async fn get_databases(&mut self) -> Result<Vec<String>, DbError> {
+        let db: Option<Option<String>> = self.conn.query_first("SELECT DATABASE()").await.map_err(serr)?;
+        Ok(vec![db.flatten().unwrap_or_default()])
+    }
+
+    /// MySQL 의 스키마 = 데이터베이스. 시스템 데이터베이스는 제외하고 현재 데이터베이스를 먼저 보여 준다.
+    async fn get_schemas(&mut self, _database: &str) -> Result<Vec<String>, DbError> {
+        self.conn
+            .query(
+                "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA \
+                  WHERE SCHEMA_NAME NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys') \
+                  ORDER BY (SCHEMA_NAME = DATABASE()) DESC, SCHEMA_NAME",
+            )
+            .await
+            .map_err(serr)
+    }
+
+    async fn get_tables(&mut self, schema: &str) -> Result<Vec<TableMeta>, DbError> {
+        let rows: Vec<(String, String, Option<String>)> = self
+            .conn
+            .exec(
+                "SELECT TABLE_NAME, TABLE_TYPE, NULLIF(TABLE_COMMENT, '') FROM information_schema.TABLES \
+                  WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME",
+                (schema,),
+            )
+            .await
+            .map_err(serr)?;
+        Ok(rows
+            .into_iter()
+            .map(|(name, kind, comment)| TableMeta {
+                schema: schema.to_string(),
+                name,
+                is_view: kind.contains("VIEW"),
+                comment,
+                columns: Vec::new(),
+            })
+            .collect())
+    }
+
+    async fn get_columns(&mut self, schema: &str, table: &str) -> Result<Vec<ColumnMeta>, DbError> {
+        let sql = format!("{COLUMNS_SQL} AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION");
+        let rows: Vec<ColumnRow> = self.conn.exec(sql, (schema, table)).await.map_err(serr)?;
+        Ok(rows.into_iter().map(|r| column_from(r).1).collect())
+    }
+
+    /// 테이블/뷰 + 컬럼 + 키를 쿼리 2번으로 가져온다
+    async fn get_schema_objects(&mut self, schema: &str) -> Result<Vec<TableMeta>, DbError> {
+        let mut tables = self.get_tables(schema).await?;
+        let sql = format!("{COLUMNS_SQL} ORDER BY TABLE_NAME, ORDINAL_POSITION");
+        let rows: Vec<ColumnRow> = self.conn.exec(sql, (schema,)).await.map_err(serr)?;
+        let mut by_table: HashMap<String, Vec<ColumnMeta>> = HashMap::new();
+        for r in rows {
+            let (t, c) = column_from(r);
+            by_table.entry(t).or_default().push(c);
+        }
+        for t in &mut tables {
+            t.columns = by_table.remove(&t.name).unwrap_or_default();
+        }
+        Ok(tables)
+    }
+
+    async fn get_primary_keys(&mut self, schema: &str, table: &str) -> Result<Vec<String>, DbError> {
+        Ok(self.get_columns(schema, table).await?.into_iter().filter(|c| c.is_primary_key).map(|c| c.name).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_information_schema_types() {
+        assert_eq!(my_column_type("tinyint(1)"), ColumnType::Boolean);
+        assert_eq!(my_column_type("bigint unsigned"), ColumnType::Integer);
+        assert_eq!(my_column_type("decimal(10,2)"), ColumnType::Float);
+        assert_eq!(my_column_type("datetime(6)"), ColumnType::DateTime);
+        assert_eq!(my_column_type("date"), ColumnType::Date);
+        assert_eq!(my_column_type("json"), ColumnType::Json);
+        assert_eq!(my_column_type("varbinary(16)"), ColumnType::Blob);
+        assert_eq!(my_column_type("varchar(100)"), ColumnType::Text);
+    }
+
+    #[test]
+    fn formats_time_values() {
+        assert_eq!(fmt_time(false, 0, 1, 2, 3, 0), "01:02:03");
+        assert_eq!(fmt_time(true, 1, 2, 3, 4, 500000), "-26:03:04.500000");
+    }
+
+    #[test]
+    fn parses_url_with_encoded_password() {
+        let opts = Opts::from_url("mysql://root:p%40ss%21@localhost:3306/app").unwrap();
+        assert_eq!(opts.user(), Some("root"));
+        assert_eq!(opts.pass(), Some("p@ss!"));
+        assert_eq!(opts.db_name(), Some("app"));
+    }
 }

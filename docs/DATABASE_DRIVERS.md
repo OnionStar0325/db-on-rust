@@ -98,3 +98,19 @@ pub trait DbDriver: Send + Sync {
 ORACLE_TEST_URL='oracle://user:pass@host:1521/SERVICE' \
   cargo test -p db-drivers --features oracle --test oracle_live_test -- --nocapture
 ```
+
+## PostgreSQL / MySQL / MSSQL
+
+공통: 접속 URL 의 비밀번호는 퍼센트 인코딩, 쿼리는 연결마다 새로 접속, 콘솔은 Auto-Commit, Grid Apply 는 트랜잭션.
+커서는 모든 드라이버가 청크 단위로 읽는다(`open_cursor`). 스키마 캐시용 일괄 조회(`get_schema_objects`)는 쿼리 2~3번으로 끝난다.
+
+| DB | 크레이트 | URL | 커서 방식 |
+|---|---|---|---|
+| PostgreSQL | `tokio-postgres` (+rustls) | `postgres://user:pw@host:5432/db?sslmode=prefer` | 서버 측 `DECLARE CURSOR` / `FETCH` |
+| MySQL / MariaDB | `mysql_async` | `mysql://user:pw@host:3306/db` (TLS: `?require_ssl=true&verify_ca=false`) | 전용 태스크가 결과 스트림을 소유 |
+| SQL Server | `tiberius` | `mssql://user:pw@host:1433/db?encrypt=true&trustServerCertificate=true` | 전용 태스크가 TDS 스트림을 소유 |
+
+- PostgreSQL 은 텍스트 프로토콜로 실행해 모든 타입(배열, interval, numeric 등)을 안전하게 받고, 타입은 `prepare` 로 알아낸다. `sslmode` 가 disable 이 아니면 TLS 를 협상한다(인증서는 검증하지 않음).
+- MySQL 의 스키마는 데이터베이스다. 캐시 대상 스키마에 데이터베이스 이름을 지정한다.
+- MSSQL 은 연결된 데이터베이스의 스키마(`dbo` 등)를 대상으로 한다.
+- 라이브 테스트: `DB_TEST_KIND=postgres|mysql|mssql DB_TEST_URL=... cargo test -p db-drivers --test live_db_test -- --nocapture`
