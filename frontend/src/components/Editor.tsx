@@ -15,7 +15,11 @@ export interface SelectionInfo {
 }
 
 interface SqlEditorProps {
-  value: string;
+  /**
+   * 바깥에서 내용을 교체할 때만 rev 가 바뀐다 (탭 전환, 포맷 등).
+   * 입력 내용은 에디터(Monaco 모델)가 직접 보관하고 onChange 로만 알린다 — 키 입력마다 상위가 리렌더되지 않도록.
+   */
+  doc: { text: string; rev: number };
   onChange: (value: string) => void;
   primaryColor?: string;
   /** 구문/스키마 검사에 사용할 접속 URL */
@@ -26,7 +30,7 @@ interface SqlEditorProps {
 }
 
 export const SqlEditor: React.FC<SqlEditorProps> = ({
-  value,
+  doc,
   onChange,
   primaryColor = '#3b82f6',
   connectionUrl,
@@ -48,24 +52,40 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
   tRef.current = t;
   const connectionUrlRef = useRef(connectionUrl);
   connectionUrlRef.current = connectionUrl;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  // 바깥 교체(doc.rev)를 반영하는 중에는 onChange 를 상위로 올리지 않는다
+  const applyingExternal = useRef(false);
 
   // ---- 입력이 멈추면(400ms) 서버에서 구문/스키마 검사 → 붉은 구불선 마커
-  useEffect(() => {
-    if (!ready) return;
+  // 내용 변경은 모델 이벤트로 감지한다 (value prop 에 의존하지 않음)
+  const validateTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const validateAbort = useRef<AbortController | null>(null);
+  const cancelValidate = () => {
+    if (validateTimer.current) clearTimeout(validateTimer.current);
+    validateTimer.current = null;
+    validateAbort.current?.abort();
+    validateAbort.current = null;
+  };
+  const scheduleValidate = () => {
+    cancelValidate();
     const monaco = monacoRef.current;
     const model = editorRef.current?.getModel();
     if (!monaco || !model) return;
 
-    const controller = new AbortController();
-    const timer = setTimeout(async () => {
+    validateTimer.current = setTimeout(async () => {
+      validateTimer.current = null;
+      const controller = new AbortController();
+      validateAbort.current = controller;
+      const url = connectionUrlRef.current;
       try {
         const res = await fetch('/api/sql/validate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            sql: value,
-            kind: connectionUrl ? dbKindFromUrl(connectionUrl) : 'custom',
-            connection_url: connectionUrl ?? null,
+            sql: model.getValue(),
+            kind: url ? dbKindFromUrl(url) : 'custom',
+            connection_url: url ?? null,
           }),
           signal: controller.signal,
         });
@@ -88,12 +108,32 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
         // 취소/네트워크 오류: 기존 마커 유지
       }
     }, 400);
+  };
+  const scheduleValidateRef = useRef(scheduleValidate);
+  scheduleValidateRef.current = scheduleValidate;
 
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [value, connectionUrl, ready]);
+  // 접속이 바뀌거나 에디터가 준비되면 다시 검사
+  useEffect(() => {
+    if (!ready) return;
+    scheduleValidateRef.current();
+  }, [connectionUrl, ready]);
+
+  useEffect(() => () => cancelValidate(), []);
+
+  // ---- 바깥에서 내용 교체 (탭 전환, 포맷, 빠른 조회). 실행 취소 기록이 남도록 executeEdits 로 바꾼다
+  useEffect(() => {
+    if (!ready) return;
+    const editor = editorRef.current;
+    const model = editor?.getModel();
+    if (!model || model.getValue() === doc.text) return;
+    applyingExternal.current = true;
+    try {
+      editor.executeEdits('external', [{ range: model.getFullModelRange(), text: doc.text, forceMoveMarkers: true }]);
+      editor.pushUndoStop();
+    } finally {
+      applyingExternal.current = false;
+    }
+  }, [doc, ready]);
 
   // ---- 키맵: 설정이 바뀔 때마다 액션 재등록
   useEffect(() => {
@@ -238,6 +278,8 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
     editorRef.current = editor;
     monacoRef.current = monaco;
 
+    editor.onDidChangeModelContent(() => scheduleValidateRef.current());
+
     editor.onDidChangeCursorSelection((e) => {
       const model = editor.getModel();
       if (!model) return;
@@ -261,8 +303,10 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
         height="100%"
         defaultLanguage="sql"
         theme="vs-dark"
-        value={value}
-        onChange={(val) => onChange(val || '')}
+        defaultValue={doc.text}
+        onChange={(val) => {
+          if (!applyingExternal.current) onChangeRef.current(val || '');
+        }}
         onMount={handleEditorDidMount}
         options={{
           minimap: { enabled: false },

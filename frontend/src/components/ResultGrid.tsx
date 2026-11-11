@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowDown, ArrowUp, ChevronDown, Filter } from 'lucide-react';
 import { DataValue, QueryResult, RecordField } from '../types';
 import { MessageKey, useI18n } from '../i18n';
@@ -24,6 +24,12 @@ const FILTER_OPS: FilterOp[] = ['contains', 'equals', 'notEquals', 'gt', 'gte', 
 const DEFAULT_WIDTH = 160;
 const MIN_WIDTH = 48;
 const PAGE_STEP = 10;
+/** 행 번호(#) 컬럼 너비 */
+const ROWNUM_WIDTH = 44;
+/** 실제 행 높이를 재기 전 사용하는 추정값 (px) */
+const DEFAULT_ROW_HEIGHT = 29;
+/** 가상 스크롤: 화면 위/아래로 미리 그려 둘 행 수 */
+const OVERSCAN = 10;
 
 /* ------------------------------------------------------------------ 값 유틸 */
 
@@ -106,12 +112,19 @@ const typeHint = (dataType: string | Record<string, unknown>): DataValue => {
   return { type: 'Text', value: '' };
 };
 
-export const ResultGrid: React.FC<ResultGridProps> = ({
+// props 가 같으면 다시 그리지 않는다 (상위 패널의 무관한 상태 변경과 분리)
+export const ResultGrid = React.memo(function ResultGrid({
   data, dirtyCells, onCellChange, onSelectCell, filterText, newRows, deletedRows, onNewRowChange, onActiveRowChange,
   editable, primaryKeys, notice, hasMore, fetching, fetchSize, onFetchMore, onFetchAll,
-}) => {
+}: ResultGridProps) {
   const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
+  const headRef = useRef<HTMLTableSectionElement>(null);
+
+  // ---- 가상 스크롤 상태: 보이는 구간의 행만 DOM 에 그린다 (모든 행 높이는 같다고 본다)
+  const [rowHeight, setRowHeight] = useState(DEFAULT_ROW_HEIGHT);
+  const [firstRow, setFirstRow] = useState(0); // 스크롤 위치 기준 첫 번째로 보이는 행 (view 내 위치)
+  const [viewportHeight, setViewportHeight] = useState(600);
 
   const [widths, setWidths] = useState<Record<number, number>>({});
   const [sorts, setSorts] = useState<SortSpec[]>([]);
@@ -206,25 +219,59 @@ export const ResultGrid: React.FC<ResultGridProps> = ({
     onSelectCell(columns[col].name, effectiveCell(row, col), record);
   };
 
+  // 선택 셀이 보이도록 스크롤.
+  // 셀이 DOM 에 있으면 scrollIntoView 로 정확히 맞추고, 가상 스크롤로 아직 그려지지 않았으면
+  // 위치를 계산해 근처로 스크롤한 뒤 그려진 다음 렌더에서 다시 정확히 맞춘다(revealPending).
+  const revealPending = useRef(false);
+  const revealActiveCell = (): boolean => {
+    if (!active) return false;
+    const cell = containerRef.current?.querySelector(`[data-cell="${active.row}_${active.col}"]`);
+    cell?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    return !!cell;
+  };
+  useLayoutEffect(() => {
+    if (revealPending.current && revealActiveCell()) revealPending.current = false;
+  });
   useEffect(() => {
-    if (!active) return;
-    containerRef.current
-      ?.querySelector(`[data-cell="${active.row}_${active.col}"]`)
-      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const el = containerRef.current;
+    revealPending.current = false;
+    if (!active || !el) return;
+    if (revealActiveCell()) return;
+    const pos = view.indexOf(active.row);
+    if (pos >= 0) {
+      revealPending.current = true;
+      // 행 영역은 고정 헤더 바로 아래부터 시작하므로 행 위치 = pos * rowHeight (scrollTop 기준)
+      const top = pos * rowHeight;
+      const bodyHeight = el.clientHeight - (headRef.current?.offsetHeight ?? 0);
+      if (top < el.scrollTop) el.scrollTop = top;
+      else if (top + rowHeight > el.scrollTop + bodyHeight) el.scrollTop = top + rowHeight - bodyHeight;
+    }
+    let left = ROWNUM_WIDTH;
+    for (let i = 0; i < active.col; i++) left += widthOf(i);
+    const right = left + widthOf(active.col);
+    if (left < el.scrollLeft) el.scrollLeft = left;
+    else if (right > el.scrollLeft + el.clientWidth) el.scrollLeft = Math.min(left, right - el.clientWidth);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
 
   const focusGrid = () => containerRef.current?.focus();
 
   /* ---- 편집 */
+  // 확정/취소로 편집을 끝내는 중인지. 끝낼 때 focusGrid() 가 입력창의 blur 를 일으키는데,
+  // 그 blur 가 다시 commitEdit 을 부르면 Escape 취소가 확정으로 바뀌거나 Enter 가 두 번 확정된다.
+  const editClosing = useRef(false);
+
   const startEdit = (row: number, col: number) => {
     if (!editable || deletedRows.has(row)) return; // 편집 불가 결과 / 삭제 예정 행
     const cell = effectiveCell(row, col);
+    editClosing.current = false;
     setEditing({ row, col });
     setEditValue(rawOf(cell) === null ? '' : textOf(cell));
   };
 
   const commitEdit = () => {
-    if (!editing) return;
+    if (!editing || editClosing.current) return;
+    editClosing.current = true;
     const { row, col } = editing;
     const current = effectiveCell(row, col);
     setEditing(null);
@@ -244,6 +291,7 @@ export const ResultGrid: React.FC<ResultGridProps> = ({
   };
 
   const cancelEdit = () => {
+    editClosing.current = true;
     setEditing(null);
     focusGrid();
   };
@@ -363,6 +411,35 @@ export const ResultGrid: React.FC<ResultGridProps> = ({
     setWidths((w) => ({ ...w, [col]: Math.min(600, Math.max(MIN_WIDTH, longest * 7 + 24)) }));
   };
 
+  /* ---- 가상 스크롤 */
+  const hasGrid = !!data && columns.length > 0;
+
+  // 보이는 영역 높이 추적 (패널 크기 조절 등)
+  useLayoutEffect(() => {
+    const el = containerRef.current;
+    if (!hasGrid || !el) return;
+    const update = () => setViewportHeight(el.clientHeight);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [hasGrid]);
+
+  // 행 수/행 높이가 바뀌면(필터, 새 결과) 브라우저가 보정한 scrollTop 에 맞춰 구간을 다시 잡는다
+  useLayoutEffect(() => {
+    const el = containerRef.current;
+    if (el) setFirstRow(Math.floor(el.scrollTop / rowHeight));
+  }, [hasGrid, view.length, rowHeight]);
+
+  // 실제 행 높이 측정. 편집 중인 행(입력창 때문에 높음)과 구간의 첫 행(border-collapse 로 반 픽셀 작음)은 제외
+  useLayoutEffect(() => {
+    const trs = containerRef.current?.querySelectorAll<HTMLElement>('tbody tr[data-row]:not([data-editing])');
+    if (!trs || trs.length === 0) return;
+    const tr = trs[trs.length > 1 ? 1 : 0];
+    const h = tr.getBoundingClientRect().height;
+    if (h > 0 && Math.abs(h - rowHeight) > 0.25) setRowHeight(h);
+  });
+
   /* ---- 렌더 */
   if (!data || columns.length === 0) {
     return (
@@ -373,8 +450,30 @@ export const ResultGrid: React.FC<ResultGridProps> = ({
     );
   }
 
-  const totalWidth = 44 + columns.reduce((sum, _c, i) => sum + widthOf(i), 0);
+  const totalWidth = ROWNUM_WIDTH + columns.reduce((sum, _c, i) => sum + widthOf(i), 0);
   const isFiltered = filteredView.length !== rows.length;
+
+  // 그릴 구간 [start, end) 과 위/아래 빈 공간 높이
+  const rangeOf = (first: number) => {
+    const s = Math.max(0, Math.min(first, view.length) - OVERSCAN);
+    const e = Math.min(view.length, first + Math.ceil(viewportHeight / rowHeight) + OVERSCAN);
+    return [s, Math.max(s, e)] as const;
+  };
+  const [start, end] = rangeOf(firstRow);
+  // 실제로 그릴 행 위치(view 내 index, 오름차순). 편집 중인 행은 구간 밖으로 스크롤돼도 항상 그려서
+  // 입력창(포커스, 입력 중인 값)이 사라지지 않게 한다. 사이의 빈 구간은 spacer 행으로 채운다.
+  const editPos = editing ? view.indexOf(editing.row) : -1;
+  const positions: number[] = [];
+  if (editPos >= 0 && editPos < start) positions.push(editPos);
+  for (let p = start; p < end; p++) positions.push(p);
+  if (editPos >= end) positions.push(editPos);
+  const lastPos = positions.length ? positions[positions.length - 1] : -1;
+  const bottomPad = (view.length - lastPos - 1) * rowHeight;
+  const spacer = (rows: number) => (
+    <tr aria-hidden="true">
+      <td colSpan={columns.length + 1} style={{ height: rows * rowHeight, padding: 0, border: 0 }} />
+    </tr>
+  );
 
   return (
     <div className="relative flex flex-col h-full min-h-0">
@@ -388,19 +487,21 @@ export const ResultGrid: React.FC<ResultGridProps> = ({
         className="flex-1 overflow-auto bg-jb-bg outline-none focus:outline-none"
         style={{ scrollPaddingTop: 28 }}
         onScroll={(e) => {
-          // 아래쪽 끝에 가까워지면 다음 청크를 자동으로 가져온다
           const el = e.currentTarget;
+          const first = Math.floor(el.scrollTop / rowHeight);
+          setFirstRow(first);
+          // 아래쪽 끝에 가까워지면 다음 청크를 자동으로 가져온다
           if (hasMore && !fetching && el.scrollHeight - el.scrollTop - el.clientHeight < 120) onFetchMore();
         }}
       >
         <table className="border-collapse text-[11px] font-mono text-left" style={{ tableLayout: 'fixed', width: totalWidth }}>
           <colgroup>
-            <col style={{ width: 44 }} />
+            <col style={{ width: ROWNUM_WIDTH }} />
             {columns.map((_c, i) => (
               <col key={i} style={{ width: widthOf(i) }} />
             ))}
           </colgroup>
-          <thead className="bg-jb-panel text-jb-muted sticky top-0 z-10 border-b border-jb-border shadow-sm">
+          <thead ref={headRef} className="bg-jb-panel text-jb-muted sticky top-0 z-10 border-b border-jb-border shadow-sm">
             <tr>
               <th className="p-1.5 border-r border-jb-border text-center bg-jb-panel text-[10px]">#</th>
               {columns.map((col, i) => {
@@ -464,12 +565,18 @@ export const ResultGrid: React.FC<ResultGridProps> = ({
             </tr>
           </thead>
           <tbody>
-            {view.map((rIdx, displayIdx) => {
+            {positions.map((displayIdx, k) => {
+              const rIdx = view[displayIdx];
+              const gap = displayIdx - (k === 0 ? 0 : positions[k - 1] + 1); // 앞 행과의 사이(그리지 않는 행 수)
               const rowIsNew = isNewRow(rIdx);
               const rowIsDeleted = deletedRows.has(rIdx);
               return (
+              <React.Fragment key={rIdx}>
+              {gap > 0 && spacer(gap)}
               <tr
                 key={rIdx}
+                data-row={rIdx}
+                data-editing={editing?.row === rIdx ? '' : undefined}
                 className={`border-b border-jb-border/40 ${
                   rowIsDeleted ? 'bg-red-950/30 line-through text-red-400' : rowIsNew ? 'bg-emerald-950/30' : 'hover:bg-jb-hover/60'
                 }`}
@@ -523,8 +630,10 @@ export const ResultGrid: React.FC<ResultGridProps> = ({
                   );
                 })}
               </tr>
+              </React.Fragment>
               );
             })}
+            {bottomPad > 0 && spacer(view.length - lastPos - 1)}
           </tbody>
         </table>
         {view.length === 0 && <div className="p-4 text-center text-jb-muted">{t('grid.noMatch')}</div>}
@@ -610,7 +719,7 @@ export const ResultGrid: React.FC<ResultGridProps> = ({
       )}
     </div>
   );
-};
+});
 
 /* ------------------------------------------------------------------ 컬럼 헤더 컨텍스트 메뉴 */
 

@@ -42,7 +42,9 @@ interface BottomPanelProps {
   onRevert: () => void;
 }
 
-export const BottomPanel: React.FC<BottomPanelProps> = ({
+// props 가 바뀌지 않으면 다시 그리지 않는다 (에디터 입력, 우측 패널 갱신 등 App 리렌더와 분리).
+// 상위는 콜백/배열을 고정 참조로 넘겨야 효과가 있다.
+export const BottomPanel = React.memo(function BottomPanel({
   data,
   onCellChange,
   dirtyCells,
@@ -66,7 +68,7 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
   onAddRow,
   onDeleteRow,
   onRevert,
-}) => {
+}: BottomPanelProps) {
   const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<'result' | 'console'>('result');
   const [filterText, setFilterText] = useState<string>('');
@@ -227,4 +229,4 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
       )}
     </div>
   );
-};
+});

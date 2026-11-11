@@ -18,7 +18,8 @@ import { ConnectionProfile } from '../types';
 import { useI18n } from '../i18n';
 
 interface EditorAreaProps {
-  sql: string;
+  /** 바깥에서 에디터 내용을 교체할 때만 rev 가 바뀐다 (입력 중에는 그대로) */
+  doc: { text: string; rev: number };
   onSqlChange: (sql: string) => void;
   currentConnection: ConnectionProfile | null;
   /** 콘솔 탭 바 (App 이 탭 상태를 소유) */
@@ -31,7 +32,7 @@ interface EditorAreaProps {
 }
 
 export const EditorArea: React.FC<EditorAreaProps> = ({
-  sql,
+  doc,
   onSqlChange,
   currentConnection,
   tabBar,
@@ -167,7 +168,7 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
       {/* 3. 에디터 본문 */}
       <div className="flex-1 w-full h-full relative overflow-hidden">
         <SqlEditor
-          value={sql}
+          doc={doc}
           onChange={onSqlChange}
           primaryColor={primaryColor}
           connectionUrl={currentConnection?.connection_url}
