@@ -1,3 +1,5 @@
+mod cache;
+mod complete;
 mod validate;
 
 use axum::{
@@ -8,7 +10,7 @@ use axum::{
     Router,
 };
 use db_core::{
-    AutocompleteIndex, CompletionItem, CompletionKind, ConnectionProfile, DatabaseKind,
+    AutocompleteIndex, ConnectionProfile, DatabaseKind,
     EnvironmentLevel, EnvironmentTheme, RowCursor, RowData, RowDiff, SqlReverseGenerator, VariableBinder,
 };
 use db_drivers::{execute_first_chunk, DriverFactory, ParallelQueryExecutor, QueryTarget};
@@ -38,7 +40,8 @@ pub struct AppState {
     pub profiles: Arc<Mutex<Vec<ConnectionProfile>>>,
     /// 열려 있는 서버 측 커서 (더 불러오기용). 오래 쓰지 않으면 자동 정리된다.
     pub cursors: Arc<Mutex<HashMap<String, CursorSession>>>,
-    pub schema_cache: Arc<Mutex<HashMap<String, (std::time::Instant, Option<validate::Schema>)>>>,
+    /// 접속별 스키마 오브젝트 캐시 (cache.rs)
+    pub cache: cache::CacheStore,
 }
 
 #[tokio::main]
@@ -50,32 +53,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = binder.add_mybatis_pattern();
     let _ = binder.add_template_pattern();
 
-    // 2. 자동완성 Trie 초기화
-    let mut ac = AutocompleteIndex::new();
-    ac.insert(CompletionItem {
-        label: "users".to_string(),
-        kind: CompletionKind::Table,
-        detail: Some("Table in public schema".to_string()),
-        insert_text: None,
-    });
-    ac.insert(CompletionItem {
-        label: "orders".to_string(),
-        kind: CompletionKind::Table,
-        detail: Some("Table in public schema".to_string()),
-        insert_text: None,
-    });
-    ac.insert(CompletionItem {
-        label: "products".to_string(),
-        kind: CompletionKind::Table,
-        detail: Some("Table in public schema".to_string()),
-        insert_text: None,
-    });
-    ac.insert(CompletionItem {
-        label: "created_at".to_string(),
-        kind: CompletionKind::Column,
-        detail: Some("TIMESTAMP 컬럼".to_string()),
-        insert_text: None,
-    });
+    // 2. 자동완성: 키워드/함수 색인 (테이블/컬럼은 스키마 캐시에서 문맥에 맞게 제안: complete.rs)
+    let ac = AutocompleteIndex::new();
 
     // 3. 샘플 연결 프로필 (SQLite 실제 라이브 DB 포함)
     let factory = Arc::new(DriverFactory::new());
@@ -121,6 +100,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             environment: EnvironmentTheme::preset(EnvironmentLevel::Development),
             connection_url: "sqlite://data/local_demo.db".to_string(),
             read_only: false,
+            cache_schemas: vec![],
         },
         ConnectionProfile {
             id: "conn-local-mssql".to_string(),
@@ -128,6 +108,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             environment: EnvironmentTheme::preset(EnvironmentLevel::Local),
             connection_url: "mssql://localhost:1433/db".to_string(),
             read_only: false,
+            cache_schemas: vec![],
         },
         ConnectionProfile {
             id: "conn-prod-pg".to_string(),
@@ -135,6 +116,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             environment: EnvironmentTheme::preset(EnvironmentLevel::Production),
             connection_url: "postgres://prod-db:5432/main".to_string(),
             read_only: false,
+            cache_schemas: vec![],
         },
         ConnectionProfile {
             id: "conn-stage-mysql".to_string(),
@@ -142,6 +124,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             environment: EnvironmentTheme::preset(EnvironmentLevel::Staging),
             connection_url: "mysql://staging:3306/app".to_string(),
             read_only: false,
+            cache_schemas: vec![],
         },
         ConnectionProfile {
             id: "conn-local-oracle".to_string(),
@@ -149,6 +132,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             environment: EnvironmentTheme::preset(EnvironmentLevel::Local),
             connection_url: "oracle://localhost:1521/xe".to_string(),
             read_only: false,
+            cache_schemas: vec![],
         },
     ];
 
@@ -158,7 +142,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         binder: Arc::new(Mutex::new(binder)),
         formatter: Arc::new(SqlFormatter::new(FormatterConfig::default())),
         profiles: Arc::new(Mutex::new(profiles)),
-        schema_cache: Arc::new(Mutex::new(HashMap::new())),
+        cache: Arc::new(Mutex::new(HashMap::new())),
         cursors: Arc::new(Mutex::new(HashMap::new())),
     };
 
@@ -188,15 +172,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/connections/:id", put(update_connection).delete(delete_connection))
         .route("/api/query/format", post(format_sql))
         .route("/api/variables/extract", post(extract_variables))
-        .route("/api/autocomplete", post(autocomplete_search))
+        .route("/api/autocomplete", post(complete::complete))
         .route("/api/query/execute", post(execute_query))
         .route("/api/query/fetch", post(fetch_more))
         .route("/api/query/close-cursor", post(close_cursor))
         .route("/api/sql/validate", post(validate_sql))
         .route("/api/grid/apply-sql", post(generate_apply_sql))
         .route("/api/grid/context", post(grid_context))
-        .route("/api/schema/tree", post(schema_tree))
-        .route("/api/schema/columns", post(schema_columns))
+        .route("/api/schema/tree", post(cache::schema_tree))
+        .route("/api/schema/columns", post(cache::schema_columns))
+        .route("/api/cache/status", post(cache::cache_status))
+        .route("/api/cache/schemas", post(cache::available_schemas))
+        .route("/api/cache/refresh", post(cache::cache_refresh))
+        .route("/api/cache/clear", post(cache::cache_clear))
         .route("/api/grid/apply", post(grid_apply))
         .fallback_service(serve_dir)
         .layer(cors)
@@ -223,6 +211,9 @@ struct ProfileInput {
     connection_url: String,
     #[serde(default)]
     read_only: bool,
+    /// 캐시 대상 스키마 (복수). 비어 있으면 자동
+    #[serde(default)]
+    cache_schemas: Vec<String>,
 }
 
 fn build_profile(id: String, input: ProfileInput) -> Result<ConnectionProfile, (StatusCode, String)> {
@@ -242,6 +233,16 @@ fn build_profile(id: String, input: ProfileInput) -> Result<ConnectionProfile, (
         environment: EnvironmentTheme::preset(level),
         connection_url: input.connection_url.trim().to_string(),
         read_only: input.read_only,
+        cache_schemas: {
+            // 공백 제거, 빈 값/대소문자 무시 중복 제거 (입력 순서 유지)
+            let mut seen = std::collections::HashSet::new();
+            input
+                .cache_schemas
+                .iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty() && seen.insert(s.to_lowercase()))
+                .collect()
+        },
     })
 }
 
@@ -267,7 +268,14 @@ async fn update_connection(
     let mut list = state.profiles.lock().unwrap();
     match list.iter_mut().find(|p| p.id == id) {
         Some(slot) => {
+            let old_url = slot.connection_url.clone();
             *slot = profile.clone();
+            drop(list);
+            // URL 이 바뀌면 이전 캐시는 버리고, 대상 스키마에서 빠진 스키마의 캐시를 정리한다
+            if old_url != profile.connection_url {
+                cache::drop_connection(&state, &old_url);
+            }
+            cache::prune(&state, &profile);
             Ok(Json(profile))
         }
         None => Err((StatusCode::NOT_FOUND, "connection not found".into())),
@@ -279,9 +287,17 @@ async fn delete_connection(
     Path(id): Path<String>,
 ) -> StatusCode {
     let mut list = state.profiles.lock().unwrap();
+    let removed_url = list.iter().find(|p| p.id == id).map(|p| p.connection_url.clone());
     let before = list.len();
     list.retain(|p| p.id != id);
-    if list.len() < before { StatusCode::NO_CONTENT } else { StatusCode::NOT_FOUND }
+    let deleted = list.len() < before;
+    // 같은 URL 을 쓰는 다른 프로필이 없으면 캐시 삭제
+    let still_used = removed_url.as_ref().map(|u| list.iter().any(|p| &p.connection_url == u)).unwrap_or(true);
+    drop(list);
+    if let (true, false, Some(url)) = (deleted, still_used, removed_url) {
+        cache::drop_connection(&state, &url);
+    }
+    if deleted { StatusCode::NO_CONTENT } else { StatusCode::NOT_FOUND }
 }
 
 #[derive(Deserialize)]
@@ -319,21 +335,6 @@ async fn extract_variables(
     let binder = state.binder.lock().unwrap();
     let vars = binder.extract_variables(&payload.sql);
     Json(ExtractResponse { variables: vars })
-}
-
-#[derive(Deserialize)]
-struct AutocompleteRequest {
-    prefix: String,
-    limit: Option<usize>,
-}
-
-async fn autocomplete_search(
-    axum::extract::State(state): axum::extract::State<AppState>,
-    Json(payload): Json<AutocompleteRequest>,
-) -> Json<Vec<CompletionItem>> {
-    let ac = state.autocomplete.lock().unwrap();
-    let items = ac.search(&payload.prefix, payload.limit.unwrap_or(20));
-    Json(items)
 }
 
 #[derive(Deserialize)]
@@ -526,61 +527,12 @@ async fn validate_sql(
     // 바인딩 변수는 같은 길이의 더미 값으로 가려 위치를 보존
     let masked = state.binder.lock().unwrap().mask_variables(&req.sql);
     let schema = match &req.connection_url {
-        Some(url) => load_schema(&state, req.kind, url).await,
+        Some(url) => cache::schema_for_validation(&state, req.kind, url),
         None => None,
     };
     let markers = validate::validate(&masked, req.kind, schema.as_ref());
     Json(ValidateResponse { markers, schema_checked: schema.is_some() })
 }
-
-const SCHEMA_TTL: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// 접속 스키마를 가져온다 (30초 캐시, 3초 타임아웃). 실패하면 None → 구문 검사만 수행.
-async fn load_schema(state: &AppState, kind: DatabaseKind, url: &str) -> Option<validate::Schema> {
-    if let Some((at, cached)) = state.schema_cache.lock().unwrap().get(url) {
-        if at.elapsed() < SCHEMA_TTL {
-            return cached.clone();
-        }
-    }
-
-    let fetched = tokio::time::timeout(std::time::Duration::from_secs(10), fetch_schema(state, kind, url))
-        .await
-        .ok()
-        .and_then(|r| r.ok());
-
-    state
-        .schema_cache
-        .lock()
-        .unwrap()
-        .insert(url.to_string(), (std::time::Instant::now(), fetched.clone()));
-    fetched
-}
-
-async fn fetch_schema(
-    state: &AppState,
-    kind: DatabaseKind,
-    url: &str,
-) -> Result<validate::Schema, db_core::DbError> {
-    let driver = state.factory.get_driver(kind)?;
-    let mut provider = driver.schema_provider(url).await?;
-    let mut schema = validate::Schema::new();
-
-    let databases = provider.get_databases().await.unwrap_or_default();
-    let db = databases.first().cloned().unwrap_or_default();
-    let schemas = provider.get_schemas(&db).await.unwrap_or_default();
-
-    for sch in schemas {
-        // 테이블 목록(뷰 포함)은 컬럼이 없는 빈 테이블도 알 수 있도록 먼저 등록
-        for table in provider.get_tables(&sch).await.unwrap_or_default() {
-            schema.entry(table.name.to_lowercase()).or_default();
-        }
-        for (table, column) in provider.get_schema_columns(&sch).await.unwrap_or_default() {
-            schema.entry(table.to_lowercase()).or_default().insert(column.to_lowercase());
-        }
-    }
-    Ok(schema)
-}
-
 
 // ------------------------------------------------------------------ 그리드 편집 컨텍스트 / 적용
 
@@ -645,16 +597,23 @@ async fn grid_context(
             .unwrap_or_default(),
         _ => "main".to_string(),
     });
-    let primary_keys = async {
-        let driver = state.factory.get_driver(req.kind).ok()?;
-        let mut provider = driver.schema_provider(&req.connection_url).await.ok()?;
-        provider.get_primary_keys(&pk_schema, &table).await.ok()
+    // 캐시에 있으면 DB 접속 없이 즉시 사용 (Oracle 은 스키마 생략 시 접속 사용자 스키마에서 찾는다)
+    let cache_schema = if req.kind == DatabaseKind::Oracle { Some(pk_schema.as_str()) } else { schema.as_deref() };
+    let primary_keys = match cache::cached_primary_keys(&state, &req.connection_url, cache_schema, &table) {
+        Some(pks) => pks,
+        None => {
+            let live = async {
+                let driver = state.factory.get_driver(req.kind).ok()?;
+                let mut provider = driver.schema_provider(&req.connection_url).await.ok()?;
+                provider.get_primary_keys(&pk_schema, &table).await.ok()
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(10), live)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+        }
     };
-    let primary_keys = tokio::time::timeout(std::time::Duration::from_secs(3), primary_keys)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_default();
 
     Json(GridContextResponse { table: Some(table), schema, primary_keys })
 }
@@ -752,119 +711,6 @@ async fn grid_apply(
     }
     Json(GridApplyResponse { statements: done, committed: true, error: None })
 }
-
-// ------------------------------------------------------------------ 스키마 트리 (사이드바)
-
-#[derive(Deserialize)]
-struct SchemaTreeRequest {
-    kind: DatabaseKind,
-    connection_url: String,
-}
-
-#[derive(Serialize)]
-struct TreeTable {
-    name: String,
-    /// 컬럼 조회 시 그대로 되돌려 보내는 스키마 값
-    schema: String,
-    is_view: bool,
-}
-
-#[derive(Serialize)]
-struct TreeSchema {
-    name: String,
-    tables: Vec<TreeTable>,
-}
-
-#[derive(Serialize)]
-struct SchemaTreeResponse {
-    schemas: Vec<TreeSchema>,
-    error: Option<String>,
-}
-
-/// 선택된 접속의 스키마/테이블 목록 (컬럼은 펼칠 때 /api/schema/columns 로 지연 조회)
-async fn schema_tree(
-    axum::extract::State(state): axum::extract::State<AppState>,
-    Json(req): Json<SchemaTreeRequest>,
-) -> Json<SchemaTreeResponse> {
-    let work = async {
-        let driver = state.factory.get_driver(req.kind)?;
-        let mut provider = driver.schema_provider(&req.connection_url).await?;
-        let databases = provider.get_databases().await.unwrap_or_default();
-        let db = databases.first().cloned().unwrap_or_default();
-        let schema_names = provider.get_schemas(&db).await?;
-
-        let mut schemas = Vec::new();
-        for sch in schema_names {
-            let tables = provider.get_tables(&sch).await.unwrap_or_default();
-            // 드라이버가 테이블에 실제 스키마명을 채워 주면 그 이름을 표시 (예: SQLite "default" → "main")
-            let display = tables.first().map(|t| t.schema.clone()).unwrap_or_else(|| sch.clone());
-            let mut tables: Vec<TreeTable> = tables
-                .into_iter()
-                .map(|t| TreeTable { name: t.name, schema: t.schema, is_view: t.is_view })
-                .collect();
-            tables.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-            schemas.push(TreeSchema { name: display, tables });
-        }
-        Ok::<_, db_core::DbError>(schemas)
-    };
-
-    match tokio::time::timeout(std::time::Duration::from_secs(8), work).await {
-        Ok(Ok(schemas)) => Json(SchemaTreeResponse { schemas, error: None }),
-        Ok(Err(e)) => Json(SchemaTreeResponse { schemas: vec![], error: Some(e.to_string()) }),
-        Err(_) => Json(SchemaTreeResponse { schemas: vec![], error: Some("timeout (8s)".to_string()) }),
-    }
-}
-
-#[derive(Deserialize)]
-struct SchemaColumnsRequest {
-    kind: DatabaseKind,
-    connection_url: String,
-    schema: String,
-    table: String,
-}
-
-#[derive(Serialize)]
-struct TreeColumn {
-    name: String,
-    type_name: String,
-    is_pk: bool,
-    nullable: bool,
-}
-
-#[derive(Serialize)]
-struct SchemaColumnsResponse {
-    columns: Vec<TreeColumn>,
-    error: Option<String>,
-}
-
-async fn schema_columns(
-    axum::extract::State(state): axum::extract::State<AppState>,
-    Json(req): Json<SchemaColumnsRequest>,
-) -> Json<SchemaColumnsResponse> {
-    let work = async {
-        let driver = state.factory.get_driver(req.kind)?;
-        let mut provider = driver.schema_provider(&req.connection_url).await?;
-        provider.get_columns(&req.schema, &req.table).await
-    };
-
-    match tokio::time::timeout(std::time::Duration::from_secs(8), work).await {
-        Ok(Ok(cols)) => Json(SchemaColumnsResponse {
-            columns: cols
-                .into_iter()
-                .map(|c| TreeColumn {
-                    name: c.name,
-                    type_name: c.raw_type_name,
-                    is_pk: c.is_primary_key,
-                    nullable: c.is_nullable,
-                })
-                .collect(),
-            error: None,
-        }),
-        Ok(Err(e)) => Json(SchemaColumnsResponse { columns: vec![], error: Some(e.to_string()) }),
-        Err(_) => Json(SchemaColumnsResponse { columns: vec![], error: Some("timeout (8s)".to_string()) }),
-    }
-}
-
 
 // ------------------------------------------------------------------ 커서 (청크 더 가져오기)
 

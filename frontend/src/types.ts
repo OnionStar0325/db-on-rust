@@ -14,6 +14,8 @@ export interface ConnectionProfile {
   environment: EnvironmentTheme;
   connection_url: string;
   read_only: boolean;
+  /** 스키마 오브젝트를 캐싱할 대상 스키마 (비어 있으면 자동) */
+  cache_schemas?: string[];
 }
 
 export interface ColumnMeta {

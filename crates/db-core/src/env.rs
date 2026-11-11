@@ -76,4 +76,7 @@ pub struct ConnectionProfile {
     pub environment: EnvironmentTheme,
     pub connection_url: String,
     pub read_only: bool,
+    /// 스키마 오브젝트를 캐싱할 대상 스키마(복수 가능). 비어 있으면 드라이버가 알려 주는 전체(자동).
+    #[serde(default)]
+    pub cache_schemas: Vec<String>,
 }

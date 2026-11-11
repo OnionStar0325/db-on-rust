@@ -20,6 +20,7 @@ import { ConnectionProfile, QueryResult, DataValue, DatabaseKind, RowDiff, CellD
 import { valuesEqual } from './utils/dataValue';
 import { TabBar, TabItem } from './components/TabBar';
 import { TabSwitcher } from './components/TabSwitcher';
+import { SchemaCacheModal } from './components/SchemaCacheModal';
 import { TabState, createTab, loadInitialTabs, nextTabName, persistTabs } from './tabs/tabs';
 
 const DEFAULT_SQL = `-- DataGrip Style Query Console\nSELECT id, name, email, extra_info, status \nFROM users \nWHERE id = :userId AND status = $status \nORDER BY id DESC;`;
@@ -62,6 +63,9 @@ export default function App() {
   const [tabs, setTabs] = useState<TabState[]>(initialTabs.tabs);
   const [activeTabId, setActiveTabId] = useState<string>(initialTabs.activeId);
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  // 스키마 캐시 관리 창 / 캐시 변경 알림 (사이드바 트리 갱신용)
+  const [cacheModalOpen, setCacheModalOpen] = useState(false);
+  const [cacheVersion, setCacheVersion] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [gridContext, setGridContext] = useState<GridContext | null>(null);
   // 서버 커서 상태 (결과에 더 가져올 행이 있을 때)
@@ -142,6 +146,23 @@ export default function App() {
     } catch (err) {
       return String(err);
     }
+  };
+
+  // 캐시 대상 스키마만 바꿔서 접속 프로필 저장 (오류 메시지 또는 null)
+  const saveCacheSchemas = async (list: string[]): Promise<string | null> => {
+    if (!currentConnection) return null;
+    const lv = currentConnection.environment.level;
+    const res = await handleSaveDataSource(
+      {
+        name: currentConnection.name,
+        level: typeof lv === 'string' ? lv : lv.custom,
+        connection_url: currentConnection.connection_url,
+        read_only: currentConnection.read_only,
+        cache_schemas: list,
+      },
+      currentConnection.id,
+    );
+    return typeof res === 'string' ? res : null;
   };
 
   const handleDeleteDataSource = async (id: string) => {
@@ -397,6 +418,7 @@ export default function App() {
       let last: QueryResult | null = null;
       let lastSql = '';
       let lastCursor: string | null = null;
+      let ranDdl = false;
       for (let i = 0; i < statements.length; i++) {
         let failure: string | null = null;
         const res = await fetch('/api/query/execute', {
@@ -425,6 +447,7 @@ export default function App() {
           const executedSql: string = first?.executed_sql ?? statements[i];
           if (first?.success && first.data) {
             last = first.data;
+            if (/^\s*(create|alter|drop|truncate|rename|comment)\b/i.test(statements[i])) ranDdl = true;
             // 스크립트에서 이전 문장의 커서는 결과가 버려지므로 닫는다
             if (lastCursor && lastCursor !== first.cursor_id) closeCursor(lastCursor);
             lastCursor = first.cursor_id ?? null;
@@ -451,6 +474,17 @@ export default function App() {
           );
           if (mode !== 'script' || settings.exec.scriptStopOnError) break;
         }
+      }
+
+      // 스키마가 바뀌었을 수 있으므로 캐시를 백그라운드로 갱신하고 트리를 다시 읽는다
+      if (ranDdl) {
+        fetch('/api/cache/refresh', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind, connection_url: currentConnection.connection_url }),
+        })
+          .then(() => setCacheVersion((v) => v + 1))
+          .catch(() => undefined);
       }
 
       if (last) {
@@ -1031,6 +1065,8 @@ export default function App() {
             onTableDoubleClick={handleTableDoubleClick}
             onAddConnection={() => setDsModal({ isOpen: true, editing: null })}
             onEditConnection={(c) => setDsModal({ isOpen: true, editing: c })}
+            reloadToken={cacheVersion}
+            onOpenCacheManager={() => setCacheModalOpen(true)}
           />
         </div>
         <ResizeHandle
@@ -1161,6 +1197,14 @@ export default function App() {
         onSelect={switchTab}
         onClose={closeTab}
         onDismiss={() => setSwitcherOpen(false)}
+      />
+
+      <SchemaCacheModal
+        isOpen={cacheModalOpen}
+        connection={currentConnection}
+        onClose={() => setCacheModalOpen(false)}
+        onSaveSchemas={saveCacheSchemas}
+        onChanged={() => setCacheVersion((v) => v + 1)}
       />
 
       <SettingsModal isOpen={settingsOpen} onClose={() => setSettingsOpen(false)} />

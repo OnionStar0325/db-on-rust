@@ -606,25 +606,7 @@ mod native {
                 let mut cols = Vec::new();
                 for r in rows {
                     let (name, data_type, length, precision, scale, nullable, comment) = r.map_err(schema_err)?;
-                    let raw = match data_type.as_str() {
-                        "NUMBER" => match (precision, scale) {
-                            (Some(p), Some(s)) if s != 0 => format!("NUMBER({p},{s})"),
-                            (Some(p), _) => format!("NUMBER({p})"),
-                            _ => "NUMBER".to_string(),
-                        },
-                        "VARCHAR2" | "NVARCHAR2" | "CHAR" | "NCHAR" | "RAW" => {
-                            format!("{data_type}({})", length.unwrap_or(0))
-                        }
-                        other => other.to_string(),
-                    };
-                    let ty = match data_type.as_str() {
-                        "NUMBER" if scale.unwrap_or(0) == 0 && precision.is_some() => ColumnType::Integer,
-                        "NUMBER" | "FLOAT" | "BINARY_FLOAT" | "BINARY_DOUBLE" => ColumnType::Float,
-                        "DATE" => ColumnType::Date,
-                        t if t.starts_with("TIMESTAMP") => ColumnType::DateTime,
-                        "BLOB" | "RAW" | "LONG RAW" => ColumnType::Blob,
-                        _ => ColumnType::Text,
-                    };
+                    let (raw, ty) = describe_column(&data_type, length, precision, scale);
                     cols.push(ColumnMeta {
                         is_primary_key: pks.iter().any(|p| p == &name),
                         name,
@@ -640,25 +622,60 @@ mod native {
             .map_err(|e| DbError::SchemaError(e.to_string()))?
         }
 
-        async fn get_schema_columns(&mut self, schema: &str) -> Result<Vec<(String, String)>, DbError> {
+        /// 테이블/뷰 + 컬럼 + 키를 쿼리 3번으로 가져온다 (테이블마다 왕복하지 않음)
+        async fn get_schema_objects(&mut self, schema: &str) -> Result<Vec<TableMeta>, DbError> {
+            let mut tables = self.get_tables(schema).await?;
             let conn = Arc::clone(&self.conn);
             let schema = schema.to_string();
-            task::spawn_blocking(move || {
+
+            let (cols, pks) = task::spawn_blocking(move || {
                 let guard = lock(&conn)?;
-                let rows = guard
-                    .query_as::<(String, String)>(
-                        "SELECT table_name, column_name FROM all_tab_columns WHERE owner = :1 AND table_name NOT LIKE 'BIN$%'",
+                let col_rows = guard
+                    .query_as::<(String, String, String, Option<i64>, Option<i64>, Option<i64>, String)>(
+                        "SELECT table_name, column_name, data_type, data_length, data_precision, data_scale, nullable \
+                           FROM all_tab_columns WHERE owner = :1 AND table_name NOT LIKE 'BIN$%' \
+                          ORDER BY table_name, column_id",
                         &[&schema],
                     )
                     .map_err(schema_err)?;
-                let mut out = Vec::new();
-                for r in rows {
-                    out.push(r.map_err(schema_err)?);
+                let mut cols = Vec::new();
+                for r in col_rows {
+                    cols.push(r.map_err(schema_err)?);
                 }
-                Ok(out)
+
+                let pk_rows = guard
+                    .query_as::<(String, String)>(
+                        "SELECT c.table_name, cc.column_name FROM all_constraints c \
+                           JOIN all_cons_columns cc ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name \
+                          WHERE c.constraint_type = 'P' AND c.owner = :1",
+                        &[&schema],
+                    )
+                    .map_err(schema_err)?;
+                let mut pks = Vec::new();
+                for r in pk_rows {
+                    pks.push(r.map_err(schema_err)?);
+                }
+                Ok::<_, DbError>((cols, pks))
             })
             .await
-            .map_err(|e| DbError::SchemaError(e.to_string()))?
+            .map_err(|e| DbError::SchemaError(e.to_string()))??;
+
+            let mut by_table: std::collections::HashMap<String, Vec<ColumnMeta>> = std::collections::HashMap::new();
+            for (table, name, data_type, length, precision, scale, nullable) in cols {
+                let (raw, ty) = describe_column(&data_type, length, precision, scale);
+                by_table.entry(table.clone()).or_default().push(ColumnMeta {
+                    is_primary_key: pks.iter().any(|(t, c)| t == &table && c == &name),
+                    name,
+                    data_type: ty,
+                    raw_type_name: raw,
+                    is_nullable: nullable == "Y",
+                    comment: None,
+                });
+            }
+            for t in &mut tables {
+                t.columns = by_table.remove(&t.name).unwrap_or_default();
+            }
+            Ok(tables)
         }
 
         async fn get_primary_keys(&mut self, schema: &str, table: &str) -> Result<Vec<String>, DbError> {
@@ -671,6 +688,28 @@ mod native {
                 .await
                 .map_err(|e| DbError::SchemaError(e.to_string()))?
         }
+    }
+
+    /// 딕셔너리 컬럼 정보 → (표시용 타입명, 컬럼 타입)
+    fn describe_column(data_type: &str, length: Option<i64>, precision: Option<i64>, scale: Option<i64>) -> (String, ColumnType) {
+        let raw = match data_type {
+            "NUMBER" => match (precision, scale) {
+                (Some(p), Some(s)) if s != 0 => format!("NUMBER({p},{s})"),
+                (Some(p), _) => format!("NUMBER({p})"),
+                _ => "NUMBER".to_string(),
+            },
+            "VARCHAR2" | "NVARCHAR2" | "CHAR" | "NCHAR" | "RAW" => format!("{data_type}({})", length.unwrap_or(0)),
+            other => other.to_string(),
+        };
+        let ty = match data_type {
+            "NUMBER" if scale.unwrap_or(0) == 0 && precision.is_some() => ColumnType::Integer,
+            "NUMBER" | "FLOAT" | "BINARY_FLOAT" | "BINARY_DOUBLE" => ColumnType::Float,
+            "DATE" => ColumnType::Date,
+            t if t.starts_with("TIMESTAMP") => ColumnType::DateTime,
+            "BLOB" | "RAW" | "LONG RAW" => ColumnType::Blob,
+            _ => ColumnType::Text,
+        };
+        (raw, ty)
     }
 
     fn primary_keys(conn: &Connection, schema: &str, table: &str) -> Result<Vec<String>, DbError> {

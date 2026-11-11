@@ -59,16 +59,14 @@ pub trait SchemaProvider: Send + Sync {
     /// 테이블 컬럼 메타데이터 상세 조회
     async fn get_columns(&mut self, schema: &str, table: &str) -> Result<Vec<ColumnMeta>, DbError>;
 
-    /// 스키마 전체의 (테이블명, 컬럼명) 목록. 구문 검사/자동완성용.
-    /// 기본 구현은 테이블마다 `get_columns` 를 호출하므로 왕복이 많은 DB 는 한 번의 쿼리로 재정의한다.
-    async fn get_schema_columns(&mut self, schema: &str) -> Result<Vec<(String, String)>, DbError> {
-        let mut out = Vec::new();
-        for table in self.get_tables(schema).await? {
-            for col in self.get_columns(&table.schema, &table.name).await.unwrap_or_default() {
-                out.push((table.name.clone(), col.name));
-            }
+    /// 스키마의 테이블/뷰와 컬럼(키 여부 포함)을 한 번에 조회한다 (캐시 적재용).
+    /// 기본 구현은 테이블마다 `get_columns` 를 호출하므로 왕복이 많은 DB 는 쿼리 몇 번으로 재정의한다.
+    async fn get_schema_objects(&mut self, schema: &str) -> Result<Vec<TableMeta>, DbError> {
+        let mut tables = self.get_tables(schema).await?;
+        for t in &mut tables {
+            t.columns = self.get_columns(&t.schema, &t.name).await.unwrap_or_default();
         }
-        Ok(out)
+        Ok(tables)
     }
 
     /// 테이블의 기본 키(Primary Key) 컬럼명 목록 조회

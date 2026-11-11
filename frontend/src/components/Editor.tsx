@@ -5,6 +5,7 @@ import { useI18n } from '../i18n';
 import { ActionId, useSettings } from '../settings';
 import { ACTION_IDS, parseKeybinding } from '../settings/keymap';
 import { toMonacoSnippet } from '../settings/liveTemplate';
+import { statementAtOffset } from '../utils/sqlStatements';
 
 export interface SelectionInfo {
   /** 커서의 문서 오프셋 */
@@ -45,6 +46,8 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
   onSelectionRef.current = onSelectionChange;
   const tRef = useRef(t);
   tRef.current = t;
+  const connectionUrlRef = useRef(connectionUrl);
+  connectionUrlRef.current = connectionUrl;
 
   // ---- 입력이 멈추면(400ms) 서버에서 구문/스키마 검사 → 붉은 구불선 마커
   useEffect(() => {
@@ -153,39 +156,79 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
     return () => provider.dispose();
   }, [ready, settings.templates]);
 
-  // ---- 백엔드 자동완성 (테이블/컬럼)
+  // ---- 백엔드 자동완성: 스키마 캐시 기반, 커서 문맥(FROM 뒤 / alias. / 컬럼 자리)에 맞는 후보
   useEffect(() => {
     if (!ready) return;
     const monaco = monacoRef.current;
+    const K = monaco.languages.CompletionItemKind;
+    const kindMap: Record<string, number> = {
+      Table: K.Class,
+      View: K.Interface,
+      Column: K.Field,
+      Schema: K.Module,
+      Database: K.Module,
+      Function: K.Function,
+      Keyword: K.Keyword,
+    };
+
     const provider = monaco.languages.registerCompletionItemProvider('sql', {
-      triggerCharacters: [' ', '.', ':', '$'],
+      triggerCharacters: ['.', ' '],
       provideCompletionItems: async (model: any, position: any) => {
         const word = model.getWordUntilPosition(position);
+        const range = {
+          startLineNumber: position.lineNumber,
+          endLineNumber: position.lineNumber,
+          startColumn: word.startColumn,
+          endColumn: word.endColumn,
+        };
+
+        // 커서가 있는 문장만 서버로 보낸다 (스크립트 전체를 보내지 않음)
+        const full: string = model.getValue();
+        const cursor: number = model.getOffsetAt(position);
+        const stmt = statementAtOffset(full, cursor);
+        const inside = stmt && cursor >= stmt.start && cursor <= stmt.end + 1;
+        const sql = inside ? stmt!.text : full;
+        const relative = inside ? cursor - stmt!.start : cursor;
+        // 서버는 유니코드 문자 단위 오프셋을 쓴다 (UTF-16 코드 유닛 → 문자 수)
+        const offset = Array.from(sql.slice(0, relative)).length;
+
+        const url = connectionUrlRef.current;
         try {
           const res = await fetch('/api/autocomplete', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ prefix: word.word || '', limit: 15 }),
+            body: JSON.stringify({
+              kind: url ? dbKindFromUrl(url) : 'custom',
+              connection_url: url ?? null,
+              sql,
+              offset,
+              limit: 300,
+            }),
           });
-          if (res.ok) {
-            const items = await res.json();
-            const suggestions = items.map((item: any) => ({
-              label: item.label,
-              kind:
-                item.kind === 'Table'
-                  ? monaco.languages.CompletionItemKind.Class
-                  : item.kind === 'Column'
-                  ? monaco.languages.CompletionItemKind.Field
-                  : monaco.languages.CompletionItemKind.Keyword,
-              detail: item.detail,
-              insertText: item.insert_text || item.label,
-            }));
-            return { suggestions };
-          }
+          if (!res.ok) return { suggestions: [] };
+          const items: { label: string; kind: string; detail?: string; insert_text?: string; sort: string }[] = await res.json();
+
+          return {
+            suggestions: items.map((item) => {
+              const isFunction = item.kind === 'Function';
+              const isSchema = item.kind === 'Schema';
+              return {
+                label: item.label,
+                kind: kindMap[item.kind] ?? K.Text,
+                detail: item.detail ?? undefined,
+                insertText: item.insert_text ?? item.label,
+                insertTextRules: isFunction ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet : undefined,
+                sortText: item.sort,
+                filterText: item.label,
+                range,
+                // `HR.` / `e.` 를 넣은 뒤 이어서 후보를 다시 연다
+                command: isSchema ? { id: 'editor.action.triggerSuggest', title: '' } : undefined,
+              };
+            }),
+          };
         } catch {
-          // fetch 실패 시 기본 제안 없음
+          return { suggestions: [] };
         }
-        return { suggestions: [] };
       },
     });
     return () => provider.dispose();

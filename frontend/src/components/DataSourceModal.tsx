@@ -13,6 +13,7 @@ export interface DataSourceInput {
   level: string;
   connection_url: string;
   read_only: boolean;
+  cache_schemas: string[];
 }
 
 type DbType = 'postgres' | 'mysql' | 'mssql' | 'sqlite' | 'oracle';
@@ -46,6 +47,8 @@ interface FormState {
   name: string;
   level: string;
   readOnly: boolean;
+  /** 캐시 대상 스키마 (쉼표 구분 입력) */
+  cacheSchemas: string;
 }
 
 const emptyForm = (type: DbType = 'postgres'): FormState => ({
@@ -62,6 +65,7 @@ const emptyForm = (type: DbType = 'postgres'): FormState => ({
   name: '',
   level: 'local',
   readOnly: false,
+  cacheSchemas: '',
 });
 
 export const detectType = (url: string): DbType =>
@@ -103,6 +107,7 @@ const formFromProfile = (p: ConnectionProfile): FormState => {
     name: p.name,
     level: typeof lv === 'string' ? lv : lv.custom,
     readOnly: p.read_only,
+    cacheSchemas: (p.cache_schemas ?? []).join(', '),
   };
 };
 
@@ -160,6 +165,7 @@ export const DataSourceModal: React.FC<Props> = ({
     level: form.level,
     connection_url: url,
     read_only: form.readOnly,
+    cache_schemas: form.cacheSchemas.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean),
   });
 
   const validate = (): string | null => {
@@ -197,7 +203,7 @@ export const DataSourceModal: React.FC<Props> = ({
 
   const handleDuplicate = async (p: ConnectionProfile) => {
     const res = await onSave(
-      { name: `${p.name} ${t('ds.copySuffix')}`, level: typeof p.environment.level === 'string' ? p.environment.level : p.environment.level.custom, connection_url: p.connection_url, read_only: p.read_only },
+      { name: `${p.name} ${t('ds.copySuffix')}`, level: typeof p.environment.level === 'string' ? p.environment.level : p.environment.level.custom, connection_url: p.connection_url, read_only: p.read_only, cache_schemas: p.cache_schemas ?? [] },
       null,
     );
     if (typeof res !== 'string') select(res);
@@ -368,6 +374,16 @@ export const DataSourceModal: React.FC<Props> = ({
               <div className="pt-3 border-t border-jb-border space-y-3">
                 <div className="text-[11px] font-semibold">{t('ds.saveSection')}</div>
                 <input value={form.name} onChange={(e) => set('name', e.target.value)} className={inputCls} placeholder={t('ds.name')} />
+                <div>
+                  <label className={labelCls}>{t('ds.cacheSchemas')}</label>
+                  <input
+                    value={form.cacheSchemas}
+                    onChange={(e) => set('cacheSchemas', e.target.value)}
+                    className={inputCls}
+                    placeholder="HR, SCOTT"
+                  />
+                  <p className="mt-1 text-[10px] text-jb-muted leading-relaxed">{t('ds.cacheSchemasHint')}</p>
+                </div>
                 <div className="flex items-center justify-between">
                   <div className="flex items-center space-x-1.5">
                     <span className="text-[10px] text-jb-muted uppercase tracking-wider mr-1">{t('ds.environment')}</span>

@@ -11,6 +11,7 @@ import {
   Server,
   Pencil,
   Eye,
+  Archive,
   Loader2,
   AlertCircle,
 } from 'lucide-react';
@@ -25,6 +26,9 @@ interface SidebarProps {
   onTableDoubleClick: (tableName: string) => void;
   onAddConnection: () => void;
   onEditConnection: (conn: ConnectionProfile) => void;
+  /** 스키마 캐시가 바뀌면 증가 (트리 다시 읽기) */
+  reloadToken: number;
+  onOpenCacheManager: () => void;
 }
 
 /* ------------------------------------------------------------------ 스키마 트리 데이터 */
@@ -37,6 +41,8 @@ interface TreeTable {
 interface TreeSchema {
   name: string;
   tables: TreeTable[];
+  error?: string | null;
+  loaded_at_ms?: number;
 }
 interface TreeColumn {
   name: string;
@@ -184,11 +190,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onTableDoubleClick,
   onAddConnection,
   onEditConnection,
+  reloadToken,
+  onOpenCacheManager,
 }) => {
   const { t } = useI18n();
   const [trees, setTrees] = useState<Record<string, TreeState>>({});
   const [columns, setColumns] = useState<Record<string, ColumnState>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [refreshing, setRefreshing] = useState(false);
+  const lastToken = useRef(reloadToken);
 
   const conn = currentConnection;
   const key = conn ? cacheKeyOf(conn) : null;
@@ -204,9 +214,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return res.json();
   };
 
-  const loadTree = async (c: ConnectionProfile) => {
+  // quiet=true 면 기존 트리를 보여 둔 채 백그라운드로 다시 읽는다
+  const loadTree = async (c: ConnectionProfile, quiet = false) => {
     const k = cacheKeyOf(c);
-    setTrees((prev) => ({ ...prev, [k]: { status: 'loading' } }));
+    if (!quiet) setTrees((prev) => ({ ...prev, [k]: { status: 'loading' } }));
     try {
       const data = await post<{ schemas: TreeSchema[]; error: string | null }>('/api/schema/tree', {
         kind: dbKindFromUrl(c.connection_url),
@@ -222,15 +233,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   // 선택된 접속이 바뀌면(또는 접속 정보가 수정되면) 해당 접속의 트리를 불러온다. 이미 불러온 접속은 캐시를 재사용.
+  // 스키마 캐시가 바뀌면(reloadToken) 서버 캐시에서 다시 읽는다.
   useEffect(() => {
-    if (conn && !trees[cacheKeyOf(conn)]) loadTree(conn);
+    if (!conn) return;
+    if (!trees[cacheKeyOf(conn)]) loadTree(conn);
+    else if (reloadToken !== lastToken.current) loadTree(conn, true);
+    lastToken.current = reloadToken;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
+  }, [key, reloadToken]);
 
-  const refresh = () => {
+  // 새로고침: 대상 스키마를 DB 에서 다시 읽어 캐시를 갱신한 뒤 트리를 갱신
+  const refresh = async () => {
     if (!conn || !key) return;
-    setColumns((prev) => Object.fromEntries(Object.entries(prev).filter(([k]) => !k.startsWith(`${key}|`))));
-    loadTree(conn);
+    setRefreshing(true);
+    try {
+      await post('/api/cache/refresh', { kind: dbKindFromUrl(conn.connection_url), connection_url: conn.connection_url });
+      setColumns((prev) => Object.fromEntries(Object.entries(prev).filter(([k]) => !k.startsWith(`${key}|`))));
+      await loadTree(conn, true);
+    } catch (err) {
+      setTrees((prev) => ({ ...prev, [key]: { status: 'error', error: String(err) } }));
+    } finally {
+      setRefreshing(false);
+    }
   };
 
   const toggle = (nodeId: string) => setExpanded((prev) => ({ ...prev, [nodeId]: !prev[nodeId] }));
@@ -345,8 +369,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button title={t('sidebar.addDataSource')} onClick={onAddConnection} className="p-1 hover:text-jb-text hover:bg-jb-hover rounded">
             <Plus className="w-3.5 h-3.5" />
           </button>
-          <button title={t('sidebar.refresh')} onClick={refresh} disabled={!conn} className="p-1 hover:text-jb-text hover:bg-jb-hover rounded disabled:opacity-40">
-            <RefreshCw className={`w-3.5 h-3.5 ${tree?.status === 'loading' ? 'animate-spin' : ''}`} />
+          <button title={t('sidebar.cacheManager')} onClick={onOpenCacheManager} disabled={!conn} className="p-1 hover:text-jb-text hover:bg-jb-hover rounded disabled:opacity-40">
+            <Archive className="w-3.5 h-3.5" />
+          </button>
+          <button title={t('sidebar.refresh')} onClick={refresh} disabled={!conn || refreshing} className="p-1 hover:text-jb-text hover:bg-jb-hover rounded disabled:opacity-40">
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing || tree?.status === 'loading' ? 'animate-spin' : ''}`} />
           </button>
         </div>
       </div>
@@ -427,8 +454,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         >
                           {isOpen(schemaId) ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
                           <Folder className="w-3.5 h-3.5 text-amber-500/80" />
-                          <span className="font-medium text-jb-text">{sch.name}</span>
+                          <span
+                            className="font-medium text-jb-text"
+                            title={sch.loaded_at_ms ? t('tree.cachedAt', { time: new Date(sch.loaded_at_ms).toLocaleString() }) : undefined}
+                          >
+                            {sch.name}
+                          </span>
+                          {sch.error && <AlertCircle className="w-3 h-3 text-red-400 shrink-0" />}
                         </div>
+                        {isOpen(schemaId) && sch.error && (
+                          <div className="ml-6 mt-0.5 text-[10px] text-red-400 break-words">{sch.error}</div>
+                        )}
+                        {isOpen(schemaId) && !sch.error && sch.tables.length === 0 && (
+                          <div className="ml-6 mt-0.5 text-[10px] text-jb-muted">{t('tree.noObjects')}</div>
+                        )}
                         {isOpen(schemaId) && (
                           <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">
                             {renderFolder(`${schemaId}|tables`, t('tree.tables'), 'text-blue-400/80', sch.tables.filter((x) => !x.is_view))}
