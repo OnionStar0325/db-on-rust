@@ -177,6 +177,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
             connection_url: demo_url.clone(),
             read_only: false,
             cache_schemas: vec![],
+            shared_cache: None,
             secret_missing: false,
             group: None,
         },
@@ -187,6 +188,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
             connection_url: "mssql://localhost:1433/db".to_string(),
             read_only: false,
             cache_schemas: vec![],
+            shared_cache: None,
             secret_missing: false,
             group: None,
         },
@@ -197,6 +199,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
             connection_url: "postgres://prod-db:5432/main".to_string(),
             read_only: false,
             cache_schemas: vec![],
+            shared_cache: None,
             secret_missing: false,
             group: None,
         },
@@ -207,6 +210,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
             connection_url: "mysql://staging:3306/app".to_string(),
             read_only: false,
             cache_schemas: vec![],
+            shared_cache: None,
             secret_missing: false,
             group: None,
         },
@@ -217,6 +221,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
             connection_url: "oracle://localhost:1521/xe".to_string(),
             read_only: false,
             cache_schemas: vec![],
+            shared_cache: None,
             secret_missing: false,
             group: None,
         },
@@ -308,6 +313,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
         .route("/api/schema/tree", post(cache::schema_tree))
         .route("/api/schema/columns", post(cache::schema_columns))
         .route("/api/schema/routine-source", post(cache::routine_source))
+        .route("/api/schema/routine-cache-update", post(cache::routine_cache_update))
         .route("/api/cache/status", post(cache::cache_status))
         .route("/api/cache/schemas", post(cache::available_schemas))
         .route("/api/cache/refresh", post(cache::cache_refresh))
@@ -343,6 +349,9 @@ pub(crate) struct ProfileInput {
     /// 소속 그룹 이름 (비우면 미분류)
     #[serde(default)]
     group: Option<String>,
+    /// 공용 캐시 이름 (비우면 로컬 캐시)
+    #[serde(default)]
+    shared_cache: Option<String>,
 }
 
 pub(crate) fn build_profile(id: String, input: ProfileInput) -> Result<ConnectionProfile, (StatusCode, String)> {
@@ -364,6 +373,7 @@ pub(crate) fn build_profile(id: String, input: ProfileInput) -> Result<Connectio
         read_only: input.read_only,
         secret_missing: false,
         group: input.group.as_deref().map(str::trim).filter(|g| !g.is_empty()).map(String::from),
+        shared_cache: input.shared_cache.as_deref().map(str::trim).filter(|g| !g.is_empty()).map(String::from),
         cache_schemas: {
             // 공백 제거, 빈 값/대소문자 무시 중복 제거 (입력 순서 유지)
             let mut seen = std::collections::HashSet::new();

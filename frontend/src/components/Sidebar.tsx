@@ -87,7 +87,7 @@ type TreeState = { status: 'loading' } | { status: 'ok'; schemas: TreeSchema[] }
 type ColumnState = { status: 'loading' } | { status: 'ok'; columns: TreeColumn[] } | { status: 'error'; error: string };
 
 /** 접속이 바뀌거나 URL 이 수정되면 다른 캐시 키가 되어 자동으로 새로 조회된다. */
-const cacheKeyOf = (c: ConnectionProfile) => `${c.id}|${c.connection_url}`;
+const cacheKeyOf = (c: ConnectionProfile) => `${c.id}|${c.connection_url}|${c.shared_cache ?? ''}`;
 
 const envLabel = (c: ConnectionProfile) =>
   typeof c.environment.level === 'string' ? c.environment.level.toUpperCase() : 'CUSTOM';

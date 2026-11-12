@@ -85,4 +85,8 @@ pub struct ConnectionProfile {
     /// 소속 그룹 이름 (None = 미분류). 그룹의 순서는 서버가 따로 관리한다.
     #[serde(default)]
     pub group: Option<String>,
+    /// 공용 캐시 이름 (None = 이 접속 전용 로컬 캐시). 같은 이름을 지정한 접속끼리 하나의 캐시 영역을 쓰고,
+    /// 그 안에서 스키마 이름이 같은 캐시 정보를 함께 참조한다.
+    #[serde(default)]
+    pub shared_cache: Option<String>,
 }

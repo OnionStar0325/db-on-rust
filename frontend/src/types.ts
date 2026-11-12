@@ -20,6 +20,8 @@ export interface ConnectionProfile {
   secret_missing?: boolean;
   /** 소속 그룹 (없으면 미분류) */
   group?: string | null;
+  /** 공용 캐시 이름 (없으면 이 접속 전용 로컬 캐시) */
+  shared_cache?: string | null;
 }
 
 export interface ColumnMeta {

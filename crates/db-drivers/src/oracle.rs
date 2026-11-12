@@ -874,8 +874,9 @@ mod native {
             task::spawn_blocking(move || {
                 let guard = lock(&conn)?;
                 let rows = guard
-                    .query_as::<(String, String, String)>(
-                        "SELECT object_name, object_type, status FROM all_objects \
+                    .query_as::<(String, String, String, Option<String>)>(
+                        "SELECT object_name, object_type, status, TO_CHAR(last_ddl_time, 'YYYY-MM-DD\"T\"HH24:MI:SS') \
+                           FROM all_objects \
                           WHERE owner = :1 AND object_type IN ('PROCEDURE', 'FUNCTION') \
                           ORDER BY object_name",
                         &[&schema],
@@ -922,7 +923,8 @@ mod native {
 
                 Ok(objects
                     .into_iter()
-                    .map(|(name, kind, status)| RoutineMeta {
+                    .map(|(name, kind, status, last_ddl)| RoutineMeta {
+                        last_ddl,
                         params: Some(params.remove(&name).unwrap_or_default()),
                         schema: schema.clone(),
                         name,

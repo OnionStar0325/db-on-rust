@@ -637,7 +637,7 @@ mod tests {
     }
 
     fn routine(schema: &str, name: &str, is_function: bool, params: Vec<db_core::RoutineParam>) -> CachedRoutine {
-        CachedRoutine { name: name.into(), schema: schema.into(), is_function, valid: true, params: Some(params) }
+        CachedRoutine { name: name.into(), schema: schema.into(), is_function, valid: true, params: Some(params), last_ddl: None, source: None }
     }
 
     fn syn(owner: &str, name: &str, target_owner: &str, target_name: &str) -> db_core::SynonymMeta {

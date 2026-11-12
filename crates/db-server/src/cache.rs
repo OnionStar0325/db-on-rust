@@ -4,12 +4,16 @@
 //!   프로시저/함수(드라이버가 지원하는 경우, 현재 Oracle)를 메모리에 적재한다.
 //!   지정이 없으면 드라이버가 알려 주는 스키마 전체를 대상으로 한다(자동).
 //! - 사이드바 트리, 컬럼 조회, 구문 검사, 그리드 편집(PK)이 모두 이 캐시를 사용한다.
-//! - 자동 만료는 없다. 스키마 단위로 갱신(refresh)/삭제(clear)한다.
+//! - 자동 만료는 없다. 스키마 단위로 갱신(refresh)/삭제(clear)한다. DDL 을 실행하면 프론트가 갱신을 요청한다.
+//! - 캐시 영역: 기본은 접속(비밀번호를 뺀 URL)마다 하나(로컬 캐시). 프로필에 공용 캐시 이름을 지정하면
+//!   같은 이름의 접속들이 영역 하나(`shared:<이름>`)를 함께 쓰고, 스키마 이름이 같은 캐시 정보를 공유한다.
+//! - 프로시저/함수는 정의(소스)도 캐시한다: 처음 열 때 저장하고, 다음에 열 때 DB 정의와 비교한다.
 
 use axum::extract::{Json, State};
 use db_core::{DatabaseKind, DbError, RoutineMeta, RoutineParam, SchemaProvider, SynonymMeta, TableMeta};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -44,6 +48,12 @@ pub struct CachedRoutine {
     /// None: 드라이버가 알려 주지 않았거나 파라미터가 생기기 전에 저장된 캐시
     #[serde(default)]
     pub params: Option<Vec<RoutineParam>>,
+    /// 마지막 DDL 시각 (DB 값). 갱신 때 같으면 캐시된 정의를 유지한다
+    #[serde(default)]
+    pub last_ddl: Option<String>,
+    /// 캐시된 정의 (`CREATE OR REPLACE ...`). 처음 열 때 저장된다
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -71,6 +81,40 @@ pub type CacheStore = Arc<Mutex<HashMap<String, ConnCache>>>;
 /// 캐시/파일 키. 비밀번호를 뺀 URL 이라 비밀번호가 바뀌어도 같은 접속의 캐시로 취급한다.
 pub fn ukey(url: &str) -> String {
     crate::store::split_secret(url).0
+}
+
+const SHARED_PREFIX: &str = "shared:";
+
+/// 공용 캐시 영역 키
+pub fn shared_key(name: &str) -> String {
+    format!("{SHARED_PREFIX}{}", name.trim())
+}
+
+/// 공용 캐시 영역 키(또는 파일의 connection_id)에서 이름을 꺼낸다
+pub fn shared_name(key: &str) -> Option<&str> {
+    key.strip_prefix(SHARED_PREFIX)
+}
+
+/// 접속이 쓰는 캐시 영역 키: 프로필에 공용 캐시 이름이 있으면 `shared:<이름>`, 아니면 로컬(비밀번호를 뺀 URL)
+pub fn area_key(state: &AppState, url: &str) -> String {
+    let key = ukey(url);
+    let shared = state
+        .profiles
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|p| ukey(&p.connection_url) == key)
+        .and_then(|p| p.shared_cache.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(shared_key));
+    shared.unwrap_or(key)
+}
+
+/// 공용 캐시 파일 id: 파일 이름에 쓸 수 있는 글자 + 이름 해시 (특수문자만 다른 이름끼리 겹치지 않도록)
+fn shared_file_id(key: &str) -> String {
+    let name = shared_name(key).unwrap_or(key);
+    let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    name.hash(&mut h);
+    format!("shared-{safe}-{:08x}", h.finish() as u32)
 }
 
 fn now_ms() -> u64 {
@@ -150,7 +194,15 @@ fn convert(tables: Vec<TableMeta>) -> Vec<CachedTable> {
 fn convert_routines(routines: Vec<RoutineMeta>) -> Vec<CachedRoutine> {
     let mut out: Vec<CachedRoutine> = routines
         .into_iter()
-        .map(|r| CachedRoutine { name: r.name, schema: r.schema, is_function: r.is_function, valid: r.valid, params: r.params })
+        .map(|r| CachedRoutine {
+            name: r.name,
+            schema: r.schema,
+            is_function: r.is_function,
+            valid: r.valid,
+            params: r.params,
+            last_ddl: r.last_ddl,
+            source: None,
+        })
         .collect();
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     out
@@ -159,27 +211,51 @@ fn convert_routines(routines: Vec<RoutineMeta>) -> Vec<CachedRoutine> {
 /// 한 스키마를 DB 에서 다시 읽어 캐시에 저장한다. 실패하면 이전 내용은 유지하고 오류만 기록한다.
 pub async fn refresh_schema(state: &AppState, kind: DatabaseKind, url: &str, schema: &str) -> SchemaEntry {
     let schema = norm(kind, schema);
-    state
-        .cache
-        .lock()
-        .unwrap()
-        .entry(ukey(url))
-        .or_default()
-        .loading
-        .insert(schema.clone());
+    let key = area_key(state, url);
+    // 이전에 캐시된 정의: 이름 → (마지막 DDL 시각, 정의)
+    let prev_sources: HashMap<String, (Option<String>, String)> = {
+        let mut store = state.cache.lock().unwrap();
+        let conn = store.entry(key.clone()).or_default();
+        conn.loading.insert(schema.clone());
+        conn.schemas
+            .get(&schema)
+            .and_then(|e| e.routines.as_ref())
+            .map(|rs| {
+                rs.iter()
+                    .filter_map(|r| r.source.clone().map(|s| (r.name.clone(), (r.last_ddl.clone(), s))))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
 
     let loaded = tokio::time::timeout(LOAD_TIMEOUT, async {
         let mut provider = provider_for(state, kind, url).await?;
         let tables = provider.get_schema_objects(&schema).await?;
         // 프로시저/함수/시노님을 못 읽어도 테이블 캐시는 살린다 (오류는 기록)
-        let routines = provider.get_routines(&schema).await;
+        let routines = match provider.get_routines(&schema).await {
+            Ok(list) => {
+                let mut out = convert_routines(list);
+                // 정의가 캐시된 루틴: DDL 시각이 같으면 그대로, 바뀌었으면 DB 에서 다시 읽는다
+                for r in &mut out {
+                    if let Some((ddl, src)) = prev_sources.get(&r.name) {
+                        r.source = if r.last_ddl.is_some() && *ddl == r.last_ddl {
+                            Some(src.clone())
+                        } else {
+                            provider.get_routine_source(&r.schema, &r.name, r.is_function).await.ok()
+                        };
+                    }
+                }
+                Ok(out)
+            }
+            Err(e) => Err(e),
+        };
         let synonyms = provider.get_synonyms(&schema).await;
         Ok::<_, DbError>((tables, routines, synonyms))
     })
     .await;
 
     let mut store = state.cache.lock().unwrap();
-    let conn = store.entry(ukey(url)).or_default();
+    let conn = store.entry(key).or_default();
     conn.loading.remove(&schema);
 
     let previous = conn.schemas.get(&schema).cloned();
@@ -187,7 +263,7 @@ pub async fn refresh_schema(state: &AppState, kind: DatabaseKind, url: &str, sch
         Ok(Ok((tables, routines, synonyms))) => {
             let mut errors = Vec::new();
             let routines = match routines {
-                Ok(r) => Some(convert_routines(r)),
+                Ok(r) => Some(r),
                 Err(e) => {
                     errors.push(format!("procedures/functions: {e}"));
                     previous.as_ref().and_then(|p| p.routines.clone())
@@ -227,10 +303,12 @@ pub async fn refresh_schema(state: &AppState, kind: DatabaseKind, url: &str, sch
 /// 대상 스키마 중 아직 적재되지 않은 것을 적재한다. 대상 목록을 돌려준다.
 pub async fn ensure_loaded(state: &AppState, kind: DatabaseKind, url: &str) -> Result<Vec<String>, DbError> {
     let targets = resolve_targets(state, kind, url).await?;
+    let key = area_key(state, url);
     for schema in &targets {
+        // 공용 캐시: 같은 이름의 스키마를 다른 접속이 이미 적재했으면 그대로 쓴다
         let missing = {
             let store = state.cache.lock().unwrap();
-            match store.get(&ukey(url)).and_then(|c| c.schemas.get(schema)) {
+            match store.get(&key).and_then(|c| c.schemas.get(schema)) {
                 None => true,
                 // 이전 시도가 실패했고 내용이 없으면 다시 시도
                 Some(e) if e.error.is_some() && e.tables.is_empty() => true,
@@ -253,9 +331,10 @@ pub async fn ensure_loaded(state: &AppState, kind: DatabaseKind, url: &str) -> R
 
 /// 구문 검사용 스키마 맵. 캐시가 비어 있으면 백그라운드로 적재를 시작하고 None.
 pub fn schema_for_validation(state: &AppState, kind: DatabaseKind, url: &str) -> Option<validate::Schema> {
+    let key = area_key(state, url);
     let (schema, any_loading) = {
         let store = state.cache.lock().unwrap();
-        let Some(conn) = store.get(&ukey(url)) else {
+        let Some(conn) = store.get(&key) else {
             drop(store);
             spawn_background_load(state, kind, url);
             return None;
@@ -282,9 +361,10 @@ pub fn schema_for_validation(state: &AppState, kind: DatabaseKind, url: &str) ->
 
 fn spawn_background_load(state: &AppState, kind: DatabaseKind, url: &str) {
     // 이미 적재 중이면 중복 시작하지 않는다
+    let key = area_key(state, url);
     {
         let mut store = state.cache.lock().unwrap();
-        let conn = store.entry(ukey(url)).or_default();
+        let conn = store.entry(key.clone()).or_default();
         if !conn.loading.is_empty() {
             return;
         }
@@ -294,7 +374,7 @@ fn spawn_background_load(state: &AppState, kind: DatabaseKind, url: &str) {
     let url = url.to_string();
     tokio::spawn(async move {
         let _ = ensure_loaded(&state, kind, &url).await;
-        if let Some(c) = state.cache.lock().unwrap().get_mut(&ukey(&url)) {
+        if let Some(c) = state.cache.lock().unwrap().get_mut(&key) {
             c.loading.remove("*");
         }
     });
@@ -303,7 +383,8 @@ fn spawn_background_load(state: &AppState, kind: DatabaseKind, url: &str) {
 /// 캐시에서 테이블의 키 컬럼을 찾는다 (없으면 None → 호출자가 DB 에 직접 조회)
 pub fn cached_primary_keys(state: &AppState, url: &str, schema: Option<&str>, table: &str) -> Option<Vec<String>> {
     let store = state.cache.lock().unwrap();
-    let conn = store.get(&ukey(url))?;
+    let key = area_key(state, url);
+    let conn = store.get(&key)?;
     let matches = |t: &CachedTable| t.name == table || t.name.eq_ignore_ascii_case(table);
     let found = conn
         .schemas
@@ -347,13 +428,16 @@ pub struct CacheStatus {
     pub configured: Vec<String>,
     /// 지정이 없어 전체를 자동으로 캐싱하는 중인지
     pub auto: bool,
+    /// 공용 캐시를 쓰면 그 이름 (None = 로컬 캐시)
+    pub shared_cache: Option<String>,
     pub schemas: Vec<StatusItem>,
 }
 
 fn status_of(state: &AppState, kind: DatabaseKind, url: &str) -> CacheStatus {
     let configured = configured(state, kind, url);
+    let key = area_key(state, url);
     let store = state.cache.lock().unwrap();
-    let conn = store.get(&ukey(url));
+    let conn = store.get(&key);
 
     // 지정된 스키마는 적재 여부와 관계없이 모두 표시, 자동 모드는 적재된 것만
     let names: Vec<String> = if configured.is_empty() {
@@ -380,7 +464,7 @@ fn status_of(state: &AppState, kind: DatabaseKind, url: &str) -> CacheStatus {
             }
         })
         .collect();
-    CacheStatus { auto: configured.is_empty(), configured, schemas }
+    CacheStatus { auto: configured.is_empty(), configured, schemas, shared_cache: shared_name(&key).map(String::from) }
 }
 
 pub async fn cache_status(State(state): State<AppState>, Json(req): Json<CacheRequest>) -> Json<CacheStatus> {
@@ -421,18 +505,19 @@ pub async fn cache_refresh(State(state): State<AppState>, Json(req): Json<CacheR
 
 /// 캐시를 삭제한다 (지정 스키마만, 생략 시 해당 접속 전체).
 pub async fn cache_clear(State(state): State<AppState>, Json(req): Json<CacheRequest>) -> Json<CacheStatus> {
+    let key = area_key(&state, &req.connection_url);
     {
         let mut store = state.cache.lock().unwrap();
         match &req.schemas {
             Some(list) if !list.is_empty() => {
-                if let Some(conn) = store.get_mut(&ukey(&req.connection_url)) {
+                if let Some(conn) = store.get_mut(&key) {
                     for s in dedup_norm(req.kind, list.clone()) {
                         conn.schemas.remove(&s);
                     }
                 }
             }
             _ => {
-                store.remove(&ukey(&req.connection_url));
+                store.remove(&key);
             }
         }
     }
@@ -481,8 +566,9 @@ pub async fn schema_tree(State(state): State<AppState>, Json(req): Json<CacheReq
         Ok(t) => t,
         Err(e) => return Json(SchemaTreeResponse { schemas: vec![], error: Some(e.to_string()) }),
     };
+    let key = area_key(&state, &req.connection_url);
     let store = state.cache.lock().unwrap();
-    let conn = store.get(&ukey(&req.connection_url));
+    let conn = store.get(&key);
     let schemas = targets
         .into_iter()
         .map(|name| {
@@ -535,23 +621,125 @@ pub struct RoutineSourceRequest {
     pub is_function: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Default)]
 pub struct RoutineSourceResponse {
+    /// 탭에 표시할 정의 (DB 값, DB 를 읽지 못하면 캐시 값)
     source: Option<String>,
+    /// DB 정의와 캐시된 정의가 다를 때 캐시 값 (같거나 캐시가 없으면 None)
+    cached_source: Option<String>,
+    /// DB 정의가 캐시와 다름 → 캐시를 갱신할지 사용자에게 묻는다
+    differs: bool,
+    /// DB 를 읽지 못해 캐시된 정의를 돌려줬음
+    from_cache: bool,
     error: Option<String>,
 }
 
-/// 프로시저/함수 정의 (항상 DB 에서 읽는다: 캐시 이후 바뀌었을 수 있음)
+/// 비교용 정규화: 줄 끝 공백/CRLF 차이와 앞뒤 빈 줄은 무시
+fn same_source(a: &str, b: &str) -> bool {
+    let n = |s: &str| s.lines().map(str::trim_end).collect::<Vec<_>>().join("\n").trim().to_string();
+    n(a) == n(b)
+}
+
+/// 캐시된 루틴을 찾아 바꾼다 (없으면 None)
+fn with_cached_routine<R>(
+    state: &AppState,
+    kind: DatabaseKind,
+    url: &str,
+    schema: &str,
+    name: &str,
+    f: impl FnOnce(&mut CachedRoutine) -> R,
+) -> Option<R> {
+    let key = area_key(state, url);
+    let mut store = state.cache.lock().unwrap();
+    let r = store
+        .get_mut(&key)?
+        .schemas
+        .get_mut(&norm(kind, schema))?
+        .routines
+        .as_mut()?
+        .iter_mut()
+        .find(|r| r.name == name)?;
+    Some(f(r))
+}
+
+/// 프로시저/함수 정의. 항상 DB 에서 읽고 캐시된 정의와 비교한다.
+/// - 캐시에 정의가 없으면 DB 정의를 캐시에 저장한다.
+/// - 다르면 `differs` 로 알리고 캐시는 그대로 둔다 (사용자가 확인하면 routine-cache-update 로 갱신).
+/// - DB 를 읽지 못하면 캐시된 정의가 있을 때 그것을 돌려준다.
 pub async fn routine_source(State(state): State<AppState>, Json(req): Json<RoutineSourceRequest>) -> Json<RoutineSourceResponse> {
     let work = async {
         let mut provider = provider_for(&state, req.kind, &req.connection_url).await?;
         provider.get_routine_source(&req.schema, &req.name, req.is_function).await
     };
-    match tokio::time::timeout(Duration::from_secs(30), work).await {
-        Ok(Ok(source)) => Json(RoutineSourceResponse { source: Some(source), error: None }),
-        Ok(Err(e)) => Json(RoutineSourceResponse { source: None, error: Some(e.to_string()) }),
-        Err(_) => Json(RoutineSourceResponse { source: None, error: Some("timeout (30s)".to_string()) }),
+    let db = match tokio::time::timeout(Duration::from_secs(30), work).await {
+        Ok(r) => r.map_err(|e| e.to_string()),
+        Err(_) => Err("timeout (30s)".to_string()),
+    };
+    let url = &req.connection_url;
+    match db {
+        Ok(source) => {
+            let mut stored = false;
+            let cached = with_cached_routine(&state, req.kind, url, &req.schema, &req.name, |r| match &r.source {
+                None => {
+                    r.source = Some(source.clone());
+                    stored = true;
+                    None
+                }
+                Some(c) if same_source(c, &source) => None,
+                Some(c) => Some(c.clone()),
+            })
+            .flatten();
+            if stored {
+                persist_cache(&state, url);
+            }
+            Json(RoutineSourceResponse { differs: cached.is_some(), cached_source: cached, source: Some(source), ..Default::default() })
+        }
+        Err(e) => {
+            let cached = with_cached_routine(&state, req.kind, url, &req.schema, &req.name, |r| r.source.clone()).flatten();
+            Json(RoutineSourceResponse { from_cache: cached.is_some(), source: cached, error: Some(e), ..Default::default() })
+        }
     }
+}
+
+#[derive(Serialize)]
+pub struct RoutineCacheUpdateResponse {
+    ok: bool,
+    error: Option<String>,
+}
+
+/// 루틴 하나의 캐시(파라미터/상태/DDL 시각/정의)를 DB 기준으로 갱신한다. DB 에 없으면 캐시에서 뺀다.
+pub async fn routine_cache_update(State(state): State<AppState>, Json(req): Json<RoutineSourceRequest>) -> Json<RoutineCacheUpdateResponse> {
+    let schema = norm(req.kind, &req.schema);
+    let work = async {
+        let mut provider = provider_for(&state, req.kind, &req.connection_url).await?;
+        let meta = provider.get_routines(&schema).await?.into_iter().find(|r| r.name == req.name);
+        let source = match &meta {
+            Some(m) => Some(provider.get_routine_source(&m.schema, &m.name, m.is_function).await?),
+            None => None,
+        };
+        Ok::<_, DbError>((meta, source))
+    };
+    let (meta, source) = match tokio::time::timeout(Duration::from_secs(30), work).await {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => return Json(RoutineCacheUpdateResponse { ok: false, error: Some(e.to_string()) }),
+        Err(_) => return Json(RoutineCacheUpdateResponse { ok: false, error: Some("timeout (30s)".to_string()) }),
+    };
+    {
+        let key = area_key(&state, &req.connection_url);
+        let mut store = state.cache.lock().unwrap();
+        let Some(routines) = store.get_mut(&key).and_then(|c| c.schemas.get_mut(&schema)).and_then(|e| e.routines.as_mut()) else {
+            return Json(RoutineCacheUpdateResponse { ok: false, error: Some(format!("{schema} is not cached")) });
+        };
+        routines.retain(|r| r.name != req.name);
+        if let Some(m) = meta {
+            let mut r = convert_routines(vec![m]).remove(0);
+            r.source = source;
+            routines.push(r);
+            routines.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        }
+    }
+    persist_cache(&state, &req.connection_url);
+    Json(RoutineCacheUpdateResponse { ok: true, error: None })
 }
 
 #[derive(Deserialize)]
@@ -570,9 +758,10 @@ pub struct ColumnsResponse {
 
 /// 테이블 컬럼: 캐시에 있으면 DB 접속 없이 즉시 응답, 없으면 DB 에서 직접 조회
 pub async fn schema_columns(State(state): State<AppState>, Json(req): Json<ColumnsRequest>) -> Json<ColumnsResponse> {
+    let key = area_key(&state, &req.connection_url);
     {
         let store = state.cache.lock().unwrap();
-        if let Some(conn) = store.get(&ukey(&req.connection_url)) {
+        if let Some(conn) = store.get(&key) {
             let hit = conn
                 .schemas
                 .values()
@@ -621,7 +810,8 @@ fn kind_of_url(url: &str) -> DatabaseKind {
 pub fn prune(state: &AppState, profile: &db_core::ConnectionProfile) {
     let kind = kind_of_url(&profile.connection_url);
     let keep = dedup_norm(kind, profile.cache_schemas.clone());
-    if keep.is_empty() {
+    // 공용 캐시는 다른 접속의 스키마도 들어 있으므로 정리하지 않는다
+    if keep.is_empty() || profile.shared_cache.as_deref().is_some_and(|n| !n.trim().is_empty()) {
         return;
     }
     if let Some(conn) = state.cache.lock().unwrap().get_mut(&ukey(&profile.connection_url)) {
@@ -630,7 +820,7 @@ pub fn prune(state: &AppState, profile: &db_core::ConnectionProfile) {
     persist_cache(state, &profile.connection_url);
 }
 
-/// 접속(URL) 전체 캐시 삭제
+/// 접속(URL) 전체 캐시 삭제 (로컬 캐시만. 공용 캐시는 다른 접속이 쓰므로 그대로 둔다)
 pub fn drop_connection(state: &AppState, url: &str) {
     state.cache.lock().unwrap().remove(&ukey(url));
 }
@@ -642,9 +832,10 @@ pub fn with_schemas<R>(
     url: &str,
     f: impl FnOnce(&BTreeMap<String, SchemaEntry>) -> R,
 ) -> R {
+    let key = area_key(state, url);
     {
         let store = state.cache.lock().unwrap();
-        if let Some(conn) = store.get(&ukey(url)) {
+        if let Some(conn) = store.get(&key) {
             if conn.schemas.values().any(|e| !e.tables.is_empty()) {
                 return f(&conn.schemas);
             }
@@ -662,18 +853,25 @@ fn profile_id_for(state: &AppState, url: &str) -> Option<String> {
     state.profiles.lock().unwrap().iter().find(|p| ukey(&p.connection_url) == key).map(|p| p.id.clone())
 }
 
-/// 이 접속의 캐시를 파일에 저장한다 (캐시가 비었으면 파일 삭제). 저장이 꺼져 있으면 아무 것도 하지 않는다.
+/// 이 접속의 캐시 영역을 파일에 저장한다 (캐시가 비었으면 파일 삭제). 저장이 꺼져 있으면 아무 것도 하지 않는다.
+/// 로컬 캐시는 프로필 id 파일, 공용 캐시는 `shared-<이름>-<해시>` 파일 (파일 안의 connection_id 는 `shared:<이름>`).
 pub fn persist_cache(state: &AppState, url: &str) {
     let Some(store) = &state.store else { return };
-    let Some(id) = profile_id_for(state, url) else { return };
-    let snapshot = state.cache.lock().unwrap().get(&ukey(url)).map(|c| c.schemas.clone());
+    let key = area_key(state, url);
+    let (file_id, owner) = if shared_name(&key).is_some() {
+        (shared_file_id(&key), key.clone())
+    } else {
+        let Some(id) = profile_id_for(state, url) else { return };
+        (id.clone(), id)
+    };
+    let snapshot = state.cache.lock().unwrap().get(&key).map(|c| c.schemas.clone());
     match snapshot {
         Some(schemas) if !schemas.is_empty() => {
-            if let Err(e) = store.save_cache(&id, &schemas) {
+            if let Err(e) = store.save_cache_as(&file_id, &owner, &schemas) {
                 eprintln!("warning: could not save the schema cache: {e}");
             }
         }
-        _ => store.delete_cache(&id),
+        _ => store.delete_cache(&file_id),
     }
 }
 
@@ -683,8 +881,122 @@ pub fn load_persisted(state: &AppState) {
     let profiles = state.profiles.lock().unwrap().clone();
     let mut cache = state.cache.lock().unwrap();
     for p in profiles {
-        if let Some(schemas) = store.load_cache(&p.id) {
-            cache.entry(ukey(&p.connection_url)).or_default().schemas = schemas;
+        match p.shared_cache.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+            Some(name) => {
+                let key = shared_key(name);
+                if !cache.contains_key(&key) {
+                    if let Some(schemas) = store.load_cache(&shared_file_id(&key)) {
+                        cache.entry(key).or_default().schemas = schemas;
+                    }
+                }
+            }
+            None => {
+                if let Some(schemas) = store.load_cache(&p.id) {
+                    cache.entry(ukey(&p.connection_url)).or_default().schemas = schemas;
+                }
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_keys_and_file_ids() {
+        assert_eq!(shared_key(" HR-ALL "), "shared:HR-ALL");
+        assert_eq!(shared_name("shared:HR-ALL"), Some("HR-ALL"));
+        assert_eq!(shared_name("oracle://u@h/x"), None);
+        let a = shared_file_id("shared:a/b");
+        let b = shared_file_id("shared:a?b");
+        assert!(a.starts_with("shared-a_b-") && b.starts_with("shared-a_b-"));
+        assert_ne!(a, b, "names that differ only in special characters must not share a file");
+    }
+
+    fn profile(id: &str, url: &str, shared: Option<&str>) -> db_core::ConnectionProfile {
+        db_core::ConnectionProfile {
+            id: id.into(),
+            name: id.into(),
+            environment: db_core::EnvironmentTheme::preset(db_core::EnvironmentLevel::Local),
+            connection_url: url.into(),
+            read_only: false,
+            cache_schemas: vec!["HR".into()],
+            secret_missing: false,
+            group: None,
+            shared_cache: shared.map(String::from),
+        }
+    }
+
+    fn state(dir: &std::path::Path, profiles: Vec<db_core::ConnectionProfile>) -> AppState {
+        let store = crate::store::Store::new(dir.to_path_buf(), Arc::new(crate::store::MemorySecretStore::default()));
+        AppState {
+            factory: Arc::new(db_drivers::DriverFactory::new()),
+            autocomplete: Arc::new(Mutex::new(db_core::AutocompleteIndex::new())),
+            binder: Arc::new(Mutex::new(db_core::VariableBinder::new())),
+            formatter: Arc::new(db_formatter::SqlFormatter::new(db_formatter::FormatterConfig::default())),
+            profiles: Arc::new(Mutex::new(profiles)),
+            cache: Arc::new(Mutex::new(HashMap::new())),
+            cursors: Arc::new(Mutex::new(HashMap::new())),
+            store: Some(Arc::new(store)),
+            groups: Arc::new(Mutex::new(vec![])),
+            storage_warnings: Arc::new(Mutex::new(vec![])),
+            last_export: Arc::new(Mutex::new(None)),
+            data_dir: dir.to_path_buf(),
+            desktop: false,
+        }
+    }
+
+    fn entry(table: &str) -> SchemaEntry {
+        SchemaEntry {
+            tables: vec![CachedTable { name: table.into(), schema: "HR".into(), is_view: false, columns: vec![] }],
+            routines: None,
+            synonyms: None,
+            loaded_at_ms: 1,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn shared_area_is_used_by_every_connection_with_the_same_name_and_persists() {
+        let dir = std::env::temp_dir().join(format!("dbtool-shared-cache-{}", now_ms()));
+        let (a, b, c) = ("oracle://u@h1:1521/DEV", "oracle://u@h2:1521/QA", "oracle://u@h3:1521/LOCAL");
+        let profiles = || vec![profile("a", a, Some("APP")), profile("b", b, Some(" APP ")), profile("c", c, None)];
+        let st = state(&dir, profiles());
+
+        // 같은 공용 캐시 이름 → 같은 영역, 이름 없으면 로컬 영역
+        assert_eq!(area_key(&st, a), "shared:APP");
+        assert_eq!(area_key(&st, b), "shared:APP");
+        assert_eq!(area_key(&st, c), ukey(c));
+
+        // A 로 적재한 HR 을 B 가 그대로 본다 (스키마 이름이 같은 캐시 정보)
+        st.cache.lock().unwrap().entry(area_key(&st, a)).or_default().schemas.insert("HR".into(), entry("EMP"));
+        st.cache.lock().unwrap().entry(area_key(&st, a)).or_default().schemas.insert("OTHER".into(), entry("X"));
+        let seen_by_b = with_schemas(&st, DatabaseKind::Oracle, b, |s| s.get("HR").map(|e| e.tables[0].name.clone()));
+        assert_eq!(seen_by_b.as_deref(), Some("EMP"));
+        assert!(st.cache.lock().unwrap().get(&ukey(c)).is_none(), "local connection does not see the shared area");
+
+        // 공용 영역은 prune 대상이 아니다 (B 가 HR 만 대상으로 해도 OTHER 유지)
+        prune(&st, &profiles()[1]);
+        assert!(st.cache.lock().unwrap()[&area_key(&st, a)].schemas.contains_key("OTHER"));
+
+        // 파일 저장 → 재시작 시 공용 영역으로 복원
+        persist_cache(&st, b);
+        let files = st.store.as_ref().unwrap().list_cache_files();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].connection_id, "shared:APP");
+        let st2 = state(&dir, profiles());
+        load_persisted(&st2);
+        let cache = st2.cache.lock().unwrap();
+        assert_eq!(cache["shared:APP"].schemas["HR"].tables[0].name, "EMP");
+        assert!(cache.get(&ukey(a)).is_none() && cache.get(&ukey(b)).is_none());
+        drop(cache);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn source_comparison_ignores_trailing_whitespace_and_crlf() {
+        assert!(same_source("CREATE X AS\r\nBEGIN  \r\nNULL;\r\nEND;\r\n/\r\n", "\nCREATE X AS\nBEGIN\nNULL;\nEND;\n/"));
+        assert!(!same_source("BEGIN NULL; END;", "BEGIN NULL ; END;"));
     }
 }

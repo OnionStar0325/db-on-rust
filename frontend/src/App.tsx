@@ -265,6 +265,7 @@ export default function App() {
         read_only: currentConnection.read_only,
         cache_schemas: list,
         group: currentConnection.group ?? '',
+        shared_cache: currentConnection.shared_cache ?? '',
       },
       currentConnection.id,
     );
@@ -735,12 +736,34 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ kind: dbKindFromUrl(conn.connection_url), connection_url: conn.connection_url, ...r }),
       });
-      const data: { source: string | null; error: string | null } = res.ok
-        ? await res.json()
-        : { source: null, error: `HTTP ${res.status}` };
+      type SourceResponse = {
+        source: string | null;
+        cached_source?: string | null;
+        differs?: boolean;
+        from_cache?: boolean;
+        error: string | null;
+      };
+      const data: SourceResponse = res.ok ? await res.json() : { source: null, error: `HTTP ${res.status}` };
       if (!data.source) {
         message.error(t('app.routineSourceFailed', { name: `${r.schema}.${r.name}` }), data.error ?? '');
         return;
+      }
+      if (data.from_cache) {
+        // DB 를 읽지 못해 캐시된 정의를 보여 준다
+        message.warning(t('app.routineFromCache', { name: `${r.schema}.${r.name}`, error: data.error ?? '' }));
+      } else if (data.differs) {
+        // 캐시된 정의가 DB 와 다름: 캐시를 DB 기준으로 갱신할지 묻는다 (탭에는 DB 정의를 연다)
+        if (window.confirm(t('app.routineCacheDiffers', { name: `${r.schema}.${r.name}` }))) {
+          const up = await fetch('/api/schema/routine-cache-update', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ kind: dbKindFromUrl(conn.connection_url), connection_url: conn.connection_url, ...r }),
+          })
+            .then((x) => x.json() as Promise<{ ok: boolean; error: string | null }>)
+            .catch((err) => ({ ok: false, error: String(err) }));
+          if (up.ok) setCacheVersion((v) => v + 1);
+          else message.error(t('app.routineCacheUpdateFailed', { name: `${r.schema}.${r.name}` }), up.error ?? '');
+        }
       }
       const base = syncedTabs();
       const existing = base.find((x) => x.connectionId === conn.id && x.sql === data.source);
@@ -916,6 +939,20 @@ export default function App() {
         }
       });
       setMultiRun({ sql: text, time: new Date().toLocaleTimeString(), results });
+
+      // DDL 이면 성공한 대상의 캐시를 갱신 (공용 캐시를 쓰는 대상은 그 공용 영역이 갱신된다)
+      if (/^\s*(create|alter|drop|truncate|rename|comment)\b/i.test(text)) {
+        const done = targets.filter((c) => results.some((r) => r.connectionId === c.id && r.success));
+        Promise.all(
+          done.map((c) =>
+            fetch('/api/cache/refresh', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ kind: dbKindFromUrl(c.connection_url), connection_url: c.connection_url }),
+            }).catch(() => undefined),
+          ),
+        ).then(() => setCacheVersion((v) => v + 1));
+      }
     } catch (err) {
       message.error(t('app.queryFailedTitle'), String(err));
     } finally {

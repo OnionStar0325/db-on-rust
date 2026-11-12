@@ -21,6 +21,8 @@ interface StatusItem {
 interface CacheStatus {
   configured: string[];
   auto: boolean;
+  /** 공용 캐시 이름 (null = 로컬 캐시) */
+  shared_cache?: string | null;
   schemas: StatusItem[];
 }
 
@@ -112,7 +114,7 @@ export const SchemaCacheModal: React.FC<Props> = ({ isOpen, connection, onClose,
 
   const clear = (schemas?: string[]) =>
     withBusy(schemas?.join(',') ?? '*', async () => {
-      if (!schemas && !window.confirm(t('cache.confirmClear'))) return;
+      if (!schemas && !window.confirm(status?.shared_cache ? t('cache.confirmClearShared', { name: status.shared_cache }) : t('cache.confirmClear'))) return;
       setStatus(await call('/api/cache/clear', schemas ? { schemas } : {}));
       onChanged();
     });
@@ -168,6 +170,15 @@ export const SchemaCacheModal: React.FC<Props> = ({ isOpen, connection, onClose,
         </div>
 
         <div className="p-4 space-y-4 overflow-y-auto">
+          {/* 캐시 영역: 공용이면 함께 쓰는 접속 안내 */}
+          {status?.shared_cache ? (
+            <div className="px-2 py-1.5 rounded border border-sky-500/40 bg-sky-500/10 text-sky-300 leading-relaxed">
+              {t('cache.sharedNote', { name: status.shared_cache })}
+            </div>
+          ) : (
+            <div className="text-[10px] text-jb-muted">{t('cache.localNote')}</div>
+          )}
+
           {/* 대상 스키마 지정 */}
           <div className="space-y-2">
             <div className="text-[10px] text-jb-muted font-semibold uppercase tracking-wider">{t('cache.targets')}</div>

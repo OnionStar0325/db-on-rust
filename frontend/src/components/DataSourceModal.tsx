@@ -17,6 +17,8 @@ export interface DataSourceInput {
   connection_url: string;
   read_only: boolean;
   cache_schemas: string[];
+  /** 공용 캐시 이름 (빈 문자열이면 로컬 캐시) */
+  shared_cache: string;
   /** 그룹 이름 (빈 문자열이면 미분류) */
   group: string;
 }
@@ -54,6 +56,8 @@ interface FormState {
   readOnly: boolean;
   /** 캐시 대상 스키마 (쉼표 구분 입력) */
   cacheSchemas: string;
+  /** 공용 캐시 이름 (비우면 로컬 캐시) */
+  sharedCache: string;
   group: string;
   /** Oracle 접속 정보 입력 방법: Connection String(호스트/포트/서비스) 또는 TNS(tnsnames.ora 위치 + 별칭) */
   oracleMethod: 'connstr' | 'tns';
@@ -77,6 +81,7 @@ const emptyForm = (type: DbType = 'postgres'): FormState => ({
   level: 'local',
   readOnly: false,
   cacheSchemas: '',
+  sharedCache: '',
   group: '',
   oracleMethod: 'connstr',
   tnsAdmin: '',
@@ -144,6 +149,7 @@ const formFromProfile = (p: ConnectionProfile): FormState => {
     level: typeof lv === 'string' ? lv : lv.custom,
     readOnly: p.read_only,
     cacheSchemas: (p.cache_schemas ?? []).join(', '),
+    sharedCache: p.shared_cache ?? '',
     group: p.group ?? '',
   };
 };
@@ -240,6 +246,7 @@ export const DataSourceModal: React.FC<Props> = ({
     connection_url: url,
     read_only: form.readOnly,
     cache_schemas: form.cacheSchemas.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean),
+    shared_cache: form.sharedCache.trim(),
     group: form.group.trim(),
   });
 
@@ -282,7 +289,7 @@ export const DataSourceModal: React.FC<Props> = ({
 
   const handleDuplicate = async (p: ConnectionProfile) => {
     const res = await onSave(
-      { name: `${p.name} ${t('ds.copySuffix')}`, level: typeof p.environment.level === 'string' ? p.environment.level : p.environment.level.custom, connection_url: p.connection_url, read_only: p.read_only, cache_schemas: p.cache_schemas ?? [], group: p.group ?? '' },
+      { name: `${p.name} ${t('ds.copySuffix')}`, level: typeof p.environment.level === 'string' ? p.environment.level : p.environment.level.custom, connection_url: p.connection_url, read_only: p.read_only, cache_schemas: p.cache_schemas ?? [], group: p.group ?? '', shared_cache: p.shared_cache ?? '' },
       null,
     );
     if (typeof res !== 'string') select(res);
@@ -636,6 +643,24 @@ export const DataSourceModal: React.FC<Props> = ({
                     placeholder="HR, SCOTT"
                   />
                   <p className="mt-1 text-[10px] text-jb-muted leading-relaxed">{t('ds.cacheSchemasHint')}</p>
+                </div>
+                <div>
+                  <label className={labelCls}>{t('ds.sharedCache')}</label>
+                  <input
+                    value={form.sharedCache}
+                    onChange={(e) => set('sharedCache', e.target.value)}
+                    list="ds-shared-caches"
+                    className={inputCls}
+                    placeholder={t('ds.sharedCacheLocal')}
+                  />
+                  <datalist id="ds-shared-caches">
+                    {Array.from(new Set(connections.map((c) => c.shared_cache?.trim()).filter((n): n is string => !!n))).map((n) => (
+                      <option key={n} value={n}>
+                        {connections.filter((c) => c.shared_cache?.trim() === n).map((c) => c.name).join(', ')}
+                      </option>
+                    ))}
+                  </datalist>
+                  <p className="mt-1 text-[10px] text-jb-muted leading-relaxed">{t('ds.sharedCacheHint')}</p>
                 </div>
                 <div className="flex items-center justify-between">
                   <div className="flex items-center space-x-1.5">

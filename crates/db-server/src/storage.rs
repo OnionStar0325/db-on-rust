@@ -45,7 +45,14 @@ pub async fn storage_info(State(state): State<AppState>) -> Json<StorageInfo> {
             Some(s.secret_store_name().to_string()),
             s.list_cache_files()
                 .into_iter()
-                .map(|info| CacheFileView { connection_name: names.get(&info.connection_id).cloned(), info })
+                .map(|info| CacheFileView {
+                    // 공용 캐시 파일은 "shared:<이름>"
+                    connection_name: names
+                        .get(&info.connection_id)
+                        .cloned()
+                        .or_else(|| crate::cache::shared_name(&info.connection_id).map(|n| format!("[shared] {n}"))),
+                    info,
+                })
                 .collect(),
         ),
         None => (None, None, None, vec![]),
@@ -164,6 +171,7 @@ fn build_export(state: &AppState, include_passwords: bool) -> serde_json::Value 
                 "read_only": p.read_only,
                 "cache_schemas": p.cache_schemas,
                 "group": p.group,
+                "shared_cache": p.shared_cache,
             })
         })
         .collect();

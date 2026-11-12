@@ -166,6 +166,9 @@ struct PersistedProfile {
     cache_schemas: Vec<String>,
     #[serde(default)]
     group: Option<String>,
+    /// 공용 캐시 이름
+    #[serde(default)]
+    shared_cache: Option<String>,
     /// 비밀번호가 자격 증명 저장소에 있는지
     #[serde(default)]
     has_secret: bool,
@@ -292,6 +295,7 @@ impl Store {
                     cache_schemas: p.cache_schemas,
                     secret_missing: missing,
                     group: p.group,
+                    shared_cache: p.shared_cache,
                 }
             })
             .collect())
@@ -324,6 +328,7 @@ impl Store {
                 read_only: p.read_only,
                 cache_schemas: p.cache_schemas.clone(),
                 group: p.group.clone(),
+                shared_cache: p.shared_cache.clone(),
                 has_secret,
             });
         }
@@ -355,9 +360,14 @@ impl Store {
     }
 
     pub fn save_cache(&self, id: &str, schemas: &BTreeMap<String, SchemaEntry>) -> Result<(), String> {
-        let file = CacheFile { version: FORMAT_VERSION, connection_id: id.to_string(), saved_at_ms: now_ms(), schemas: schemas.clone() };
+        self.save_cache_as(id, id, schemas)
+    }
+
+    /// `file_id` 파일에 저장하되 파일 안의 connection_id 는 `owner` (공용 캐시는 `shared:<이름>`)
+    pub fn save_cache_as(&self, file_id: &str, owner: &str, schemas: &BTreeMap<String, SchemaEntry>) -> Result<(), String> {
+        let file = CacheFile { version: FORMAT_VERSION, connection_id: owner.to_string(), saved_at_ms: now_ms(), schemas: schemas.clone() };
         let json = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
-        atomic_write(&self.cache_path(id), &json).map_err(|e| e.to_string())
+        atomic_write(&self.cache_path(file_id), &json).map_err(|e| e.to_string())
     }
 
     pub fn load_cache(&self, id: &str) -> Option<BTreeMap<String, SchemaEntry>> {
@@ -471,6 +481,7 @@ mod tests {
             connection_url: url.into(),
             read_only: true,
             cache_schemas: vec!["HR".into()],
+            shared_cache: None,
             secret_missing: false,
             group: Some("Prod".into()),
         }
@@ -541,7 +552,15 @@ mod tests {
                     is_view: false,
                     columns: vec![CachedColumn { name: "ID".into(), type_name: "NUMBER".into(), is_pk: true, nullable: false }],
                 }],
-                routines: Some(vec![CachedRoutine { name: "GET_SAL".into(), schema: "HR".into(), is_function: true, valid: true, params: None }]),
+                routines: Some(vec![CachedRoutine {
+                    name: "GET_SAL".into(),
+                    schema: "HR".into(),
+                    is_function: true,
+                    valid: true,
+                    params: None,
+                    last_ddl: Some("2026-11-12T10:00:00".into()),
+                    source: Some("CREATE OR REPLACE FUNCTION GET_SAL ...".into()),
+                }]),
                 synonyms: None,
                 loaded_at_ms: 42,
                 error: None,
@@ -552,6 +571,7 @@ mod tests {
         assert_eq!(loaded["HR"].tables[0].columns[0].name, "ID");
         let routines = loaded["HR"].routines.as_ref().unwrap();
         assert_eq!((routines[0].name.as_str(), routines[0].is_function), ("GET_SAL", true));
+        assert!(routines[0].source.as_deref().is_some_and(|s| s.starts_with("CREATE")));
         assert_eq!(loaded["HR"].loaded_at_ms, 42);
 
         let list = store.list_cache_files();

@@ -127,6 +127,9 @@ pub struct RoutineMeta {
     /// 파라미터 (함수의 반환값은 mode = "RETURN"). None 이면 드라이버가 알려 주지 않음
     #[serde(default)]
     pub params: Option<Vec<RoutineParam>>,
+    /// 마지막 DDL 시각 (Oracle ALL_OBJECTS.LAST_DDL_TIME, `YYYY-MM-DDTHH24:MI:SS`). 정의가 바뀌었는지 판단용
+    #[serde(default)]
+    pub last_ddl: Option<String>,
 }
 
 /// 프로시저/함수 파라미터
