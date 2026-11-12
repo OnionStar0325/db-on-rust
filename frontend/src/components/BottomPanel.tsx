@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Table2,
   Terminal,
@@ -7,11 +7,22 @@ import {
   Plus,
   Trash2,
   Filter,
-  Download
+  Download,
+  Layers,
+  AlertCircle
 } from 'lucide-react';
-import { QueryResult, DataValue, ConsoleEntry, RecordField } from '../types';
+import { QueryResult, DataValue, ConsoleEntry, RecordField, MultiDbRun } from '../types';
 import { ResultGrid } from './ResultGrid';
 import { useI18n } from '../i18n';
+import { useMessage } from './MessageDialog';
+import { ExportFormat, ExportTable, saveExport } from '../utils/exportResult';
+
+// 멀티 DB 결과 그리드는 읽기 전용: 편집 관련 props 는 고정 값 (memo 가 깨지지 않도록 모듈 상수)
+const NO_DIRTY: Record<string, { original: DataValue; current: DataValue }> = {};
+const NO_NEW_ROWS: DataValue[][] = [];
+const NO_DELETED = new Set<number>();
+const NO_KEYS: string[] = [];
+const noop = () => undefined;
 
 interface BottomPanelProps {
   data: QueryResult | null;
@@ -40,6 +51,10 @@ interface BottomPanelProps {
   onAddRow: () => void;
   onDeleteRow: (row: number | null) => void;
   onRevert: () => void;
+  /** 현재 선택된 접속 이름 (콘솔 표시용, 없으면 null) */
+  connectionName: string | null;
+  /** 멀티 DB 실행 결과 (있으면 결과 탭이 생긴다) */
+  multiRun: MultiDbRun | null;
 }
 
 // props 가 바뀌지 않으면 다시 그리지 않는다 (에디터 입력, 우측 패널 갱신 등 App 리렌더와 분리).
@@ -68,13 +83,60 @@ export const BottomPanel = React.memo(function BottomPanel({
   onAddRow,
   onDeleteRow,
   onRevert,
+  connectionName,
+  multiRun,
 }: BottomPanelProps) {
   const { t } = useI18n();
-  const [activeTab, setActiveTab] = useState<'result' | 'console'>('result');
+  const message = useMessage();
+  const [activeTab, setActiveTab] = useState<'result' | 'console' | 'multi'>('result');
   const [filterText, setFilterText] = useState<string>('');
 
   const dirtyCount = pendingCount;
   const [activeRow, setActiveRow] = useState<number | null>(null);
+
+  // ---- 멀티 DB 결과: 새 실행 결과가 오면 그 탭의 첫 DB 를 보여 준다
+  const [multiIdx, setMultiIdx] = useState(0);
+  const [multiSeq, setMultiSeq] = useState(0); // 실행마다 그리드 상태(정렬/스크롤)를 새로 시작하기 위한 key
+  useEffect(() => {
+    if (!multiRun) return;
+    setActiveTab('multi');
+    setMultiIdx(0);
+    setMultiSeq((n) => n + 1);
+  }, [multiRun]);
+  const multiSel = multiRun?.results[multiIdx] ?? null;
+  const multiOk = multiRun?.results.filter((r) => r.success).length ?? 0;
+
+  // 헤더 통계/내보내기에 쓰는 "지금 보이는 결과"
+  const shownData = activeTab === 'multi' ? multiSel?.data ?? null : activeTab === 'result' ? data : null;
+  const shownHasMore = activeTab === 'result' && hasMore;
+
+  // ---- 내보내기 (현재 보이는 그리드가 등록한 함수로 데이터를 받는다)
+  const exportRef = useRef<(() => ExportTable) | null>(null);
+  const [exportMenu, setExportMenu] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!exportMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) setExportMenu(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [exportMenu]);
+
+  const doExport = async (format: ExportFormat) => {
+    setExportMenu(false);
+    const getTable = exportRef.current;
+    if (!getTable || !shownData) return;
+    if (shownHasMore && !window.confirm(t('export.partial', { n: shownData.rows.length }))) return;
+    const table = getTable();
+    const name = activeTab === 'multi' ? multiSel?.connectionName ?? 'result' : tableName || 'result';
+    try {
+      const path = await saveExport(name, format, table);
+      if (path) message.success(t('export.saved', { n: table.rows.length, path }));
+    } catch (err) {
+      message.error(t('export.failed'), err instanceof Error ? err.message : String(err));
+    }
+  };
 
   return (
     <div className="h-full bg-jb-bg border-t border-jb-border flex flex-col select-none text-xs">
@@ -101,20 +163,40 @@ export const BottomPanel = React.memo(function BottomPanel({
             <Terminal className="w-3.5 h-3.5" />
             <span>{t('bottom.console')}</span>
           </button>
+
+          {multiRun && (
+            <button
+              onClick={() => setActiveTab('multi')}
+              className={`flex items-center space-x-1.5 px-3 h-full font-medium text-xs border-r border-jb-border transition ${
+                activeTab === 'multi' ? 'bg-jb-bg text-jb-accent border-b-2 border-b-jb-accent' : 'text-jb-muted hover:text-jb-text'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>{t('bottom.multi', { n: multiRun.results.length })}</span>
+            </button>
+          )}
         </div>
 
         {/* 우측 결과 통계 */}
-        {data && (
+        {shownData && (
           <div className="flex items-center space-x-3 text-[11px] text-jb-muted font-mono">
-            <span>{t('bottom.rows')}: <strong className="text-jb-text">{data.total_rows}{hasMore ? '+' : ''}</strong></span>
+            <span>{t('bottom.rows')}: <strong className="text-jb-text">{shownData.total_rows}{shownHasMore ? '+' : ''}</strong></span>
             <span>|</span>
-            <span>{t('bottom.time')}: <strong className="text-jb-success">{data.execution_time_ms}ms</strong></span>
+            <span>{t('bottom.time')}: <strong className="text-jb-success">{shownData.execution_time_ms}ms</strong></span>
           </div>
         )}
       </div>
 
       {/* 2. DataGrip 액션 툴바 */}
       <div className="h-7 bg-jb-panel border-b border-jb-border flex items-center justify-between px-2 text-[11px]">
+        {activeTab === 'multi' && multiRun ? (
+          <div className="flex items-center space-x-2 min-w-0 text-jb-muted font-mono" title={multiRun.sql}>
+            <span className="shrink-0">
+              {t('bottom.multiInfo', { time: multiRun.time, ok: multiOk, fail: multiRun.results.length - multiOk })}
+            </span>
+            <span className="truncate text-jb-text/70">{multiRun.sql.replace(/\s+/g, ' ').trim()}</span>
+          </div>
+        ) : (
         <div className="flex items-center space-x-1">
           <button
             title={editable ? t('bottom.addRow') : t('app.notEditable')}
@@ -157,6 +239,7 @@ export const BottomPanel = React.memo(function BottomPanel({
             <span>{t('bottom.apply', { n: dirtyCount })}</span>
           </button>
         </div>
+        )}
 
         {/* 필터 및 Export */}
         <div className="flex items-center space-x-2">
@@ -170,9 +253,25 @@ export const BottomPanel = React.memo(function BottomPanel({
               className="bg-transparent text-[10px] text-jb-text font-mono focus:outline-none w-36"
             />
           </div>
-          <button title={t('bottom.export')} className="p-1 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded">
-            <Download className="w-3.5 h-3.5" />
-          </button>
+          <div ref={exportMenuRef} className="relative">
+            <button
+              title={t('bottom.export')}
+              onClick={() => setExportMenu((v) => !v)}
+              disabled={!shownData || shownData.columns.length === 0}
+              className="p-1 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              <Download className="w-3.5 h-3.5" />
+            </button>
+            {exportMenu && (
+              <div className="absolute right-0 top-full mt-1 z-30 w-32 bg-jb-panel border border-jb-border rounded shadow-2xl py-1 text-xs text-jb-text">
+                {(['csv', 'json'] as const).map((f) => (
+                  <button key={f} onClick={() => doExport(f)} className="w-full text-left px-3 py-1.5 hover:bg-jb-hover">
+                    {t(f === 'csv' ? 'export.csv' : 'export.json')}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -197,12 +296,69 @@ export const BottomPanel = React.memo(function BottomPanel({
             onFetchAll={onFetchAll}
             primaryKeys={primaryKeys}
             notice={notice}
+            exportRef={exportRef}
           />
+        </div>
+      ) : activeTab === 'multi' && multiRun ? (
+        <div className="flex-1 min-h-0 flex flex-col bg-jb-bg">
+          {/* DB 별 결과 선택 */}
+          <div className="h-7 shrink-0 flex items-center overflow-x-auto bg-jb-panel border-b border-jb-border">
+            {multiRun.results.map((r, i) => (
+              <button
+                key={r.connectionId}
+                onClick={() => setMultiIdx(i)}
+                title={r.error ?? undefined}
+                className={`shrink-0 flex items-center space-x-1.5 px-3 h-full text-[11px] border-r border-jb-border ${
+                  i === multiIdx ? 'bg-jb-bg text-jb-text border-b-2 border-b-jb-accent' : 'text-jb-muted hover:text-jb-text hover:bg-jb-hover'
+                }`}
+              >
+                <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: r.color }} />
+                <span>{r.connectionName}</span>
+                {r.success && r.data ? (
+                  <span className="text-[10px] text-jb-muted font-mono">({r.data.total_rows})</span>
+                ) : (
+                  <AlertCircle className="w-3 h-3 text-jb-error" />
+                )}
+              </button>
+            ))}
+          </div>
+          <div className="flex-1 min-h-0">
+            {multiSel?.success && multiSel.data ? (
+              <ResultGrid
+                key={`${multiSeq}-${multiIdx}`}
+                data={multiSel.data}
+                dirtyCells={NO_DIRTY}
+                onCellChange={noop}
+                onSelectCell={onSelectCell}
+                filterText={filterText}
+                newRows={NO_NEW_ROWS}
+                deletedRows={NO_DELETED}
+                onNewRowChange={noop}
+                onActiveRowChange={noop}
+                editable={false}
+                hasMore={false}
+                fetching={false}
+                fetchSize={fetchSize}
+                onFetchMore={noop}
+                onFetchAll={noop}
+                primaryKeys={NO_KEYS}
+                notice={null}
+                exportRef={exportRef}
+              />
+            ) : (
+              <div className="p-3 font-mono text-[11px] select-text">
+                <div className="text-jb-error font-semibold mb-1">{t('bottom.multiFailed')}: {multiSel?.connectionName}</div>
+                <pre className="whitespace-pre-wrap text-jb-text">{multiSel?.error}</pre>
+              </div>
+            )}
+          </div>
         </div>
       ) : (
         <div className="flex-1 overflow-auto p-3 font-mono text-[11px] text-jb-text bg-jb-bg leading-relaxed select-text">
           <div className="text-jb-muted">{t('bottom.consoleHeader')}</div>
-          <div className="text-jb-success">{t('bottom.consoleConnected')}</div>
+          <div className={connectionName ? 'text-jb-success' : 'text-jb-muted'}>
+            {connectionName ? t('bottom.consoleConnection', { name: connectionName }) : t('bottom.consoleNoConnection')}
+          </div>
           {consoleLog.length > 0 && (
             <button onClick={onClearConsole} className="float-right text-[10px] text-jb-muted hover:text-jb-text">
               {t('console.clear')}

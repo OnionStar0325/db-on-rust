@@ -18,7 +18,7 @@ import { comboFromEvent } from './settings/keymap';
 import { isMutating, isUnboundedWrite, splitStatements, statementAtOffset } from './utils/sqlStatements';
 import { dbKindFromUrl } from './utils/dbKind';
 import { LayoutItem } from './utils/groups';
-import { ConnectionProfile, QueryResult, DataValue, DatabaseKind, RowDiff, CellDiff, GridContext, ConsoleEntry, RecordField, SelectedCell } from './types';
+import { ConnectionProfile, QueryResult, DataValue, DatabaseKind, RowDiff, CellDiff, GridContext, ConsoleEntry, RecordField, SelectedCell, MultiDbRun, MultiDbResult } from './types';
 import { valuesEqual } from './utils/dataValue';
 import { TabBar, TabItem } from './components/TabBar';
 import { TabSwitcher } from './components/TabSwitcher';
@@ -26,7 +26,7 @@ import { SchemaCacheModal } from './components/SchemaCacheModal';
 import { TabState, createTab, loadInitialTabs, nextTabName, persistTabs } from './tabs/tabs';
 import { useStableCallback } from './utils/useStableCallback';
 
-const DEFAULT_SQL = `-- Query Console\nSELECT id, name, email, extra_info, status \nFROM users \nWHERE id = :userId AND status = $status \nORDER BY id DESC;`;
+const DEFAULT_SQL = '-- Query Console\n';
 
 const firstLine = (sql: string) => {
   const lines = sql.split('\n').map((l) => l.trim()).filter(Boolean);
@@ -56,6 +56,17 @@ const topRowsQuery = (kind: DatabaseKind, table: string, n = 100): string =>
     : kind === 'mssql'
     ? `SELECT TOP ${n} * FROM ${table}`
     : `SELECT * FROM ${table} LIMIT ${n}`;
+
+/** 새 세션의 기본 스키마를 묻는 쿼리 (SQLite 는 항상 main 이라 조회하지 않음) */
+const currentSchemaQuery = (kind: DatabaseKind): string | null => {
+  switch (kind) {
+    case 'postgres': return 'SELECT current_schema()';
+    case 'mysql': return 'SELECT DATABASE()';
+    case 'mssql': return 'SELECT SCHEMA_NAME()';
+    case 'oracle': return "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM DUAL";
+    default: return null;
+  }
+};
 
 const preview = (sql: string) => (sql.length > 400 ? sql.slice(0, 400) + '…' : sql);
 
@@ -143,6 +154,10 @@ export default function App() {
   useEffect(() => cancelSqlCommit, []);
 
   const [isRunning, setIsRunning] = useState<boolean>(false);
+  // 멀티 DB 실행 결과 (DB 별 결과 그리드로 표시)
+  const [multiRun, setMultiRun] = useState<MultiDbRun | null>(null);
+  // 현재 접속의 기본 스키마: undefined = 조회 중, null = 알 수 없음
+  const [currentSchema, setCurrentSchema] = useState<string | null | undefined>(undefined);
   const [queryResult, setQueryResult] = useState<QueryResult | null>(null);
 
   // 셀 인라인 편집 dirty state: `${rowIdx}_${colName}` => { original, current }
@@ -309,82 +324,43 @@ export default function App() {
       .catch(() => undefined);
   }, []);
 
-  // 기본 샘플 데이터 자동 로드 (사용자가 처음 열었을 때 바로 그리드와 JSON View를 체감할 수 있도록)
+  // 접속이 바뀌면 그 접속의 기본 스키마를 조회 (쿼리는 매번 새 세션에서 실행되므로 이 값이 실제 실행 스키마)
   useEffect(() => {
-    if (initialTabs.persisted) return; // 복원된 탭에는 샘플 결과를 넣지 않는다
-    const defaultSampleResult: QueryResult = {
-      columns: [
-        { name: 'id', data_type: 'Integer', raw_type_name: 'INT', is_nullable: false, is_primary_key: true },
-        { name: 'name', data_type: 'Text', raw_type_name: 'VARCHAR(100)', is_nullable: false, is_primary_key: false },
-        { name: 'email', data_type: 'Text', raw_type_name: 'VARCHAR(255)', is_nullable: true, is_primary_key: false },
-        { name: 'extra_info', data_type: 'Json', raw_type_name: 'JSONB', is_nullable: true, is_primary_key: false },
-        { name: 'status', data_type: 'Text', raw_type_name: 'VARCHAR(20)', is_nullable: false, is_primary_key: false },
-      ],
-      rows: [
-        {
-          values: [
-            { type: 'Int', value: 101 },
-            { type: 'Text', value: '홍길동' },
-            { type: 'Text', value: 'hong@example.com' },
-            {
-              type: 'Json',
-              value: {
-                role: 'ADMIN',
-                theme: 'darcula',
-                preferences: { auto_commit: true, timeout: 3000 },
-                nodes: ['cluster-node-01', 'cluster-node-02'],
-              },
-            },
-            { type: 'Text', value: 'ACTIVE' },
-          ],
-        },
-        {
-          values: [
-            { type: 'Int', value: 102 },
-            { type: 'Text', value: '이순신' },
-            { type: 'Text', value: 'lee@example.com' },
-            {
-              type: 'Json',
-              value: {
-                role: 'DEVELOPER',
-                theme: 'light',
-                preferences: { auto_commit: false, timeout: 5000 },
-                nodes: ['cluster-node-03'],
-              },
-            },
-            { type: 'Text', value: 'ACTIVE' },
-          ],
-        },
-        {
-          values: [
-            { type: 'Int', value: 103 },
-            { type: 'Text', value: '강감찬' },
-            { type: 'Text', value: 'kang@example.com' },
-            {
-              type: 'Json',
-              value: {
-                role: 'OPERATOR',
-                theme: 'dark',
-                preferences: { auto_commit: true },
-              },
-            },
-            { type: 'Text', value: 'INACTIVE' },
-          ],
-        },
-      ],
-      total_rows: 3,
-      affected_rows: 0,
-      execution_time_ms: 3,
-    };
-
-    setQueryResult(defaultSampleResult);
-    // 기본으로 첫 번째 행의 extra_info (JSON)를 우측 JSON-VIEW에 선택
-    setSelectedCellData({
-      colName: 'extra_info',
-      value: defaultSampleResult.rows[0].values[3],
-      record: defaultSampleResult.columns.map((c, i) => ({ name: c.name, value: defaultSampleResult.rows[0].values[i] })),
-    });
-  }, []);
+    if (!currentConnection) {
+      setCurrentSchema(null);
+      return;
+    }
+    const kind = dbKindFromUrl(currentConnection.connection_url);
+    if (kind === 'sqlite') {
+      setCurrentSchema('main');
+      return;
+    }
+    const sqlText = currentSchemaQuery(kind);
+    if (!sqlText) {
+      setCurrentSchema(null);
+      return;
+    }
+    setCurrentSchema(undefined);
+    const controller = new AbortController();
+    fetch('/api/query/execute', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        targets: [{ id: currentConnection.id, kind, connection_url: currentConnection.connection_url, sql: sqlText }],
+      }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        const o = d?.outcomes?.[0];
+        const v = o?.success ? o.data?.rows?.[0]?.values?.[0] : null;
+        setCurrentSchema(v && v.type !== 'Null' ? String(v.value) : null);
+      })
+      .catch((err) => {
+        if ((err as { name?: string })?.name !== 'AbortError') setCurrentSchema(null);
+      });
+    return () => controller.abort();
+  }, [currentConnection?.id, currentConnection?.connection_url]);
 
   // 사이드바에서 테이블 더블 클릭 시 SELECT 템플릿 생성
   const handleTableDoubleClick = (tableName: string) => {
@@ -858,31 +834,55 @@ export default function App() {
 
   // 멀티 DB 동시 실행
   const handleRunMultiDb = async (selectedIds: string[]) => {
+    const text = sqlRef.current;
+    const targets = selectedIds
+      .map((id) => connections.find((conn) => conn.id === id))
+      .filter((c): c is ConnectionProfile => !!c);
+    if (targets.length === 0) return;
     setIsRunning(true);
     try {
-      const targets = selectedIds.map((id) => {
-        const c = connections.find((conn) => conn.id === id)!;
-        const kind: DatabaseKind = dbKindFromUrl(c.connection_url);
-        return {
-          id: c.id,
-          kind,
-          connection_url: c.connection_url,
-          sql: sqlRef.current,
-        };
-      });
-
       const res = await fetch('/api/query/execute', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ targets }),
+        body: JSON.stringify({
+          targets: targets.map((c) => ({
+            id: c.id,
+            kind: dbKindFromUrl(c.connection_url),
+            connection_url: c.connection_url,
+            sql: text,
+          })),
+        }),
       });
-
-      if (res.ok) {
-        const data = await res.json();
-        message.success(t('app.multiDone', { n: data.outcomes.length }));
+      if (!res.ok) {
+        message.error(t('app.queryFailedTitle'), `HTTP ${res.status}`);
+        return;
       }
+      const outcomes: { target_id: string; success: boolean; data?: QueryResult | null; error?: string | null; executed_sql?: string }[] =
+        (await res.json()).outcomes ?? [];
+      // 요청한 대상 순서대로 (응답에 없는 대상은 실패로 표시)
+      const results: MultiDbResult[] = targets.map((c) => {
+        const o = outcomes.find((x) => x.target_id === c.id);
+        const ok = !!o?.success && !!o.data;
+        return {
+          connectionId: c.id,
+          connectionName: c.name,
+          color: c.environment.primary_color,
+          success: ok,
+          data: ok ? o!.data! : null,
+          error: ok ? null : o?.error ?? t('ds.errUnknown'),
+        };
+      });
+      results.forEach((r) => {
+        const executed = outcomes.find((x) => x.target_id === r.connectionId)?.executed_sql ?? text;
+        if (r.success && r.data) {
+          log({ kind: 'query', sql: `-- [${r.connectionName}]\n${executed}`, ms: r.data.execution_time_ms, rows: r.data.total_rows, affected: r.data.affected_rows });
+        } else {
+          log({ kind: 'error', sql: `-- [${r.connectionName}]\n${executed}`, error: r.error ?? '' });
+        }
+      });
+      setMultiRun({ sql: text, time: new Date().toLocaleTimeString(), results });
     } catch (err) {
-      console.error('Multi DB error:', err);
+      message.error(t('app.queryFailedTitle'), String(err));
     } finally {
       setIsRunning(false);
     }
@@ -1223,6 +1223,7 @@ export default function App() {
                 setMultiDbModalOpen(true);
               }}
               isRunning={isRunning}
+              schemaName={currentSchema}
             />
           </div>
 
@@ -1257,6 +1258,8 @@ export default function App() {
               onAddRow={handleAddRow}
               onDeleteRow={handleDeleteRow}
               onRevert={handleRevert}
+              connectionName={currentConnection?.name ?? null}
+              multiRun={multiRun}
             />
           </div>
         </main>
@@ -1287,6 +1290,7 @@ export default function App() {
         currentConnection={currentConnection}
         queryResult={queryResult}
         dirtyCount={dirtyCount}
+        eol={sql.includes('\r\n') ? 'CRLF' : 'LF'}
         hasMore={fetchInfo.hasMore}
       />
 

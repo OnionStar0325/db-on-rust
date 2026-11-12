@@ -29,6 +29,8 @@ interface EditorAreaProps {
   onCheckVariables: () => void;
   onOpenMultiDbModal: () => void;
   isRunning: boolean;
+  /** 현재 접속의 기본 스키마 (undefined: 조회 중, null: 알 수 없음) */
+  schemaName: string | null | undefined;
 }
 
 export const EditorArea: React.FC<EditorAreaProps> = ({
@@ -41,6 +43,7 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
   onCheckVariables,
   onOpenMultiDbModal,
   isRunning,
+  schemaName,
 }) => {
   const { t } = useI18n();
   const { settings } = useSettings();
@@ -152,7 +155,7 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
         </div>
 
         <div className="flex items-center space-x-2 text-[11px] text-jb-muted font-mono">
-          <span>{t('editor.schema')}: <strong className="text-jb-text">public</strong></span>
+          <span>{t('editor.schema')}: <strong className="text-jb-text">{schemaName === undefined ? '…' : schemaName ?? '-'}</strong></span>
           <span>|</span>
           <span>{t('editor.tx')}: <strong className="text-jb-success">Auto-Commit</strong></span>
           <button

@@ -1,0 +1,65 @@
+import { DataValue } from '../types';
+import { rawOf, textOf } from './dataValue';
+
+export type ExportFormat = 'csv' | 'json';
+
+/** 내보낼 표 데이터 (그리드의 필터/정렬이 반영된 행 순서) */
+export interface ExportTable {
+  columns: string[];
+  rows: DataValue[][];
+}
+
+const csvField = (s: string) => (/[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+
+/** CSV: 첫 줄 컬럼명, NULL 은 빈 칸. Excel 이 UTF-8 로 열도록 BOM 을 붙인다. */
+export const toCsv = ({ columns, rows }: ExportTable): string =>
+  '﻿' +
+  [columns.map(csvField).join(','), ...rows.map((r) => r.map((v) => csvField(textOf(v))).join(','))].join('\r\n') +
+  '\r\n';
+
+/** JSON: 행마다 { 컬럼명: 값 } 객체의 배열. 숫자/불리언/JSON 값은 타입을 유지하고 NULL 은 null. */
+export const toJson = ({ columns, rows }: ExportTable): string =>
+  JSON.stringify(
+    rows.map((r) => Object.fromEntries(columns.map((c, i) => [c, r[i] ? rawOf(r[i]) : null]))),
+    null,
+    2,
+  );
+
+let desktopFlag: Promise<boolean> | null = null;
+/** 데스크톱 앱인지 (서버 저장소 정보로 판별, 한 번만 조회) */
+const isDesktop = (): Promise<boolean> => {
+  desktopFlag ??= fetch('/api/storage/info')
+    .then((r) => (r.ok ? r.json() : null))
+    .then((info: { desktop?: boolean } | null) => !!info?.desktop)
+    .catch(() => false);
+  return desktopFlag;
+};
+
+/**
+ * 파일로 저장. 데스크톱은 서버가 다운로드 폴더에 직접 쓰고 그 경로를 돌려준다
+ * (웹뷰의 파일 다운로드에 의존하지 않음). 웹은 브라우저 다운로드를 쓰고 null 을 돌려준다.
+ */
+export const saveExport = async (name: string, format: ExportFormat, table: ExportTable): Promise<string | null> => {
+  const content = format === 'csv' ? toCsv(table) : toJson(table);
+  if (await isDesktop()) {
+    const res = await fetch('/api/export/save-file', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, ext: format, content }),
+    });
+    if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
+    return ((await res.json()) as { path: string }).path;
+  }
+  const blob = new Blob([content], { type: format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  // 서버(데스크톱) 저장과 같은 형식의 로컬 시각: YYYYMMDD-HHMMSS
+  const d = new Date();
+  const p2 = (n: number) => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
+  a.download = `${name.replace(/[^\p{L}\p{N}_-]+/gu, '_') || 'result'}-${stamp}.${format}`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return null;
+};

@@ -3,6 +3,7 @@ import { AlertCircle, ArrowDown, ArrowUp, ChevronDown, Filter } from 'lucide-rea
 import { DataValue, QueryResult, RecordField } from '../types';
 import { MessageKey, useI18n } from '../i18n';
 import { parseEdited, rawOf, textOf, valuesEqual } from '../utils/dataValue';
+import type { ExportTable } from '../utils/exportResult';
 
 type SortDir = 'asc' | 'desc';
 type FilterOp = 'contains' | 'equals' | 'notEquals' | 'gt' | 'gte' | 'lt' | 'lte' | 'isNull' | 'notNull';
@@ -99,6 +100,11 @@ interface ResultGridProps {
   primaryKeys: string[];
   /** 편집 불가 사유 안내 */
   notice: string | null;
+  /**
+   * 내보내기용 데이터 함수를 여기에 등록한다 (상위의 Export 버튼이 호출).
+   * 필터/정렬이 반영된 행 순서, 값은 DB 원본 값 (적용 전인 셀 수정/추가 행은 제외).
+   */
+  exportRef?: React.MutableRefObject<(() => ExportTable) | null>;
 }
 
 /** 컬럼 메타의 data_type → 편집 입력 해석용 기준 값 */
@@ -115,7 +121,7 @@ const typeHint = (dataType: string | Record<string, unknown>): DataValue => {
 // props 가 같으면 다시 그리지 않는다 (상위 패널의 무관한 상태 변경과 분리)
 export const ResultGrid = React.memo(function ResultGrid({
   data, dirtyCells, onCellChange, onSelectCell, filterText, newRows, deletedRows, onNewRowChange, onActiveRowChange,
-  editable, primaryKeys, notice, hasMore, fetching, fetchSize, onFetchMore, onFetchAll,
+  editable, primaryKeys, notice, hasMore, fetching, fetchSize, onFetchMore, onFetchAll, exportRef,
 }: ResultGridProps) {
   const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -200,6 +206,18 @@ export const ResultGrid = React.memo(function ResultGrid({
     () => [...filteredView, ...newRows.map((_, k) => rows.length + k)],
     [filteredView, newRows, rows.length],
   );
+
+  // 내보내기: 현재 필터/정렬 순서의 DB 원본 값
+  useEffect(() => {
+    if (!exportRef) return;
+    exportRef.current = () => ({
+      columns: columns.map((c) => c.name),
+      rows: filteredView.map((i) => rows[i].values),
+    });
+    return () => {
+      exportRef.current = null;
+    };
+  }, [exportRef, columns, rows, filteredView]);
 
   // 행이 새로 추가되면 그 행의 첫 셀을 선택
   const prevNewLen = useRef(newRows.length);

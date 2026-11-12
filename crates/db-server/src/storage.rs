@@ -209,6 +209,49 @@ pub async fn export_connections_file(
     Ok(Json(ExportFileResponse { path: path.to_string_lossy().to_string() }))
 }
 
+/// 결과 내보내기 파일 최대 크기 (요청 본문 한도)
+pub const EXPORT_MAX_BYTES: usize = 512 * 1024 * 1024;
+
+#[derive(Deserialize)]
+pub struct SaveExportRequest {
+    /// 파일 이름 앞부분 (테이블/접속 이름 등). 안전한 문자만 남기고 시각을 붙인다.
+    name: String,
+    /// "csv" 또는 "json"
+    ext: String,
+    content: String,
+}
+
+/// 파일 이름에 쓸 수 있는 문자만 남긴다 (경로 구분자, 예약 문자 제거)
+fn safe_file_stem(name: &str) -> String {
+    let stem: String = name
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .take(60)
+        .collect();
+    let stem = stem.trim_matches('_').to_string();
+    if stem.is_empty() { "result".to_string() } else { stem }
+}
+
+/// 데스크톱: 쿼리 결과 내보내기를 다운로드 폴더에 파일로 저장한다 (웹뷰 다운로드에 의존하지 않음).
+pub async fn save_export_file(
+    State(state): State<AppState>,
+    Json(req): Json<SaveExportRequest>,
+) -> Result<Json<ExportFileResponse>, ApiError> {
+    if !state.desktop {
+        return Err((StatusCode::FORBIDDEN, "only available in the desktop app".into()));
+    }
+    if req.ext != "csv" && req.ext != "json" {
+        return Err((StatusCode::BAD_REQUEST, "ext must be csv or json".into()));
+    }
+    let dir = downloads_dir(&state);
+    std::fs::create_dir_all(&dir).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let path = dir.join(format!("{}-{stamp}.{}", safe_file_stem(&req.name), req.ext));
+    std::fs::write(&path, req.content.as_bytes()).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    *state.last_export.lock().unwrap() = Some(path.clone());
+    Ok(Json(ExportFileResponse { path: path.to_string_lossy().to_string() }))
+}
+
 #[derive(Deserialize)]
 pub struct ImportRequest {
     data: serde_json::Value,
@@ -263,4 +306,20 @@ pub async fn import_connections(
     }
     persist_profiles(&state);
     Ok(Json(result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::safe_file_stem;
+
+    #[test]
+    fn file_stem_strips_path_and_reserved_chars() {
+        assert_eq!(safe_file_stem("users"), "users");
+        assert_eq!(safe_file_stem("../../etc/passwd"), "etc_passwd");
+        assert_eq!(safe_file_stem(r"C:\x:y*z?"), "C__x_y_z");
+        assert_eq!(safe_file_stem("고객 목록"), "고객_목록");
+        assert_eq!(safe_file_stem("///"), "result");
+        assert_eq!(safe_file_stem(""), "result");
+        assert_eq!(safe_file_stem(&"a".repeat(100)).len(), 60);
+    }
 }

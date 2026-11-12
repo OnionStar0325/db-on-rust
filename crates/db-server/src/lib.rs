@@ -286,6 +286,11 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
         .route("/api/connections/:id", put(update_connection).delete(delete_connection))
         .route("/api/connections/export", post(storage::export_connections))
         .route("/api/connections/export-file", post(storage::export_connections_file))
+        // 결과 내보내기(CSV/JSON)는 수백 MB 가 될 수 있으므로 이 경로만 요청 본문 한도를 늘린다
+        .route(
+            "/api/export/save-file",
+            post(storage::save_export_file).layer(axum::extract::DefaultBodyLimit::max(storage::EXPORT_MAX_BYTES)),
+        )
         .route("/api/connections/import", post(storage::import_connections))
         .route("/api/storage/info", get(storage::storage_info))
         .route("/api/storage/open-folder", post(storage::open_data_folder))

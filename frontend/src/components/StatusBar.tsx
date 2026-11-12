@@ -10,6 +10,8 @@ interface StatusBarProps {
   dirtyCount: number;
   /** 서버 커서에 더 가져올 행이 남음 */
   hasMore?: boolean;
+  /** 에디터 내용의 줄바꿈 방식 */
+  eol: 'LF' | 'CRLF';
 }
 
 export const StatusBar: React.FC<StatusBarProps> = ({
@@ -17,6 +19,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   queryResult,
   dirtyCount,
   hasMore = false,
+  eol,
 }) => {
   const { t } = useI18n();
   const primaryColor = currentConnection?.environment.primary_color || '#3574f0';
@@ -69,11 +72,9 @@ export const StatusBar: React.FC<StatusBarProps> = ({
 
         <LanguageSwitcher />
 
-        <div className="flex items-center space-x-1 text-jb-muted">
+        <div className="flex items-center space-x-1 text-jb-muted" title={t('status.eol')}>
           <Layers className="w-3 h-3" />
-          <span>UTF-8</span>
-          <span>·</span>
-          <span>CRLF</span>
+          <span>{eol}</span>
         </div>
       </div>
     </footer>

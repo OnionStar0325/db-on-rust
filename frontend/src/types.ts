@@ -67,6 +67,24 @@ export interface GridContext {
   primary_keys: string[];
 }
 
+/** 멀티 DB 실행에서 대상 DB 하나의 결과 */
+export interface MultiDbResult {
+  connectionId: string;
+  connectionName: string;
+  color: string;
+  success: boolean;
+  data: QueryResult | null;
+  error: string | null;
+}
+
+/** 멀티 DB 실행 한 번의 결과 묶음 */
+export interface MultiDbRun {
+  sql: string;
+  /** 실행 시각 (표시용) */
+  time: string;
+  results: MultiDbResult[];
+}
+
 export interface ConsoleEntry {
   id: number;
   time: string;
