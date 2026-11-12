@@ -297,6 +297,13 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
             post(storage::save_export_file).layer(axum::extract::DefaultBodyLimit::max(storage::EXPORT_MAX_BYTES)),
         )
         .route("/api/connections/import", post(storage::import_connections))
+        .route(
+            "/api/client-state",
+            get(storage::get_client_state)
+                .put(storage::put_client_state)
+                // 탭 SQL 전체가 들어가므로 기본 본문 제한(2MB)보다 크게
+                .layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024)),
+        )
         .route("/api/storage/info", get(storage::storage_info))
         .route("/api/storage/open-folder", post(storage::open_data_folder))
         .route("/api/storage/reveal-export", post(storage::reveal_export))

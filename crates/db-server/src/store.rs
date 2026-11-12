@@ -218,6 +218,18 @@ pub struct CacheFileInfo {
 pub struct Store {
     dir: PathBuf,
     secrets: Arc<dyn SecretStore>,
+    /// client-state.json 읽기-수정-쓰기 직렬화
+    client_lock: std::sync::Mutex<()>,
+}
+
+/// 화면 상태 값 하나의 최대 크기 (탭 SQL 전체가 들어갈 수 있도록 넉넉히)
+pub const CLIENT_STATE_MAX_VALUE: usize = 8 * 1024 * 1024;
+
+/// 화면 상태 키: `dbms.` 으로 시작하는 짧은 이름만 (임의 파일 내용 저장 방지)
+pub fn is_client_state_key(key: &str) -> bool {
+    key.len() <= 64
+        && key.starts_with("dbms.")
+        && key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
 fn now_ms() -> u64 {
@@ -244,7 +256,43 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 impl Store {
     pub fn new(dir: PathBuf, secrets: Arc<dyn SecretStore>) -> Self {
-        Self { dir, secrets }
+        Self { dir, secrets, client_lock: std::sync::Mutex::new(()) }
+    }
+
+    /// 브라우저 저장소(localStorage)에 두던 화면 상태(에디터 탭, 설정, 언어)를 보관하는 파일.
+    /// 데스크톱 앱은 실행할 때마다 포트(= 페이지 origin)가 바뀌어 localStorage 가 비므로 여기서 복원한다.
+    pub fn client_state_path(&self) -> PathBuf {
+        self.dir.join("client-state.json")
+    }
+
+    pub fn load_client_state(&self) -> BTreeMap<String, String> {
+        std::fs::read_to_string(self.client_state_path())
+            .ok()
+            .and_then(|t| serde_json::from_str::<BTreeMap<String, String>>(&t).ok())
+            .map(|m| m.into_iter().filter(|(k, _)| is_client_state_key(k)).collect())
+            .unwrap_or_default()
+    }
+
+    /// 값을 덮어쓰고(None 이면 삭제) 파일에 저장한다. 허용되지 않는 키/너무 큰 값은 무시한다.
+    pub fn update_client_state(&self, changes: BTreeMap<String, Option<String>>) -> Result<(), String> {
+        let _guard = self.client_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.load_client_state();
+        for (k, v) in changes {
+            if !is_client_state_key(&k) {
+                continue;
+            }
+            match v {
+                Some(v) if v.len() <= CLIENT_STATE_MAX_VALUE => {
+                    state.insert(k, v);
+                }
+                Some(_) => {}
+                None => {
+                    state.remove(&k);
+                }
+            }
+        }
+        let json = serde_json::to_vec(&state).map_err(|e| e.to_string())?;
+        atomic_write(&self.client_state_path(), &json).map_err(|e| e.to_string())
     }
 
     pub fn dir(&self) -> &Path {
@@ -536,6 +584,29 @@ mod tests {
         store.save_profiles(&[profile("a", "mysql://u@h/d")], &[]).unwrap();
         assert!(secrets.get("a").unwrap().is_none());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn client_state_round_trip_and_key_filter() {
+        let dir = temp_dir("client-state");
+        let store = Store::new(dir.clone(), Arc::new(MemorySecretStore::default()));
+        assert!(store.load_client_state().is_empty());
+        let mut c = BTreeMap::new();
+        c.insert("dbms.tabs.v1".to_string(), Some("{\"tabs\":[]}".to_string()));
+        c.insert("dbms.lang".to_string(), Some("ko".to_string()));
+        c.insert("../evil".to_string(), Some("x".to_string()));
+        c.insert("other".to_string(), Some("x".to_string()));
+        store.update_client_state(c).unwrap();
+        let s = store.load_client_state();
+        assert_eq!(s.keys().cloned().collect::<Vec<_>>(), vec!["dbms.lang".to_string(), "dbms.tabs.v1".to_string()]);
+        // 일부만 갱신해도 나머지는 유지, None 은 삭제
+        let mut c = BTreeMap::new();
+        c.insert("dbms.lang".to_string(), None);
+        store.update_client_state(c).unwrap();
+        let s = store.load_client_state();
+        assert_eq!(s.get("dbms.tabs.v1").map(String::as_str), Some("{\"tabs\":[]}"));
+        assert!(!s.contains_key("dbms.lang"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

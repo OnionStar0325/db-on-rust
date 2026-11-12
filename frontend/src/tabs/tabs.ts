@@ -1,4 +1,5 @@
 import { DataValue, GridContext, QueryResult, RecordField, SelectedCell } from '../types';
+import { setStoredItem } from '../utils/clientState';
 
 /** 콘솔 탭 하나의 전체 작업 상태. 활성 탭의 실시간 값은 App 의 state 에 있고, 탭 전환 시 이 구조로 보관/복원한다. */
 export interface TabState {
@@ -95,7 +96,8 @@ export const persistTabs = (tabs: TabState[], activeId: string) => {
       connectionId: t.connectionId,
       lastUsed: t.lastUsed,
     }));
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ tabs: meta, activeId }));
+    // 데스크톱 앱 재시작에도 남도록 서버 데이터 폴더에도 보관 (clientState)
+    setStoredItem(STORAGE_KEY, JSON.stringify({ tabs: meta, activeId }));
   } catch {
     /* 저장 불가 환경에서는 메모리에서만 유지 */
   }

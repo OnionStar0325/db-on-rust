@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { setStoredItem } from '../utils/clientState';
 import { ko, MessageKey } from './locales/ko';
 import { en } from './locales/en';
 
@@ -51,7 +52,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const setLang = useCallback((next: Lang) => {
     setLangState(next);
     try {
-      localStorage.setItem(STORAGE_KEY, next);
+      setStoredItem(STORAGE_KEY, next);
     } catch {
       /* 무시 */
     }

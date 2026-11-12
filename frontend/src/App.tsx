@@ -25,6 +25,7 @@ import { TabSwitcher } from './components/TabSwitcher';
 import { SchemaCacheModal } from './components/SchemaCacheModal';
 import { TabState, createTab, loadInitialTabs, nextTabName, persistTabs } from './tabs/tabs';
 import { useStableCallback } from './utils/useStableCallback';
+import { onBeforeFlush } from './utils/clientState';
 
 const DEFAULT_SQL = '-- Query Console\n';
 
@@ -846,6 +847,8 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [tabs, activeTabId, sql, currentConnection]);
   // 입력 디바운스 중에 창을 닫아도 마지막 입력을 잃지 않도록
+  // (데스크톱 앱 종료 시 서버로 보내기 직전에도 최신 탭 상태를 반영)
+  useEffect(() => onBeforeFlush(() => persistNowRef.current()), []);
   useEffect(() => {
     const onHide = () => persistNowRef.current();
     window.addEventListener('pagehide', onHide);

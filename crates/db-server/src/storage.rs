@@ -35,6 +35,33 @@ pub struct StorageInfo {
     cache_files: Vec<CacheFileView>,
 }
 
+// ---------------------------------------------------------------- 화면 상태 (에디터 탭/설정/언어)
+
+#[derive(Serialize)]
+pub struct ClientState {
+    /// 파일 저장이 켜져 있는지. 꺼져 있으면 브라우저 저장소만 쓴다
+    persist: bool,
+    values: std::collections::BTreeMap<String, String>,
+}
+
+/// 저장된 화면 상태. 파일 저장이 꺼져 있으면 `persist: false` (프론트는 localStorage 만 사용)
+pub async fn get_client_state(State(state): State<AppState>) -> Json<ClientState> {
+    match &state.store {
+        Some(s) => Json(ClientState { persist: true, values: s.load_client_state() }),
+        None => Json(ClientState { persist: false, values: Default::default() }),
+    }
+}
+
+/// 화면 상태 일부를 저장한다 (`{ key: value | null }`, null 은 삭제)
+pub async fn put_client_state(
+    State(state): State<AppState>,
+    Json(changes): Json<std::collections::BTreeMap<String, Option<String>>>,
+) -> Result<StatusCode, ApiError> {
+    let Some(store) = &state.store else { return Ok(StatusCode::NO_CONTENT) };
+    store.update_client_state(changes).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn storage_info(State(state): State<AppState>) -> Json<StorageInfo> {
     let names: std::collections::HashMap<String, String> =
         state.profiles.lock().unwrap().iter().map(|p| (p.id.clone(), p.name.clone())).collect();

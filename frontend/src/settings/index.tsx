@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { setStoredItem } from '../utils/clientState';
 import { DEFAULT_EDITOR, DEFAULT_EXEC, DEFAULT_KEYMAP, DEFAULT_TEMPLATES } from './defaults';
 import type { ActionId, EditorOptions, ExecOptions, Keymap, LiveTemplate, Settings } from './types';
 
@@ -49,7 +50,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+      setStoredItem(STORAGE_KEY, JSON.stringify(settings));
     } catch {
       /* 저장 불가 환경에서는 메모리에서만 유지 */
     }
