@@ -17,6 +17,8 @@ import {
   Workflow,
   Link2,
   CornerDownLeft,
+  Search,
+  X,
 } from 'lucide-react';
 import { ConnectionProfile } from '../types';
 import { useI18n } from '../i18n';
@@ -249,6 +251,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [trees, setTrees] = useState<Record<string, TreeState>>({});
   const [columns, setColumns] = useState<Record<string, ColumnState>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  /** 오브젝트 트리 검색어 (이름 부분 일치, 대소문자 무시) */
+  const [filter, setFilter] = useState('');
+  const q = filter.trim().toLowerCase();
+  const hit = (name: string) => !q || name.toLowerCase().includes(q);
   const [refreshing, setRefreshing] = useState(false);
   const lastToken = useRef(reloadToken);
 
@@ -309,7 +315,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
   };
 
-  const toggle = (nodeId: string) => setExpanded((prev) => ({ ...prev, [nodeId]: !prev[nodeId] }));
+  // 접속(루트) 노드만 기본 펼침, 스키마/폴더/오브젝트는 기본 접힘
+  const rootId = key ? `${key}|root` : 'root';
+  const defaultOpen = (nodeId: string) => nodeId === rootId;
+  const toggle = (nodeId: string) => setExpanded((prev) => ({ ...prev, [nodeId]: !(prev[nodeId] ?? defaultOpen(nodeId)) }));
 
   // 테이블을 펼칠 때 컬럼을 지연 조회
   const toggleTable = (tbl: TreeTable) => {
@@ -335,8 +344,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
       .catch((err) => setColumns((prev) => ({ ...prev, [colKey]: { status: 'error', error: String(err) } })));
   };
 
-  // 루트/스키마/폴더 노드는 기본 펼침(false 로 명시한 것만 접힘)
-  const isOpen = (nodeId: string) => expanded[nodeId] !== false;
+  // 루트만 기본 펼침. 검색 중에는 일치 항목이 있는 스키마/폴더를 펼쳐 보여 준다(forced)
+  const isOpen = (nodeId: string, forced = false) => (q && forced) || (expanded[nodeId] ?? defaultOpen(nodeId));
+
+  /** 검색어와 일치하는 부분 강조 */
+  const mark = (name: string) => {
+    if (!q) return name;
+    const i = name.toLowerCase().indexOf(q);
+    if (i < 0) return name;
+    return (
+      <>
+        {name.slice(0, i)}
+        <span className="bg-amber-400/30 text-amber-200 rounded-sm">{name.slice(i, i + q.length)}</span>
+        {name.slice(i + q.length)}
+      </>
+    );
+  };
 
   const renderTable = (tbl: TreeTable) => {
     if (!key) return null;
@@ -350,19 +373,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onDoubleClick={() => onTableDoubleClick(tbl.name)}
           className="flex items-center justify-between px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer group"
         >
-          <div className="flex items-center space-x-1.5 truncate">
-            {open ? <ChevronDown className="w-3 h-3 text-jb-muted" /> : <ChevronRight className="w-3 h-3 text-jb-muted" />}
-            {tbl.is_view ? <Eye className="w-3.5 h-3.5 text-purple-400" /> : <Table2 className="w-3.5 h-3.5 text-cyan-400" />}
-            <span className="font-semibold text-jb-text group-hover:text-jb-accent truncate">{tbl.name}</span>
+          <div className="flex items-center space-x-1.5 min-w-0">
+            {open ? <ChevronDown className="w-3 h-3 shrink-0 text-jb-muted" /> : <ChevronRight className="w-3 h-3 shrink-0 text-jb-muted" />}
+            {tbl.is_view ? <Eye className="w-3.5 h-3.5 shrink-0 text-purple-400" /> : <Table2 className="w-3.5 h-3.5 shrink-0 text-cyan-400" />}
+            <span className="font-semibold text-jb-text group-hover:text-jb-accent truncate">{mark(tbl.name)}</span>
           </div>
-          {colState?.status === 'ok' && <span className="text-[10px] text-jb-muted">{colState.columns.length}</span>}
+          {colState?.status === 'ok' && <span className="ml-2 shrink-0 text-[10px] text-jb-muted">{colState.columns.length}</span>}
         </div>
 
         {open && (
           <div className="ml-4 pl-1 border-l border-jb-border/40 space-y-0.5 mt-0.5">
             {!colState || colState.status === 'loading' ? (
               <div className="flex items-center space-x-1 px-1 text-[10px] text-jb-muted">
-                <Loader2 className="w-3 h-3 animate-spin" />
+                <Loader2 className="w-3 h-3 shrink-0 animate-spin" />
                 <span>{t('tree.loading')}</span>
               </div>
             ) : colState.status === 'error' ? (
@@ -370,11 +393,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
             ) : (
               colState.columns.map((col) => (
                 <div key={col.name} className="flex items-center justify-between px-1 py-0.5 hover:bg-jb-hover rounded text-[10px]">
-                  <div className="flex items-center space-x-1 text-jb-text truncate">
+                  <div className="flex items-center space-x-1 min-w-0 text-jb-text">
                     {col.is_pk ? (
                       <Key className="w-3 h-3 text-amber-400 shrink-0" />
                     ) : (
-                      <span className="w-3 text-center text-jb-muted">·</span>
+                      <span className="w-3 shrink-0 text-center text-jb-muted">·</span>
                     )}
                     <span className={col.is_pk ? 'text-amber-300 font-semibold truncate' : 'truncate'}>{col.name}</span>
                   </div>
@@ -388,7 +411,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   };
 
-  const renderFolder = (folderId: string, label: string, icon: string, tables: TreeTable[]) => {
+  const renderFolder = (folderId: string, label: string, icon: string, all: TreeTable[]) => {
+    const tables = all.filter((x) => hit(x.name));
     if (tables.length === 0) return null;
     return (
       <div>
@@ -396,18 +420,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onClick={() => toggle(folderId)}
           className="flex items-center space-x-1 px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer text-jb-muted hover:text-jb-text"
         >
-          {isOpen(folderId) ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-          <Folder className={`w-3.5 h-3.5 ${icon}`} />
-          <span>
+          {isOpen(folderId, true) ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
+          <Folder className={`w-3.5 h-3.5 shrink-0 ${icon}`} />
+          <span className="truncate">
             {label} ({tables.length})
           </span>
         </div>
-        {isOpen(folderId) && <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">{tables.map(renderTable)}</div>}
+        {isOpen(folderId, true) && <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">{tables.map(renderTable)}</div>}
       </div>
     );
   };
 
-  const renderRoutines = (folderId: string, routines: TreeRoutine[]) => {
+  const renderRoutines = (folderId: string, all: TreeRoutine[]) => {
+    const routines = all.filter((r) => hit(r.name));
     if (routines.length === 0) return null;
     return (
       <div>
@@ -415,13 +440,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onClick={() => toggle(folderId)}
           className="flex items-center space-x-1 px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer text-jb-muted hover:text-jb-text"
         >
-          {isOpen(folderId) ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-          <Folder className="w-3.5 h-3.5 text-orange-400/80" />
-          <span>
+          {isOpen(folderId, true) ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
+          <Folder className="w-3.5 h-3.5 shrink-0 text-orange-400/80" />
+          <span className="truncate">
             {t('tree.routines')} ({routines.length})
           </span>
         </div>
-        {isOpen(folderId) && (
+        {isOpen(folderId, true) && (
           <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">
             {routines.map((r) => {
               // 펼침: 파라미터 목록 (캐시에 함께 적재되어 있어 DB 왕복 없음). 더블클릭: 정의를 새 탭에
@@ -438,17 +463,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     title={`${r.is_function ? 'FUNCTION' : 'PROCEDURE'} ${r.schema}.${r.name}${r.valid ? '' : ` (${t('tree.invalid')})`}\n${t('tree.routineOpenHint')}`}
                     className="flex items-center justify-between px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer group"
                   >
-                    <div className="flex items-center space-x-1.5 truncate">
-                      {open ? <ChevronDown className="w-3 h-3 text-jb-muted" /> : <ChevronRight className="w-3 h-3 text-jb-muted" />}
+                    <div className="flex items-center space-x-1.5 min-w-0">
+                      {open ? <ChevronDown className="w-3 h-3 shrink-0 text-jb-muted" /> : <ChevronRight className="w-3 h-3 shrink-0 text-jb-muted" />}
                       {r.is_function ? (
                         <SquareFunction className="w-3.5 h-3.5 text-orange-400 shrink-0" />
                       ) : (
                         <Workflow className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                       )}
-                      <span className={`font-semibold truncate group-hover:text-jb-accent ${r.valid ? 'text-jb-text' : 'text-red-400 line-through'}`}>{r.name}</span>
+                      <span className={`font-semibold truncate group-hover:text-jb-accent ${r.valid ? 'text-jb-text' : 'text-red-400 line-through'}`}>{mark(r.name)}</span>
                       {!r.valid && <AlertCircle className="w-3 h-3 text-red-400 shrink-0" />}
                     </div>
-                    {r.params && <span className="text-[10px] text-jb-muted">{args.length}</span>}
+                    {r.params && <span className="ml-2 shrink-0 text-[10px] text-jb-muted">{args.length}</span>}
                   </div>
 
                   {open && (
@@ -460,7 +485,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       ) : null}
                       {args.map((p) => (
                         <div key={p.name} className="flex items-center justify-between px-1 py-0.5 hover:bg-jb-hover rounded text-[10px]">
-                          <div className="flex items-center space-x-1 text-jb-text truncate">
+                          <div className="flex items-center space-x-1 min-w-0 text-jb-text">
                             <span className="w-11 shrink-0 text-[9px] font-semibold text-sky-400">{p.mode}</span>
                             <span className="truncate">{p.name}</span>
                             {p.has_default && <span className="text-[9px] text-jb-muted">{t('tree.paramDefault')}</span>}
@@ -488,7 +513,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   };
 
-  const renderSynonyms = (folderId: string, synonyms: TreeSynonym[]) => {
+  const renderSynonyms = (folderId: string, all: TreeSynonym[]) => {
+    // 시노님은 이름 또는 대상(OWNER.NAME)으로 찾는다
+    const synonyms = all.filter((s) => hit(s.name) || hit(`${s.target_owner}.${s.target_name}`));
     if (synonyms.length === 0) return null;
     return (
       <div>
@@ -496,13 +523,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onClick={() => toggle(folderId)}
           className="flex items-center space-x-1 px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer text-jb-muted hover:text-jb-text"
         >
-          {isOpen(folderId) ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-          <Folder className="w-3.5 h-3.5 text-teal-400/80" />
-          <span>
+          {isOpen(folderId, true) ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
+          <Folder className="w-3.5 h-3.5 shrink-0 text-teal-400/80" />
+          <span className="truncate">
             {t('tree.synonyms')} ({synonyms.length})
           </span>
         </div>
-        {isOpen(folderId) && (
+        {isOpen(folderId, true) && (
           <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">
             {synonyms.map((s) => (
               <div
@@ -510,12 +537,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 title={`${s.owner === 'PUBLIC' ? 'PUBLIC SYNONYM' : 'SYNONYM'} ${s.owner}.${s.name} → ${s.target_owner}.${s.target_name}`}
                 className="flex items-center justify-between pl-[18px] pr-1.5 py-0.5 hover:bg-jb-hover rounded cursor-default"
               >
-                <div className="flex items-center space-x-1.5 truncate">
+                <div className="flex items-center space-x-1.5 min-w-0">
                   <Link2 className="w-3.5 h-3.5 text-teal-400 shrink-0" />
-                  <span className="font-semibold text-jb-text truncate">{s.name}</span>
+                  <span className="font-semibold text-jb-text truncate">{mark(s.name)}</span>
                   {s.owner === 'PUBLIC' && <span className="text-[9px] text-jb-muted">PUBLIC</span>}
                 </div>
-                <span className="text-[9px] text-jb-muted ml-2 truncate">
+                <span className="text-[9px] text-jb-muted ml-2 truncate max-w-[45%] shrink-0">
                   {s.target_owner}.{s.target_name}
                 </span>
               </div>
@@ -526,7 +553,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   };
 
-  const rootId = key ? `${key}|root` : 'root';
+  // 검색 결과: 스키마별 일치 개수 (0 이면 그 스키마는 숨김)
+  const matchCount = (sch: TreeSchema) =>
+    sch.tables.filter((x) => hit(x.name)).length +
+    (sch.routines ?? []).filter((r) => hit(r.name)).length +
+    (sch.synonyms ?? []).filter((s) => hit(s.name) || hit(`${s.target_owner}.${s.target_name}`)).length;
+  const totalMatches = q && tree?.status === 'ok' ? tree.schemas.reduce((n, sch) => n + matchCount(sch), 0) : 0;
 
   return (
     <aside className="w-full bg-jb-panel border-r border-jb-border flex flex-col h-full select-none text-xs">
@@ -581,6 +613,39 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </div>
 
+      {/* 오브젝트 트리 검색 (이름 부분 일치) */}
+      {conn && (
+        <div className="px-2 py-1.5 border-b border-jb-border bg-jb-panel">
+          <div className="relative flex items-center">
+            <Search className="absolute left-1.5 w-3.5 h-3.5 shrink-0 text-jb-muted pointer-events-none" />
+            <input
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setFilter('');
+              }}
+              placeholder={t('tree.searchPlaceholder')}
+              spellCheck={false}
+              className="w-full bg-jb-bg border border-jb-border text-jb-text text-[11px] rounded pl-6 pr-6 py-1 focus:outline-none focus:border-jb-accent font-mono"
+            />
+            {filter && (
+              <button
+                title={t('tree.searchClear')}
+                onClick={() => setFilter('')}
+                className="absolute right-1 p-0.5 text-jb-muted hover:text-jb-text rounded"
+              >
+                <X className="w-3 h-3 shrink-0" />
+              </button>
+            )}
+          </div>
+          {q && tree?.status === 'ok' && (
+            <div className="mt-1 text-[10px] text-jb-muted">
+              {totalMatches > 0 ? t('tree.searchMatches', { n: totalMatches }) : t('tree.searchNone')}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* 데이터베이스 객체 트리: 선택된 접속과 동기화 */}
       <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5 font-mono text-[11px] text-jb-text">
         {conn && (
@@ -589,12 +654,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onClick={() => toggle(rootId)}
               className="flex items-center space-x-1 px-1.5 py-1 hover:bg-jb-hover rounded cursor-pointer text-jb-text font-semibold"
             >
-              {isOpen(rootId) ? <ChevronDown className="w-3.5 h-3.5 text-jb-muted" /> : <ChevronRight className="w-3.5 h-3.5 text-jb-muted" />}
-              <Server className="w-3.5 h-3.5" style={{ color: conn.environment.primary_color }} />
+              {isOpen(rootId, true) ? <ChevronDown className="w-3.5 h-3.5 shrink-0 text-jb-muted" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0 text-jb-muted" />}
+              <Server className="w-3.5 h-3.5 shrink-0" style={{ color: conn.environment.primary_color }} />
               <span className="truncate">{conn.name}</span>
             </div>
 
-            {isOpen(rootId) && (
+            {isOpen(rootId, true) && (
               <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">
                 {!tree || tree.status === 'loading' ? (
                   <div className="flex items-center space-x-1.5 px-1.5 py-1 text-jb-muted">
@@ -616,16 +681,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 ) : (
                   tree.schemas.map((sch) => {
                     const schemaId = `${key}|sch|${sch.name}`;
+                    if (q && matchCount(sch) === 0) return null;
                     return (
                       <div key={sch.name}>
                         <div
                           onClick={() => toggle(schemaId)}
                           className="flex items-center space-x-1 px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer text-jb-muted hover:text-jb-text"
                         >
-                          {isOpen(schemaId) ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-                          <Folder className="w-3.5 h-3.5 text-amber-500/80" />
+                          {isOpen(schemaId, true) ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
+                          <Folder className="w-3.5 h-3.5 shrink-0 text-amber-500/80" />
                           <span
-                            className="font-medium text-jb-text"
+                            className="font-medium text-jb-text truncate"
                             title={sch.loaded_at_ms ? t('tree.cachedAt', { time: new Date(sch.loaded_at_ms).toLocaleString() }) : undefined}
                           >
                             {sch.name}
@@ -638,7 +704,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         {isOpen(schemaId) && !sch.error && sch.tables.length === 0 && !sch.routines?.length && !sch.synonyms?.length && (
                           <div className="ml-6 mt-0.5 text-[10px] text-jb-muted">{t('tree.noObjects')}</div>
                         )}
-                        {isOpen(schemaId) && (
+                        {isOpen(schemaId, true) && (
                           <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">
                             {renderFolder(`${schemaId}|tables`, t('tree.tables'), 'text-blue-400/80', sch.tables.filter((x) => !x.is_view))}
                             {renderFolder(`${schemaId}|views`, t('tree.views'), 'text-purple-400/80', sch.tables.filter((x) => x.is_view))}
