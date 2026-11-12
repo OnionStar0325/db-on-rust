@@ -12,7 +12,7 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { QueryResult, DataValue, ConsoleEntry, RecordField, MultiDbRun, dbTimeOf } from '../types';
-import { ResultGrid } from './ResultGrid';
+import { ResultGrid, Cell as GridCell } from './ResultGrid';
 import { useI18n } from '../i18n';
 import { useMessage } from './MessageDialog';
 import { ExportFormat, ExportTable, saveExport } from '../utils/exportResult';
@@ -28,7 +28,11 @@ interface BottomPanelProps {
   data: QueryResult | null;
   onCellChange: (rowIndex: number, colName: string, originalVal: DataValue, newVal: DataValue) => void;
   dirtyCells: Record<string, { original: DataValue; current: DataValue }>;
-  onSelectCell: (colName: string, value: DataValue, record: RecordField[]) => void;
+  onSelectCell: (colName: string, value: DataValue, record: RecordField[], refresh?: boolean) => void;
+  /** 결과 그리드 선택 위치를 탭별로 보관 (stateKey = 콘솔 탭 ID) */
+  gridStateKey?: string;
+  gridActive?: GridCell | null;
+  onGridActiveChange?: (cell: GridCell | null) => void;
   onApplyClick: () => void;
   tableName?: string;
   consoleLog: ConsoleEntry[];
@@ -64,6 +68,9 @@ export const BottomPanel = React.memo(function BottomPanel({
   onCellChange,
   dirtyCells,
   onSelectCell,
+  gridStateKey,
+  gridActive,
+  onGridActiveChange,
   onApplyClick,
   tableName = 'users',
   consoleLog,
@@ -303,6 +310,9 @@ export const BottomPanel = React.memo(function BottomPanel({
             primaryKeys={primaryKeys}
             notice={notice}
             exportRef={exportRef}
+            stateKey={gridStateKey}
+            initialActive={gridActive}
+            onActiveCellChange={onGridActiveChange}
           />
         </div>
       ) : activeTab === 'multi' && multiRun ? (

@@ -82,8 +82,6 @@ export const en: Record<MessageKey, string> = {
   'right.copyJson': 'Copy JSON',
   'right.target': 'Target',
   'right.targetNone': 'none',
-  'right.autoFormatted': 'Auto Formatted',
-  'right.noCell': 'No cell selected.',
   'right.reverseSql': 'Reverse Generated SQL',
   'right.copySql': 'Copy SQL',
   'right.prodWarnTitle': 'Production safety notice:',

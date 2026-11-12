@@ -16,7 +16,7 @@ interface FilterSpec {
   op: FilterOp;
   value: string;
 }
-interface Cell {
+export interface Cell {
   row: number; // 원본 rows 인덱스 (정렬/필터와 무관하게 안정적)
   col: number;
 }
@@ -78,7 +78,8 @@ interface ResultGridProps {
   data: QueryResult | null;
   dirtyCells: Record<string, { original: DataValue; current: DataValue }>;
   onCellChange: (rowIndex: number, colName: string, originalVal: DataValue, newVal: DataValue) => void;
-  onSelectCell: (colName: string, value: DataValue, record: RecordField[]) => void;
+  /** 셀 선택. refresh 가 true 면 사용자가 고른 것이 아니라 새 결과로 같은 셀의 값을 다시 알린 것 */
+  onSelectCell: (colName: string, value: DataValue, record: RecordField[], refresh?: boolean) => void;
   /** 툴바의 전체 클라이언트 필터 (모든 컬럼 값에서 부분 일치) */
   filterText: string;
   /** 추가 예정(INSERT) 행들 — 표 맨 아래에 표시 */
@@ -105,6 +106,12 @@ interface ResultGridProps {
    * 필터/정렬이 반영된 행 순서, 값은 DB 원본 값 (적용 전인 셀 수정/추가 행은 제외).
    */
   exportRef?: React.MutableRefObject<(() => ExportTable) | null>;
+  /** 선택 위치를 따로 보관하는 단위 (콘솔 탭 ID). 바뀌면 그 탭의 선택 위치(initialActive)로 바꾼다 */
+  stateKey?: string;
+  /** 처음 그릴 때와 stateKey 가 바뀔 때 복원할 선택 셀 */
+  initialActive?: Cell | null;
+  /** 선택 셀이 바뀔 때마다 알림 (상위가 탭별로 보관) */
+  onActiveCellChange?: (cell: Cell | null) => void;
 }
 
 /** 컬럼 메타의 data_type → 편집 입력 해석용 기준 값 */
@@ -122,6 +129,7 @@ const typeHint = (dataType: string | Record<string, unknown>): DataValue => {
 export const ResultGrid = React.memo(function ResultGrid({
   data, dirtyCells, onCellChange, onSelectCell, filterText, newRows, deletedRows, onNewRowChange, onActiveRowChange,
   editable, primaryKeys, notice, hasMore, fetching, fetchSize, onFetchMore, onFetchAll, exportRef,
+  stateKey, initialActive, onActiveCellChange,
 }: ResultGridProps) {
   const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -135,7 +143,12 @@ export const ResultGrid = React.memo(function ResultGrid({
   const [widths, setWidths] = useState<Record<number, number>>({});
   const [sorts, setSorts] = useState<SortSpec[]>([]);
   const [filters, setFilters] = useState<Record<number, FilterSpec>>({});
-  const [active, setActive] = useState<Cell | null>(null);
+  // 처음 그릴 때는 보관된 선택 위치에서 시작한다 (결과 패널을 다시 열었을 때 등)
+  const [active, setActive] = useState<Cell | null>(() => {
+    const r = data?.rows.length ?? 0;
+    const c = data?.columns.length ?? 0;
+    return initialActive && initialActive.row < r + newRows.length && initialActive.col < c ? initialActive : null;
+  });
   const [editing, setEditing] = useState<Cell | null>(null);
   const [editValue, setEditValue] = useState('');
   const [menu, setMenu] = useState<{ x: number; y: number; col: number } | null>(null);
@@ -144,9 +157,13 @@ export const ResultGrid = React.memo(function ResultGrid({
   const columns = data?.columns ?? [];
   const rows = data?.rows ?? [];
 
-  // 컬럼 구성이 바뀌면 크기/정렬/필터/선택 초기화 (같은 컬럼 재실행이면 유지)
+  // 컬럼 구성이 바뀌면 크기/정렬/필터/선택 초기화 (같은 컬럼 재실행이면 유지).
+  // 처음 그릴 때는 건너뛴다 (복원한 선택 위치를 지우지 않도록)
   const signature = columns.map((c) => c.name).join('\u0001');
+  const resetSignature = useRef(signature);
   useEffect(() => {
+    if (resetSignature.current === signature) return;
+    resetSignature.current = signature;
     setWidths({});
     setSorts([]);
     setFilters({});
@@ -158,6 +175,37 @@ export const ResultGrid = React.memo(function ResultGrid({
   useEffect(() => {
     setActive((a) => (a && a.row < rows.length + newRows.length ? a : null));
   }, [rows.length, newRows.length]);
+
+  // 새 결과(재조회, 더 불러오기)가 오면 선택이 유지되는 경우(컬럼 구성이 같고 그 행이 남아 있음)
+  // 같은 셀의 새 값을 바로 알린다. 선택이 풀리는 경우는 상위가 이미 비워 두었다.
+  // 탭 전환으로 결과가 바뀐 경우는 아래 탭 전환 처리가 맡는다 (상위가 그 탭의 선택값을 복원한다).
+  const prevSignature = useRef(signature);
+  const prevKey = useRef(stateKey);
+  useEffect(() => {
+    const sameColumns = prevSignature.current === signature;
+    prevSignature.current = signature;
+    if (prevKey.current !== stateKey) return;
+    if (!data || !sameColumns || !active || active.row >= rows.length + newRows.length || active.col >= columns.length) return;
+    const record: RecordField[] = columns.map((c, i) => ({ name: c.name, value: effectiveCell(active.row, i) }));
+    onSelectCell(columns[active.col].name, effectiveCell(active.row, active.col), record, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
+
+  // 탭 전환: 그 탭에 보관된 선택 위치로 바꾼다 (위의 초기화보다 나중에 실행되어야 한다)
+  useEffect(() => {
+    if (prevKey.current === stateKey) return;
+    prevKey.current = stateKey;
+    const valid = initialActive && initialActive.row < rows.length + newRows.length && initialActive.col < columns.length;
+    setActive(valid ? initialActive : null);
+    setEditing(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stateKey]);
+
+  // 선택 셀을 상위에 알림 (탭별 보관)
+  useEffect(() => {
+    onActiveCellChange?.(active);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active?.row, active?.col]);
 
   // 선택된 행을 상위(툴바 버튼)에 알림
   useEffect(() => {

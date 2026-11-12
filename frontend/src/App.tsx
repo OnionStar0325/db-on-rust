@@ -113,6 +113,11 @@ export default function App() {
       { ...e, id: Date.now() + Math.random(), time: new Date().toLocaleTimeString() },
     ]);
   const selectionRef = useRef<SelectionInfo>({ offset: 0, selectedText: '' });
+  // 활성 탭의 결과 그리드 선택 셀 (탭 전환 시 TabState.gridActive 로 보관/복원)
+  const gridActiveRef = useRef<TabState['gridActive']>(null);
+  const handleGridActiveChange = useCallback((cell: TabState['gridActive']) => {
+    gridActiveRef.current = cell;
+  }, []);
   const pendingRun = useRef<{ mode: RunMode; text: string } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const [connections, setConnections] = useState<ConnectionProfile[]>([]);
@@ -610,6 +615,8 @@ export default function App() {
         if (fetchInfo.cursorId && fetchInfo.cursorId !== lastCursor) closeCursor(fetchInfo.cursorId);
         setFetchInfo({ cursorId: lastCursor, hasMore: !!lastCursor, loading: false });
         setQueryResult(last);
+        // 새 결과: JSON View 를 비우고, 그리드가 선택을 유지하면 그 셀의 새 값으로 다시 채운다
+        setSelectedCellData(null);
         setDirtyCells({});
         setNewRows([]);
         setDeletedRows(new Set());
@@ -819,6 +826,7 @@ export default function App() {
     cursorId: fetchInfo.cursorId,
     hasMore: fetchInfo.hasMore,
     selection: selectionRef.current,
+    gridActive: gridActiveRef.current,
   });
 
   // 저장해 둔 탭 상태를 실시간 state 로 복원
@@ -837,6 +845,7 @@ export default function App() {
     lastRun.current = tab.lastRun;
     setFetchInfo({ cursorId: tab.cursorId, hasMore: tab.hasMore, loading: false });
     selectionRef.current = tab.selection;
+    gridActiveRef.current = tab.gridActive;
     pendingRun.current = null;
   };
 
@@ -1176,9 +1185,10 @@ export default function App() {
   });
 
   // 셀 클릭 시 우측 패널(JSON View / Script)과 실시간 연동
-  const handleSelectCell = useStableCallback((colName: string, value: DataValue, record: RecordField[]) => {
+  const handleSelectCell = useStableCallback((colName: string, value: DataValue, record: RecordField[], refresh?: boolean) => {
     setSelectedCellData({ colName, value, record });
-    if (!isRightPanelOpen) {
+    // 새 결과로 같은 셀을 다시 알린 경우에는 닫아 둔 패널을 열지 않는다
+    if (!refresh && !isRightPanelOpen) {
       setIsRightPanelOpen(true);
     }
   });
@@ -1514,6 +1524,9 @@ export default function App() {
               onCellChange={handleCellChange}
               dirtyCells={dirtyCells}
               onSelectCell={handleSelectCell}
+              gridStateKey={activeTabId}
+              gridActive={gridActiveRef.current}
+              onGridActiveChange={handleGridActiveChange}
               onApplyClick={handleApplyClick}
               tableName={gridContext?.table ?? ''}
               consoleLog={consoleLog}

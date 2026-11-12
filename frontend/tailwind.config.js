@@ -22,6 +22,14 @@ export default {
           text: '#dfe1e5',        // 기본 텍스트
           muted: '#9ba0a8',       // 부가 텍스트 (panel 5.25:1, hover 4.53:1)
           icon: '#aeb3c0',        // 아이콘 기본색
+          // SQL 에디터/JSON View 구문 색상 (DataGrip 기본 Dark, DESIGN.md color.syntax.*)
+          syntax: {
+            text: '#BCBEC4',      // 기본 텍스트, 구두점
+            key: '#C77DBB',       // 컬럼명 / JSON 노드명
+            string: '#6AAB73',    // 문자열 값
+            number: '#2AACB8',    // 숫자 값
+            keyword: '#CF8E6D',   // 키워드 / JSON true·false·null
+          },
         }
       },
       fontFamily: {

@@ -20,6 +20,8 @@ export interface TabState {
   cursorId: string | null;
   hasMore: boolean;
   selection: { offset: number; selectedText: string };
+  /** 결과 그리드의 선택 셀 (원본 행 인덱스, 컬럼 인덱스) */
+  gridActive: { row: number; col: number } | null;
   /** 최근 사용 시각 (Ctrl+E 목록 정렬용) */
   lastUsed: number;
   /** 이 탭의 트랜잭션 모드 (null = 접속의 기본 모드) */
@@ -61,6 +63,7 @@ export const createTab = (name: string, sql: string, connectionId: string | null
   cursorId: null,
   hasMore: false,
   selection: { offset: 0, selectedText: '' },
+  gridActive: null,
   lastUsed: Date.now(),
   txMode: null,
   txPending: false,

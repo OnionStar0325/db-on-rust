@@ -90,8 +90,6 @@ export const ko = {
   'right.copyJson': 'JSON 복사',
   'right.target': 'Target',
   'right.targetNone': '없음',
-  'right.autoFormatted': 'Auto Formatted',
-  'right.noCell': '선택된 셀이 없습니다.',
   'right.reverseSql': 'Reverse Generated SQL',
   'right.copySql': 'SQL 복사',
   'right.prodWarnTitle': '운영 환경(Prod) 안전 알림:',

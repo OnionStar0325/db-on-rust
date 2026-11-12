@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { JsonTokenKind, tokenizeJsonLine } from '../utils/jsonTokens';
 import {
   Code,
   CheckCircle2,
@@ -6,8 +7,7 @@ import {
   Check,
   ChevronRight,
   ChevronLeft,
-  Search,
-  Sparkles
+  Search
 } from 'lucide-react';
 import { DataValue, SelectedCell } from '../types';
 import { makeMatcher, recordToJsonLines } from '../utils/recordJson';
@@ -22,6 +22,16 @@ interface RightPanelProps {
   onExecuteApply: () => void;
   isProduction?: boolean;
 }
+
+/** JSON View 토큰 종류별 색상: 노드명과 값(문자열/숫자/true·false·null)을 구분한다 */
+const JSON_TOKEN_CLASS: Record<JsonTokenKind, string> = {
+  key: 'text-jb-syntax-key',
+  string: 'text-jb-syntax-string',
+  number: 'text-jb-syntax-number',
+  literal: 'text-jb-syntax-keyword',
+  punct: 'text-jb-syntax-text',
+  text: '',
+};
 
 export const RightPanel: React.FC<RightPanelProps> = ({
   isOpen,
@@ -61,30 +71,54 @@ export const RightPanel: React.FC<RightPanelProps> = ({
 
   // JSON 데이터 계산: 클릭한 셀이 속한 레코드 전체(검색어가 있으면 일치하는 노드만), 선택한 컬럼 영역은 강조
   const filtering = !!search.matcher;
-  const jsonLines = selectedCellData
-    ? recordToJsonLines(selectedCellData.record, selectedCellData.colName, search.matcher)
-    : [{ text: JSON.stringify({ message: t('right.noCell') }, null, 2), selected: false }];
+  // 선택한 셀이 없으면 비워 둔다
+  const jsonLines = selectedCellData ? recordToJsonLines(selectedCellData.record, selectedCellData.colName, search.matcher) : [];
   const jsonContent = jsonLines.map((l) => l.text).join('\n');
 
-  // 일치한 부분을 <mark> 로 강조
+  // 한 줄을 노드명/값 종류별 색으로 나누고, 검색과 일치한 부분은 <mark> 로 강조
   const renderText = (text: string): React.ReactNode => {
+    if (!text) return ' ';
+    // 검색 일치 구간 [시작, 끝)
+    const marks: [number, number][] = [];
     const hl = search.matcher?.highlight;
-    if (!hl || !text) return text || ' ';
-    const parts: React.ReactNode[] = [];
-    let last = 0;
-    for (const m of text.matchAll(hl)) {
-      if (!m[0]) continue;
-      const idx = m.index ?? 0;
-      if (idx > last) parts.push(text.slice(last, idx));
-      parts.push(
-        <mark key={idx} className="bg-amber-400/40 text-white rounded-sm">
-          {m[0]}
-        </mark>,
-      );
-      last = idx + m[0].length;
+    if (hl) {
+      for (const m of text.matchAll(hl)) {
+        if (!m[0]) continue;
+        const idx = m.index ?? 0;
+        marks.push([idx, idx + m[0].length]);
+      }
     }
-    if (last < text.length) parts.push(text.slice(last));
-    return parts.length > 0 ? parts : text;
+    const inMark = (pos: number) => marks.some(([a, b]) => pos >= a && pos < b);
+    const parts: React.ReactNode[] = [];
+    let pos = 0;
+    for (const tok of tokenizeJsonLine(text)) {
+      const end = pos + tok.text.length;
+      // 토큰을 검색 일치 경계에서 다시 자른다
+      const cuts = new Set([pos, end]);
+      for (const [a, b] of marks) {
+        if (a > pos && a < end) cuts.add(a);
+        if (b > pos && b < end) cuts.add(b);
+      }
+      const points = [...cuts].sort((x, y) => x - y);
+      for (let k = 0; k < points.length - 1; k++) {
+        const [a, b] = [points[k], points[k + 1]];
+        const piece = text.slice(a, b);
+        const cls = JSON_TOKEN_CLASS[tok.kind];
+        parts.push(
+          inMark(a) ? (
+            <mark key={a} className={`bg-amber-400/40 rounded-sm ${cls}`}>
+              {piece}
+            </mark>
+          ) : (
+            <span key={a} className={cls}>
+              {piece}
+            </span>
+          ),
+        );
+      }
+      pos = end;
+    }
+    return parts;
   };
 
   const handleCopy = (text: string) => {
@@ -159,27 +193,23 @@ export const RightPanel: React.FC<RightPanelProps> = ({
 
           <div className="flex items-center justify-between px-3 py-1 bg-jb-panel/50 text-[10px] text-jb-muted border-b border-jb-border">
             <span>{t('right.target')}: <strong className="text-jb-text">{selectedCellData?.colName || t('right.targetNone')}</strong></span>
-            <span className="flex items-center space-x-1 text-jb-accent">
-              <Sparkles className="w-3 h-3" />
-              <span>{t('right.autoFormatted')}</span>
-            </span>
           </div>
 
           <div
             ref={jsonScrollRef}
-            className="flex-1 overflow-auto py-3 font-mono text-[11px] text-emerald-400 leading-relaxed select-text"
+            className="flex-1 overflow-auto py-3 font-mono text-[11px] text-jb-syntax-text leading-relaxed select-text"
           >
             {search.error && (
               <div className="px-3 pb-2 text-[10px] text-red-400">{t('right.regexError', { error: search.error })}</div>
             )}
-            {filtering && jsonLines.length === 0 ? (
+            {filtering && selectedCellData && jsonLines.length === 0 ? (
               <div className="px-3 text-jb-muted italic">{t('right.jsonNoMatch')}</div>
             ) : (
               jsonLines.map((line, i) => (
                 <div
                   key={i}
                   data-hl={line.selected ? '1' : undefined}
-                  className={`whitespace-pre px-3 ${line.selected ? 'bg-jb-accent/25 border-l-2 border-jb-accent text-white' : 'border-l-2 border-transparent'}`}
+                  className={`whitespace-pre px-3 ${line.selected ? 'bg-jb-accent/25 border-l-2 border-jb-accent' : 'border-l-2 border-transparent'}`}
                 >
                   {renderText(line.text)}
                 </div>
