@@ -408,7 +408,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cache::{CachedColumn, CachedTable};
+    use crate::cache::{CachedColumn, CachedRoutine, CachedTable};
 
     #[test]
     fn oracle_tns_alias_and_descriptor_secret_roundtrip() {
@@ -541,6 +541,8 @@ mod tests {
                     is_view: false,
                     columns: vec![CachedColumn { name: "ID".into(), type_name: "NUMBER".into(), is_pk: true, nullable: false }],
                 }],
+                routines: Some(vec![CachedRoutine { name: "GET_SAL".into(), schema: "HR".into(), is_function: true, valid: true, params: None }]),
+                synonyms: None,
                 loaded_at_ms: 42,
                 error: None,
             },
@@ -548,6 +550,8 @@ mod tests {
         store.save_cache("conn-1", &schemas).unwrap();
         let loaded = store.load_cache("conn-1").unwrap();
         assert_eq!(loaded["HR"].tables[0].columns[0].name, "ID");
+        let routines = loaded["HR"].routines.as_ref().unwrap();
+        assert_eq!((routines[0].name.as_str(), routines[0].is_function), ("GET_SAL", true));
         assert_eq!(loaded["HR"].loaded_at_ms, 42);
 
         let list = store.list_cache_files();

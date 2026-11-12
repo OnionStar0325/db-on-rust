@@ -115,6 +115,41 @@ pub struct TableMeta {
     pub columns: Vec<ColumnMeta>,
 }
 
+/// 저장 프로시저/함수 메타데이터 (패키지 밖의 독립 오브젝트)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoutineMeta {
+    pub schema: String,
+    pub name: String,
+    /// true 면 FUNCTION, false 면 PROCEDURE
+    pub is_function: bool,
+    /// 컴파일 상태가 유효한지 (Oracle ALL_OBJECTS.STATUS = 'VALID')
+    pub valid: bool,
+    /// 파라미터 (함수의 반환값은 mode = "RETURN"). None 이면 드라이버가 알려 주지 않음
+    #[serde(default)]
+    pub params: Option<Vec<RoutineParam>>,
+}
+
+/// 프로시저/함수 파라미터
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoutineParam {
+    /// 반환값은 빈 문자열
+    pub name: String,
+    pub data_type: String,
+    /// IN / OUT / IN/OUT / RETURN
+    pub mode: String,
+    /// 기본값이 있어 생략할 수 있는지
+    pub has_default: bool,
+}
+
+/// 시노님 (Oracle). owner 가 PUBLIC 이면 공용 시노님
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SynonymMeta {
+    pub owner: String,
+    pub name: String,
+    pub target_owner: String,
+    pub target_name: String,
+}
+
 /// 바인딩 변수 값
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BoundValue {

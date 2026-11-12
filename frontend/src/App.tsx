@@ -412,7 +412,8 @@ export default function App() {
     const sql = sqlRef.current;
     if (selectedText.trim()) return selectedText;
     if (mode === 'script') return sql;
-    return statementAtOffset(sql, offset)?.text ?? '';
+    const plsql = !!currentConnection && dbKindFromUrl(currentConnection.connection_url) === 'oracle';
+    return statementAtOffset(sql, offset, { plsql })?.text ?? '';
   };
 
   const handleRun = async (mode: RunMode = 'statement') => {
@@ -456,7 +457,7 @@ export default function App() {
 
     const statements =
       mode === 'script'
-        ? splitStatements(text).map((s) => s.text)
+        ? splitStatements(text, { plsql: kind === 'oracle' }).map((s) => s.text)
         : mode === 'explain'
         ? [explainPlan(kind, text)?.main ?? text]
         : [text];
@@ -721,6 +722,40 @@ export default function App() {
     const base = syncedTabs();
     const fresh = createTab(nextTabName(base), '', currentConnection?.id ?? null);
     activate(fresh, [...base, fresh]);
+  };
+
+  // 사이드바에서 프로시저/함수를 더블클릭: DB 에서 정의를 읽어 새 탭(이름 = 오브젝트 이름)에 연다.
+  // 같은 접속에 같은 정의가 열린 탭이 있으면 그 탭으로 전환한다.
+  const openRoutineDefinition = async (r: { schema: string; name: string; is_function: boolean }) => {
+    const conn = currentConnection;
+    if (!conn) return;
+    try {
+      const res = await fetch('/api/schema/routine-source', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: dbKindFromUrl(conn.connection_url), connection_url: conn.connection_url, ...r }),
+      });
+      const data: { source: string | null; error: string | null } = res.ok
+        ? await res.json()
+        : { source: null, error: `HTTP ${res.status}` };
+      if (!data.source) {
+        message.error(t('app.routineSourceFailed', { name: `${r.schema}.${r.name}` }), data.error ?? '');
+        return;
+      }
+      const base = syncedTabs();
+      const existing = base.find((x) => x.connectionId === conn.id && x.sql === data.source);
+      if (existing) {
+        switchTab(existing.id);
+        return;
+      }
+      const used = new Set(base.map((x) => x.name));
+      let name = r.name;
+      for (let i = 1; used.has(name); i++) name = `${r.name}_${i}`;
+      const fresh = createTab(name, data.source, conn.id);
+      activate(fresh, [...base, fresh], conn);
+    } catch (err) {
+      message.error(t('app.routineSourceFailed', { name: `${r.schema}.${r.name}` }), String(err));
+    }
   };
 
   // 접속 선택. 접속별 세트 모드에서는 그 접속의 탭 세트(가장 최근 탭)로 전환하고, 탭이 없으면 빈 콘솔을 만든다.
@@ -1181,6 +1216,7 @@ export default function App() {
             currentConnection={currentConnection}
             onSelectConnection={(c) => selectConnection(c)}
             onTableDoubleClick={handleTableDoubleClick}
+            onRoutineOpen={openRoutineDefinition}
             onAddConnection={() => setDsModal({ isOpen: true, editing: null })}
             onEditConnection={(c) => setDsModal({ isOpen: true, editing: c })}
             reloadToken={cacheVersion}

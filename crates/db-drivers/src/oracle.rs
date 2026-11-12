@@ -299,11 +299,38 @@ pub fn resolve_tns_alias(location: &str, alias: &str) -> Result<String, DbError>
     )))
 }
 
-/// Oracle 은 문장 끝의 `;` 를 허용하지 않는다(ORA-00933). 단, PL/SQL 블록(`END;`)은 유지한다.
+/// PL/SQL 프로그램 단위를 만드는 문장인지 (`CREATE [OR REPLACE] [[NON]EDITIONABLE] PROCEDURE|FUNCTION|PACKAGE|TRIGGER|TYPE ...`)
+pub fn is_plsql_unit(sql: &str) -> bool {
+    let words: Vec<String> = sql.split_whitespace().take(6).map(|w| w.to_ascii_lowercase()).collect();
+    let mut i = 0;
+    if words.get(i).map(String::as_str) != Some("create") {
+        return false;
+    }
+    i += 1;
+    if words.get(i).map(String::as_str) == Some("or") && words.get(i + 1).map(String::as_str) == Some("replace") {
+        i += 2;
+    }
+    if matches!(words.get(i).map(String::as_str), Some("editionable" | "noneditionable")) {
+        i += 1;
+    }
+    matches!(
+        words.get(i).map(String::as_str),
+        Some("procedure" | "function" | "package" | "trigger" | "type" | "library")
+    ) || words.get(i).is_some_and(|w| w.starts_with("procedure") || w.starts_with("function"))
+}
+
+/// Oracle 은 문장 끝의 `;` 를 허용하지 않는다(ORA-00933). 단, PL/SQL 블록(`END;`)과
+/// 프로그램 단위 정의(`CREATE ... PROCEDURE` 등)는 유지하고, SQL*Plus 식 마지막 `/` 줄만 뗀다.
 pub fn normalize_oracle_sql(sql: &str) -> String {
-    let t = sql.trim();
+    let mut t = sql.trim();
+    // 마지막 줄이 `/` 만 있으면 SQL*Plus 실행 표시이므로 제거
+    if let Some(head) = t.strip_suffix('/') {
+        if head.ends_with('\n') || head.ends_with("\r\n") {
+            t = head.trim_end();
+        }
+    }
     let lower = t.to_ascii_lowercase();
-    let plsql = lower.starts_with("begin") || lower.starts_with("declare") || lower.ends_with("end;");
+    let plsql = lower.starts_with("begin") || lower.starts_with("declare") || lower.ends_with("end;") || is_plsql_unit(t);
     if plsql {
         return t.to_string();
     }
@@ -360,8 +387,9 @@ mod native {
     use async_trait::async_trait;
     use db_core::{
         BoundValue, ColumnMeta, ColumnType, DataValue, DbConnection, DbError, QueryResult, RowCursor,
-        RowData, SchemaProvider, TableMeta,
+        RoutineMeta, RoutineParam, RowData, SchemaProvider, SynonymMeta, TableMeta,
     };
+    use std::collections::HashMap;
     use oracle::sql_type::OracleType;
     use oracle::Connection;
     use std::sync::{Arc, Mutex};
@@ -839,6 +867,141 @@ mod native {
             .map_err(|e| DbError::SchemaError(e.to_string()))?
         }
 
+        /// 독립 프로시저/함수 (패키지 안의 서브프로그램은 제외)
+        async fn get_routines(&mut self, schema: &str) -> Result<Vec<RoutineMeta>, DbError> {
+            let conn = Arc::clone(&self.conn);
+            let schema = schema.to_string();
+            task::spawn_blocking(move || {
+                let guard = lock(&conn)?;
+                let rows = guard
+                    .query_as::<(String, String, String)>(
+                        "SELECT object_name, object_type, status FROM all_objects \
+                          WHERE owner = :1 AND object_type IN ('PROCEDURE', 'FUNCTION') \
+                          ORDER BY object_name",
+                        &[&schema],
+                    )
+                    .map_err(schema_err)?;
+                let mut objects = Vec::new();
+                for r in rows {
+                    objects.push(r.map_err(schema_err)?);
+                }
+
+                // 파라미터는 한 번에 읽는다. DEFAULTED 가 없는 구버전은 기본값 정보 없이
+                type ArgRow = (String, Option<String>, i64, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>);
+                let args_sql = |defaulted: &str| {
+                    format!(
+                        "SELECT object_name, argument_name, position, data_type, in_out, type_owner, type_name, {defaulted} \
+                           FROM all_arguments \
+                          WHERE owner = :1 AND package_name IS NULL AND data_level = 0 \
+                          ORDER BY object_name, sequence"
+                    )
+                };
+                let arg_rows = guard
+                    .query_as::<ArgRow>(&args_sql("defaulted"), &[&schema])
+                    .or_else(|_| guard.query_as::<ArgRow>(&args_sql("'N'"), &[&schema]))
+                    .map_err(schema_err)?;
+                let mut params: HashMap<String, Vec<RoutineParam>> = HashMap::new();
+                for r in arg_rows {
+                    let (object, arg, position, data_type, in_out, type_owner, type_name, defaulted) = r.map_err(schema_err)?;
+                    // 인자가 없는 프로시저는 이름/타입이 빈 행 하나가 있다
+                    if arg.is_none() && position != 0 {
+                        continue;
+                    }
+                    let data_type = match (type_owner, type_name) {
+                        (Some(o), Some(n)) => format!("{o}.{n}"),
+                        (None, Some(n)) => n,
+                        _ => data_type.unwrap_or_default(),
+                    };
+                    params.entry(object).or_default().push(RoutineParam {
+                        name: arg.unwrap_or_default(),
+                        data_type,
+                        mode: if position == 0 { "RETURN".to_string() } else { in_out.unwrap_or_else(|| "IN".to_string()) },
+                        has_default: defaulted.as_deref() == Some("Y"),
+                    });
+                }
+
+                Ok(objects
+                    .into_iter()
+                    .map(|(name, kind, status)| RoutineMeta {
+                        params: Some(params.remove(&name).unwrap_or_default()),
+                        schema: schema.clone(),
+                        name,
+                        is_function: kind == "FUNCTION",
+                        valid: status == "VALID",
+                    })
+                    .collect())
+            })
+            .await
+            .map_err(|e| DbError::SchemaError(e.to_string()))?
+        }
+
+        /// DBMS_METADATA 로 `CREATE OR REPLACE ... "OWNER"."NAME"` 를 만들고, 권한이 없으면 ALL_SOURCE 로 대신한다.
+        /// 끝에는 SQL*Plus 식 `/` 줄을 붙인다 (스크립트 실행 시 문장 경계).
+        async fn get_routine_source(&mut self, schema: &str, name: &str, is_function: bool) -> Result<String, DbError> {
+            let conn = Arc::clone(&self.conn);
+            let (schema, name) = (schema.to_string(), name.to_string());
+            let kind = if is_function { "FUNCTION" } else { "PROCEDURE" };
+            task::spawn_blocking(move || {
+                let guard = lock(&conn)?;
+                let ddl = guard
+                    .query_row_as::<(Option<String>,)>("SELECT DBMS_METADATA.GET_DDL(:1, :2, :3) FROM dual", &[&kind, &name, &schema])
+                    .ok()
+                    .and_then(|r| r.0)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let source = match ddl {
+                    Some(s) => s,
+                    None => {
+                        let rows = guard
+                            .query_as::<(Option<String>,)>(
+                                "SELECT text FROM all_source WHERE owner = :1 AND name = :2 AND type = :3 ORDER BY line",
+                                &[&schema, &name, &kind],
+                            )
+                            .map_err(schema_err)?;
+                        let mut text = String::new();
+                        for r in rows {
+                            text.push_str(&r.map_err(schema_err)?.0.unwrap_or_default());
+                        }
+                        if text.trim().is_empty() {
+                            return Err(DbError::SchemaError(format!(
+                                "source of {kind} {schema}.{name} is not available (missing or no privilege)"
+                            )));
+                        }
+                        format!("CREATE OR REPLACE {}", text.trim())
+                    }
+                };
+                Ok(format!("{}\n/\n", source.trim_end().trim_end_matches('/').trim_end()))
+            })
+            .await
+            .map_err(|e| DbError::SchemaError(e.to_string()))?
+        }
+
+        /// 그 스키마 소유 시노님 + 그 스키마 오브젝트를 가리키는 공용/현재 사용자 시노님 (DB 링크 제외)
+        async fn get_synonyms(&mut self, schema: &str) -> Result<Vec<SynonymMeta>, DbError> {
+            let conn = Arc::clone(&self.conn);
+            let schema = schema.to_string();
+            task::spawn_blocking(move || {
+                let guard = lock(&conn)?;
+                let rows = guard
+                    .query_as::<(String, String, Option<String>, String)>(
+                        "SELECT owner, synonym_name, table_owner, table_name FROM all_synonyms \
+                          WHERE db_link IS NULL \
+                            AND (owner = :1 OR (owner IN ('PUBLIC', USER) AND table_owner = :1)) \
+                          ORDER BY synonym_name, owner",
+                        &[&schema],
+                    )
+                    .map_err(schema_err)?;
+                let mut out = Vec::new();
+                for r in rows {
+                    let (owner, name, target_owner, target_name) = r.map_err(schema_err)?;
+                    out.push(SynonymMeta { target_owner: target_owner.unwrap_or_else(|| owner.clone()), owner, name, target_name });
+                }
+                Ok(out)
+            })
+            .await
+            .map_err(|e| DbError::SchemaError(e.to_string()))?
+        }
+
         /// 테이블/뷰 + 컬럼 + 키를 쿼리 3번으로 가져온다 (테이블마다 왕복하지 않음)
         async fn get_schema_objects(&mut self, schema: &str) -> Result<Vec<TableMeta>, DbError> {
             let mut tables = self.get_tables(schema).await?;
@@ -1064,6 +1227,19 @@ IFILE = other.ora
         assert_eq!(t.connect_string, d);
         assert!(parse_oracle_url("oracle://scott:tiger@(DESCRIPTION=(ADDRESS=(HOST=x)").is_err());
         assert!(parse_oracle_url(&format!("oracle://{d}")).is_err()); // 사용자 없음
+    }
+
+    #[test]
+    fn keeps_plsql_unit_definitions() {
+        let p = "CREATE OR REPLACE EDITIONABLE PROCEDURE \"TEST\".\"P\" AS\nBEGIN\n  NULL;\nEND p;";
+        assert!(is_plsql_unit(p));
+        assert_eq!(normalize_oracle_sql(&format!("{p}\n/\n")), p);
+        assert!(is_plsql_unit("create function f return number is begin return 1; end;"));
+        assert!(is_plsql_unit("CREATE PACKAGE BODY pk AS END;"));
+        assert!(!is_plsql_unit("CREATE TABLE t (id NUMBER)"));
+        assert_eq!(normalize_oracle_sql("CREATE TABLE t (id NUMBER);"), "CREATE TABLE t (id NUMBER)");
+        // 나눗셈 '/' 는 건드리지 않음
+        assert_eq!(normalize_oracle_sql("SELECT 4 / 2 FROM dual"), "SELECT 4 / 2 FROM dual");
     }
 
     #[test]

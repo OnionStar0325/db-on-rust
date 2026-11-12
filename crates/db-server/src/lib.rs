@@ -307,6 +307,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
         .route("/api/grid/context", post(grid_context))
         .route("/api/schema/tree", post(cache::schema_tree))
         .route("/api/schema/columns", post(cache::schema_columns))
+        .route("/api/schema/routine-source", post(cache::routine_source))
         .route("/api/cache/status", post(cache::cache_status))
         .route("/api/cache/schemas", post(cache::available_schemas))
         .route("/api/cache/refresh", post(cache::cache_refresh))

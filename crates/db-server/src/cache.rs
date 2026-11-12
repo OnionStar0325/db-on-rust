@@ -1,12 +1,13 @@
 //! 접속별 스키마 오브젝트 캐시.
 //!
-//! - 접속 프로필의 `cache_schemas` 에 지정한 스키마(여러 개 가능)의 테이블/뷰/컬럼/키를 메모리에 적재한다.
+//! - 접속 프로필의 `cache_schemas` 에 지정한 스키마(여러 개 가능)의 테이블/뷰/컬럼/키와
+//!   프로시저/함수(드라이버가 지원하는 경우, 현재 Oracle)를 메모리에 적재한다.
 //!   지정이 없으면 드라이버가 알려 주는 스키마 전체를 대상으로 한다(자동).
 //! - 사이드바 트리, 컬럼 조회, 구문 검사, 그리드 편집(PK)이 모두 이 캐시를 사용한다.
 //! - 자동 만료는 없다. 스키마 단위로 갱신(refresh)/삭제(clear)한다.
 
 use axum::extract::{Json, State};
-use db_core::{DatabaseKind, DbError, SchemaProvider, TableMeta};
+use db_core::{DatabaseKind, DbError, RoutineMeta, RoutineParam, SchemaProvider, SynonymMeta, TableMeta};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -33,9 +34,27 @@ pub struct CachedTable {
     pub columns: Vec<CachedColumn>,
 }
 
+/// 프로시저/함수 (사이드바에서 하나의 그룹으로 표시)
+#[derive(Clone, Serialize, Deserialize)]
+pub struct CachedRoutine {
+    pub name: String,
+    pub schema: String,
+    pub is_function: bool,
+    pub valid: bool,
+    /// None: 드라이버가 알려 주지 않았거나 파라미터가 생기기 전에 저장된 캐시
+    #[serde(default)]
+    pub params: Option<Vec<RoutineParam>>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SchemaEntry {
     pub tables: Vec<CachedTable>,
+    /// None: 이 필드가 생기기 전에 저장된 캐시 (아직 읽지 않음)
+    #[serde(default)]
+    pub routines: Option<Vec<CachedRoutine>>,
+    /// 시노님 (그 스키마 소유 + 그 스키마 오브젝트를 가리키는 공용/현재 사용자 시노님). None: 아직 읽지 않음
+    #[serde(default)]
+    pub synonyms: Option<Vec<SynonymMeta>>,
     pub loaded_at_ms: u64,
     pub error: Option<String>,
 }
@@ -128,6 +147,15 @@ fn convert(tables: Vec<TableMeta>) -> Vec<CachedTable> {
     out
 }
 
+fn convert_routines(routines: Vec<RoutineMeta>) -> Vec<CachedRoutine> {
+    let mut out: Vec<CachedRoutine> = routines
+        .into_iter()
+        .map(|r| CachedRoutine { name: r.name, schema: r.schema, is_function: r.is_function, valid: r.valid, params: r.params })
+        .collect();
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
+}
+
 /// 한 스키마를 DB 에서 다시 읽어 캐시에 저장한다. 실패하면 이전 내용은 유지하고 오류만 기록한다.
 pub async fn refresh_schema(state: &AppState, kind: DatabaseKind, url: &str, schema: &str) -> SchemaEntry {
     let schema = norm(kind, schema);
@@ -142,7 +170,11 @@ pub async fn refresh_schema(state: &AppState, kind: DatabaseKind, url: &str, sch
 
     let loaded = tokio::time::timeout(LOAD_TIMEOUT, async {
         let mut provider = provider_for(state, kind, url).await?;
-        provider.get_schema_objects(&schema).await
+        let tables = provider.get_schema_objects(&schema).await?;
+        // 프로시저/함수/시노님을 못 읽어도 테이블 캐시는 살린다 (오류는 기록)
+        let routines = provider.get_routines(&schema).await;
+        let synonyms = provider.get_synonyms(&schema).await;
+        Ok::<_, DbError>((tables, routines, synonyms))
     })
     .await;
 
@@ -152,14 +184,36 @@ pub async fn refresh_schema(state: &AppState, kind: DatabaseKind, url: &str, sch
 
     let previous = conn.schemas.get(&schema).cloned();
     let entry = match loaded {
-        Ok(Ok(tables)) => SchemaEntry { tables: convert(tables), loaded_at_ms: now_ms(), error: None },
+        Ok(Ok((tables, routines, synonyms))) => {
+            let mut errors = Vec::new();
+            let routines = match routines {
+                Ok(r) => Some(convert_routines(r)),
+                Err(e) => {
+                    errors.push(format!("procedures/functions: {e}"));
+                    previous.as_ref().and_then(|p| p.routines.clone())
+                }
+            };
+            let synonyms = match synonyms {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    errors.push(format!("synonyms: {e}"));
+                    previous.as_ref().and_then(|p| p.synonyms.clone())
+                }
+            };
+            let error = (!errors.is_empty()).then(|| errors.join("; "));
+            SchemaEntry { tables: convert(tables), routines, synonyms, loaded_at_ms: now_ms(), error }
+        }
         Ok(Err(e)) => SchemaEntry {
             tables: previous.as_ref().map(|p| p.tables.clone()).unwrap_or_default(),
+            routines: previous.as_ref().and_then(|p| p.routines.clone()),
+            synonyms: previous.as_ref().and_then(|p| p.synonyms.clone()),
             loaded_at_ms: previous.as_ref().map(|p| p.loaded_at_ms).unwrap_or(0),
             error: Some(e.to_string()),
         },
         Err(_) => SchemaEntry {
             tables: previous.as_ref().map(|p| p.tables.clone()).unwrap_or_default(),
+            routines: previous.as_ref().and_then(|p| p.routines.clone()),
+            synonyms: previous.as_ref().and_then(|p| p.synonyms.clone()),
             loaded_at_ms: previous.as_ref().map(|p| p.loaded_at_ms).unwrap_or(0),
             error: Some(format!("timeout ({}s)", LOAD_TIMEOUT.as_secs())),
         },
@@ -179,7 +233,13 @@ pub async fn ensure_loaded(state: &AppState, kind: DatabaseKind, url: &str) -> R
             match store.get(&ukey(url)).and_then(|c| c.schemas.get(schema)) {
                 None => true,
                 // 이전 시도가 실패했고 내용이 없으면 다시 시도
-                Some(e) => e.error.is_some() && e.tables.is_empty(),
+                Some(e) if e.error.is_some() && e.tables.is_empty() => true,
+                // 프로시저/함수(파라미터)/시노님을 읽기 전에 저장된 Oracle 캐시는 한 번 다시 읽는다
+                Some(e) => {
+                    kind == DatabaseKind::Oracle
+                        && (e.synonyms.is_none()
+                            || e.routines.as_ref().is_none_or(|rs| rs.iter().any(|r| r.params.is_none())))
+                }
             }
         };
         if missing {
@@ -272,6 +332,9 @@ pub struct StatusItem {
     pub loading: bool,
     pub tables: usize,
     pub views: usize,
+    /// 프로시저 + 함수
+    pub routines: usize,
+    pub synonyms: usize,
     pub columns: usize,
     /// 마지막 갱신 시각 (epoch ms), 없으면 0
     pub loaded_at_ms: u64,
@@ -308,6 +371,8 @@ fn status_of(state: &AppState, kind: DatabaseKind, url: &str) -> CacheStatus {
                 loading: conn.map(|c| c.loading.contains(&name) || c.loading.contains("*")).unwrap_or(false),
                 tables: tables.iter().filter(|t| !t.is_view).count(),
                 views: tables.iter().filter(|t| t.is_view).count(),
+                routines: entry.and_then(|e| e.routines.as_ref()).map_or(0, |r| r.len()),
+                synonyms: entry.and_then(|e| e.synonyms.as_ref()).map_or(0, |s| s.len()),
                 columns: tables.iter().map(|t| t.columns.len()).sum(),
                 loaded_at_ms: entry.map(|e| e.loaded_at_ms).unwrap_or(0),
                 error: entry.and_then(|e| e.error.clone()),
@@ -385,9 +450,21 @@ pub struct TreeTable {
 }
 
 #[derive(Serialize)]
+pub struct TreeRoutine {
+    name: String,
+    schema: String,
+    is_function: bool,
+    valid: bool,
+    /// 사이드바에서 펼치면 보여 줄 파라미터 (없으면 빈 목록)
+    params: Vec<RoutineParam>,
+}
+
+#[derive(Serialize)]
 pub struct TreeSchema {
     name: String,
     tables: Vec<TreeTable>,
+    routines: Vec<TreeRoutine>,
+    synonyms: Vec<SynonymMeta>,
     error: Option<String>,
     loaded_at_ms: u64,
 }
@@ -425,6 +502,21 @@ pub async fn schema_tree(State(state): State<AppState>, Json(req): Json<CacheReq
                             .collect()
                     })
                     .unwrap_or_default(),
+                routines: entry
+                    .and_then(|e| e.routines.as_ref())
+                    .map(|rs| {
+                        rs.iter()
+                            .map(|r| TreeRoutine {
+                                name: r.name.clone(),
+                                schema: r.schema.clone(),
+                                is_function: r.is_function,
+                                valid: r.valid,
+                                params: r.params.clone().unwrap_or_default(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                synonyms: entry.and_then(|e| e.synonyms.clone()).unwrap_or_default(),
                 error: entry.and_then(|e| e.error.clone()),
                 loaded_at_ms: entry.map(|e| e.loaded_at_ms).unwrap_or(0),
                 name: display,
@@ -432,6 +524,34 @@ pub async fn schema_tree(State(state): State<AppState>, Json(req): Json<CacheReq
         })
         .collect();
     Json(SchemaTreeResponse { schemas, error: None })
+}
+
+#[derive(Deserialize)]
+pub struct RoutineSourceRequest {
+    pub kind: DatabaseKind,
+    pub connection_url: String,
+    pub schema: String,
+    pub name: String,
+    pub is_function: bool,
+}
+
+#[derive(Serialize)]
+pub struct RoutineSourceResponse {
+    source: Option<String>,
+    error: Option<String>,
+}
+
+/// 프로시저/함수 정의 (항상 DB 에서 읽는다: 캐시 이후 바뀌었을 수 있음)
+pub async fn routine_source(State(state): State<AppState>, Json(req): Json<RoutineSourceRequest>) -> Json<RoutineSourceResponse> {
+    let work = async {
+        let mut provider = provider_for(&state, req.kind, &req.connection_url).await?;
+        provider.get_routine_source(&req.schema, &req.name, req.is_function).await
+    };
+    match tokio::time::timeout(Duration::from_secs(30), work).await {
+        Ok(Ok(source)) => Json(RoutineSourceResponse { source: Some(source), error: None }),
+        Ok(Err(e)) => Json(RoutineSourceResponse { source: None, error: Some(e.to_string()) }),
+        Err(_) => Json(RoutineSourceResponse { source: None, error: Some("timeout (30s)".to_string()) }),
+    }
 }
 
 #[derive(Deserialize)]

@@ -50,6 +50,10 @@ pub fn validate(sql: &str, kind: DatabaseKind, schema: Option<&Schema>) -> Vec<M
     if sql.trim().is_empty() {
         return vec![];
     }
+    // PL/SQL(프로시저/함수 정의, 익명 블록)은 SQL 파서가 이해하지 못해 잘못된 오류만 표시하므로 검사하지 않는다
+    if kind == DatabaseKind::Oracle && contains_plsql(sql) {
+        return vec![];
+    }
     let dialect = dialect_for(kind);
 
     match Parser::parse_sql(dialect.as_ref(), sql) {
@@ -59,6 +63,15 @@ pub fn validate(sql: &str, kind: DatabaseKind, schema: Option<&Schema>) -> Vec<M
         },
         Err(err) => syntax_markers(sql, dialect.as_ref(), &err.to_string(), schema),
     }
+}
+
+/// 어느 줄이든 PL/SQL 단위 정의(`CREATE ... PROCEDURE` 등)나 `DECLARE` / `BEGIN` 블록으로 시작하는지
+fn contains_plsql(sql: &str) -> bool {
+    let re = regex::Regex::new(
+        r"(?im)^\s*(create\s+(or\s+replace\s+)?((non)?editionable\s+)?(procedure|function|package|trigger|type|library)\b|declare\b|begin\b)",
+    )
+    .expect("valid regex");
+    re.is_match(sql)
 }
 
 // ---------------------------------------------------------------- 구문 오류
@@ -397,6 +410,15 @@ mod tests {
             .into_iter()
             .map(|m| m.message)
             .collect()
+    }
+
+    #[test]
+    fn oracle_plsql_is_not_validated() {
+        let src = "CREATE OR REPLACE EDITIONABLE FUNCTION \"TEST\".\"F\" (p IN NUMBER) RETURN NUMBER AS\nBEGIN\n  RETURN p;\nEND;\n/\n";
+        assert!(validate(src, DatabaseKind::Oracle, None).is_empty());
+        assert!(validate("SELECT 1 FROM dual;\nBEGIN\n  NULL;\nEND;\n/", DatabaseKind::Oracle, None).is_empty());
+        // 일반 SQL 은 계속 검사
+        assert!(!validate("SELEC 1 FROM dual", DatabaseKind::Oracle, None).is_empty());
     }
 
     #[test]

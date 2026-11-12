@@ -208,6 +208,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
       Schema: K.Module,
       Database: K.Module,
       Function: K.Function,
+      Procedure: K.Method,
       Keyword: K.Keyword,
     };
 
@@ -225,7 +226,8 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
         // 커서가 있는 문장만 서버로 보낸다 (스크립트 전체를 보내지 않음)
         const full: string = model.getValue();
         const cursor: number = model.getOffsetAt(position);
-        const stmt = statementAtOffset(full, cursor);
+        const kindNow = connectionUrlRef.current ? dbKindFromUrl(connectionUrlRef.current) : 'custom';
+        const stmt = statementAtOffset(full, cursor, { plsql: kindNow === 'oracle' });
         const inside = stmt && cursor >= stmt.start && cursor <= stmt.end + 1;
         const sql = inside ? stmt!.text : full;
         const relative = inside ? cursor - stmt!.start : cursor;
@@ -250,7 +252,8 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
 
           return {
             suggestions: items.map((item) => {
-              const isFunction = item.kind === 'Function';
+              // 함수/프로시저는 파라미터 자리(`${1:P_ID}`)가 있는 스니펫
+              const isFunction = item.kind === 'Function' || item.kind === 'Procedure';
               const isSchema = item.kind === 'Schema';
               return {
                 label: item.label,

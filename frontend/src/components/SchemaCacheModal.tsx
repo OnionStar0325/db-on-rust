@@ -10,6 +10,9 @@ interface StatusItem {
   loading: boolean;
   tables: number;
   views: number;
+  /** 프로시저 + 함수 (지원하지 않는 DB 는 0) */
+  routines?: number;
+  synonyms?: number;
   columns: number;
   loaded_at_ms: number;
   error: string | null;
@@ -255,6 +258,8 @@ export const SchemaCacheModal: React.FC<Props> = ({ isOpen, connection, onClose,
                     <th className="px-2 py-1.5">{t('cache.colSchema')}</th>
                     <th className="px-2 py-1.5 text-right">{t('cache.colTables')}</th>
                     <th className="px-2 py-1.5 text-right">{t('cache.colViews')}</th>
+                    <th className="px-2 py-1.5 text-right">{t('cache.colRoutines')}</th>
+                    <th className="px-2 py-1.5 text-right">{t('cache.colSynonyms')}</th>
                     <th className="px-2 py-1.5 text-right">{t('cache.colColumns')}</th>
                     <th className="px-2 py-1.5">{t('cache.colUpdated')}</th>
                     <th className="px-2 py-1.5">{t('cache.colStatus')}</th>
@@ -264,11 +269,14 @@ export const SchemaCacheModal: React.FC<Props> = ({ isOpen, connection, onClose,
                 <tbody className="divide-y divide-jb-border font-mono">
                   {(status?.schemas ?? []).map((s) => {
                     const working = busy[s.name] || s.loading;
+                    const noObjects = s.tables + s.views + (s.routines ?? 0) + (s.synonyms ?? 0) === 0;
                     return (
                       <tr key={s.name}>
                         <td className="px-2 py-1.5 font-semibold">{s.name}</td>
                         <td className="px-2 py-1.5 text-right">{s.tables}</td>
                         <td className="px-2 py-1.5 text-right">{s.views}</td>
+                        <td className="px-2 py-1.5 text-right">{s.routines ?? 0}</td>
+                        <td className="px-2 py-1.5 text-right">{s.synonyms ?? 0}</td>
                         <td className="px-2 py-1.5 text-right">{s.columns}</td>
                         <td className="px-2 py-1.5 text-jb-muted">{fmt(s.loaded_at_ms)}</td>
                         <td className="px-2 py-1.5">
@@ -284,11 +292,11 @@ export const SchemaCacheModal: React.FC<Props> = ({ isOpen, connection, onClose,
                             </span>
                           ) : s.cached ? (
                             <span
-                              className={`flex items-center space-x-1 ${s.tables + s.views === 0 ? 'text-amber-400' : 'text-green-400'}`}
-                              title={s.tables + s.views === 0 ? t('cache.noteEmptySchema') : undefined}
+                              className={`flex items-center space-x-1 ${noObjects ? 'text-amber-400' : 'text-green-400'}`}
+                              title={noObjects ? t('cache.noteEmptySchema') : undefined}
                             >
                               <CheckCircle2 className="w-3 h-3" />
-                              <span>{s.tables + s.views === 0 ? t('cache.statusNoObjects') : t('cache.statusReady')}</span>
+                              <span>{noObjects ? t('cache.statusNoObjects') : t('cache.statusReady')}</span>
                             </span>
                           ) : (
                             <span className="text-jb-muted">{t('cache.statusEmpty')}</span>
@@ -309,7 +317,7 @@ export const SchemaCacheModal: React.FC<Props> = ({ isOpen, connection, onClose,
                   })}
                   {(status?.schemas.length ?? 0) === 0 && (
                     <tr>
-                      <td colSpan={7} className="px-2 py-3 text-center text-jb-muted font-sans">
+                      <td colSpan={9} className="px-2 py-3 text-center text-jb-muted font-sans">
                         {t('cache.empty')}
                       </td>
                     </tr>

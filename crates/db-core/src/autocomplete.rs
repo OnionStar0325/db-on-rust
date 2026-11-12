@@ -11,6 +11,8 @@ pub enum CompletionKind {
     Table,
     View,
     Column,
+    /// 저장 프로시저 (함수는 Function)
+    Procedure,
 }
 
 /// 자동완성 아이템

@@ -1,9 +1,11 @@
 //! 문맥 인식 SQL 자동완성.
 //!
-//! 스키마 캐시(cache.rs)의 테이블/뷰/컬럼과 정적 키워드/함수 색인을 결합한다.
-//!  - `alias.` / `table.` / `schema.` 뒤: 해당 테이블의 컬럼, 또는 스키마의 테이블
-//!  - FROM / JOIN / UPDATE / INTO 뒤: 테이블/뷰/스키마
-//!  - 그 외: 문장에서 참조한 테이블의 컬럼 → 테이블 → 키워드/함수
+//! 스키마 캐시(cache.rs)의 테이블/뷰/컬럼/프로시저/함수/시노님과 정적 키워드/함수 색인을 결합한다.
+//!  - `alias.` / `table.` / `schema.` 뒤: 해당 테이블의 컬럼, 또는 스키마의 테이블/프로시저/함수
+//!  - FROM / JOIN / UPDATE / INTO 뒤: 테이블/뷰/시노님/스키마
+//!  - 그 외: 문장에서 참조한 테이블의 컬럼 → 테이블/프로시저/함수 → 키워드/함수
+//!  - 다른 스키마의 오브젝트는 `SCHEMA.NAME` 으로 넣되, 같은 이름으로 그 오브젝트를 가리키는
+//!    공용(또는 접속 사용자의) 시노님이 있으면 스키마를 생략한다.
 
 use axum::extract::{Json, State};
 use db_core::{CompletionItem, CompletionKind, DatabaseKind};
@@ -11,7 +13,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
-use crate::cache::{self, CachedTable, SchemaEntry};
+use crate::cache::{self, CachedRoutine, CachedTable, SchemaEntry};
 use crate::AppState;
 
 #[derive(Deserialize)]
@@ -223,34 +225,153 @@ fn type_detail(t: &CachedTable, col_type: &str, nullable: bool) -> String {
     format!("{col_type}{} · {}", if nullable { "" } else { " NOT NULL" }, t.name)
 }
 
+/// 스니펫(`${1:x}`)에 넣을 글자 이스케이프
+fn snippet_escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('$', "\\$").replace('}', "\\}")
+}
+
 pub struct Context<'a> {
     pub kind: DatabaseKind,
     pub schemas: &'a BTreeMap<String, SchemaEntry>,
     /// 접속 사용자 스키마 등 "기본" 스키마 (이 스키마의 테이블은 스키마 접두사 없이 삽입)
     pub default_schema: Option<String>,
     pub keywords: Vec<CompletionItem>,
+    /// 같은 이름의 시노님으로 스키마 없이 부를 수 있는 오브젝트 (대문자 `OWNER`, `NAME`)
+    unqualified: HashSet<(String, String)>,
 }
 
 impl<'a> Context<'a> {
-    fn find_tables(&self, schema: Option<&str>, name: &str) -> Vec<(&'a str, &'a CachedTable)> {
+    pub fn new(
+        kind: DatabaseKind,
+        schemas: &'a BTreeMap<String, SchemaEntry>,
+        default_schema: Option<String>,
+        keywords: Vec<CompletionItem>,
+    ) -> Self {
+        let mut ctx = Context { kind, schemas, default_schema, keywords, unqualified: HashSet::new() };
+        ctx.unqualified = ctx
+            .visible_synonyms()
+            .filter(|s| eq(&s.name, &s.target_name))
+            .map(|s| (s.target_owner.to_uppercase(), s.target_name.to_uppercase()))
+            .collect();
+        ctx
+    }
+
+    /// 스키마 없이 이름만으로 쓸 수 있는 시노님 (공용 또는 접속 사용자 소유)
+    fn visible_synonyms(&self) -> impl Iterator<Item = &'a db_core::SynonymMeta> + '_ {
         self.schemas
+            .values()
+            .flat_map(|e| e.synonyms.iter().flatten())
+            .filter(|s| eq(&s.owner, "PUBLIC") || self.default_schema.as_deref().is_some_and(|d| eq(d, &s.owner)))
+    }
+
+    fn is_default(&self, schema: &str) -> bool {
+        self.default_schema.as_deref().map(|d| eq(d, schema)).unwrap_or(self.schemas.len() <= 1)
+    }
+
+    /// 오브젝트 삽입 문자열: 기본 스키마이거나 같은 이름의 시노님이 있으면 이름만, 아니면 `SCHEMA.NAME`
+    fn qualified(&self, schema: &str, name: &str) -> String {
+        let ident = ident_for(self.kind, name);
+        if self.is_default(schema) || self.unqualified.contains(&(schema.to_uppercase(), name.to_uppercase())) {
+            ident
+        } else {
+            format!("{}.{}", ident_for(self.kind, schema), ident)
+        }
+    }
+
+    fn find_tables(&self, schema: Option<&str>, name: &str) -> Vec<(&'a str, &'a CachedTable)> {
+        let direct: Vec<(&'a str, &'a CachedTable)> = self
+            .schemas
             .iter()
             .filter(|(s, _)| schema.map(|q| eq(s, q)).unwrap_or(true))
             .flat_map(|(s, e)| e.tables.iter().map(move |t| (s.as_str(), t)))
             .filter(|(_, t)| eq(&t.name, name))
-            .collect()
+            .collect();
+        if !direct.is_empty() {
+            return direct;
+        }
+        // 시노님이면 가리키는 테이블/뷰 (`FROM EMP` → HR.EMPLOYEES)
+        let target = match schema {
+            Some(owner) => self
+                .schemas
+                .values()
+                .flat_map(|e| e.synonyms.iter().flatten())
+                .find(|s| eq(&s.owner, owner) && eq(&s.name, name)),
+            None => self.visible_synonyms().find(|s| eq(&s.name, name)),
+        };
+        match target {
+            Some(s) if !(eq(&s.target_owner, schema.unwrap_or("")) && eq(&s.target_name, name)) => self
+                .schemas
+                .iter()
+                .filter(|(k, _)| eq(k, &s.target_owner))
+                .flat_map(|(k, e)| e.tables.iter().map(move |t| (k.as_str(), t)))
+                .filter(|(_, t)| eq(&t.name, &s.target_name))
+                .collect(),
+            _ => Vec::new(),
+        }
     }
 
     fn table_item(&self, schema: &str, t: &CachedTable, rank: u8) -> Suggestion {
-        let is_default = self.default_schema.as_deref().map(|d| eq(d, schema)).unwrap_or(self.schemas.len() <= 1);
-        let name = ident_for(self.kind, &t.name);
         Suggestion {
             label: t.name.clone(),
             kind: if t.is_view { CompletionKind::View } else { CompletionKind::Table },
             detail: Some(format!("{} · {}", if t.is_view { "VIEW" } else { "TABLE" }, schema)),
-            insert_text: Some(if is_default { name } else { format!("{}.{}", ident_for(self.kind, schema), name) }),
+            insert_text: Some(self.qualified(schema, &t.name)),
             sort: format!("{rank}{}", t.name.to_lowercase()),
         }
+    }
+
+    /// 프로시저/함수: 기본값 없는 파라미터를 스니펫 자리로 넣는다 (`GET_SAL(${1:P_EMP_ID})`)
+    fn routine_item(&self, schema: &str, r: &CachedRoutine, rank: u8, qualify: bool) -> Suggestion {
+        let params = r.params.as_deref().unwrap_or(&[]);
+        let args: Vec<&db_core::RoutineParam> = params.iter().filter(|p| p.mode != "RETURN").collect();
+        let required: Vec<String> = args
+            .iter()
+            .filter(|p| !p.has_default)
+            .enumerate()
+            .map(|(i, p)| format!("${{{}:{}}}", i + 1, snippet_escape(&p.name)))
+            .collect();
+        let name = if qualify { self.qualified(schema, &r.name) } else { ident_for(self.kind, &r.name) };
+        let signature = args.iter().map(|p| format!("{} {}", p.name, p.data_type)).collect::<Vec<_>>().join(", ");
+        let ret = params.iter().find(|p| p.mode == "RETURN").map(|p| format!(" RETURN {}", p.data_type)).unwrap_or_default();
+        Suggestion {
+            label: r.name.clone(),
+            kind: if r.is_function { CompletionKind::Function } else { CompletionKind::Procedure },
+            detail: Some(format!(
+                "{} · {schema}({signature}){ret}{}",
+                if r.is_function { "FUNCTION" } else { "PROCEDURE" },
+                if r.valid { "" } else { " · INVALID" }
+            )),
+            insert_text: Some(format!("{}({})", snippet_escape(&name), required.join(", "))),
+            sort: format!("{rank}{}", r.name.to_lowercase()),
+        }
+    }
+
+    /// 테이블 자리에 넣을 시노님 (스키마 없이 쓸 수 있는 것은 이름만, 다른 스키마 소유는 `OWNER.NAME`)
+    fn synonym_items(&self, prefix: &str, rank: u8) -> Vec<Suggestion> {
+        let mut out = Vec::new();
+        for (schema, entry) in self.schemas.iter() {
+            for s in entry.synonyms.iter().flatten() {
+                let Some(m) = matches_prefix(&s.name, prefix) else { continue };
+                let visible = eq(&s.owner, "PUBLIC") || self.default_schema.as_deref().is_some_and(|d| eq(d, &s.owner));
+                // 다른 사용자의 개인 시노님은 그 사용자가 캐시 대상일 때만 (owner = 그 스키마)
+                if !visible && !eq(&s.owner, schema) {
+                    continue;
+                }
+                let target = self
+                    .schemas
+                    .iter()
+                    .find(|(k, _)| eq(k, &s.target_owner))
+                    .and_then(|(_, e)| e.tables.iter().find(|t| eq(&t.name, &s.target_name)));
+                out.push(Suggestion {
+                    label: s.name.clone(),
+                    kind: if target.is_some_and(|t| t.is_view) { CompletionKind::View } else { CompletionKind::Table },
+                    detail: Some(format!("SYNONYM · {}.{}", s.target_owner, s.target_name)),
+                    insert_text: Some(if visible { ident_for(self.kind, &s.name) } else { self.qualified(&s.owner, &s.name) }),
+                    sort: format!("{rank}{m}{}", s.name.to_lowercase()),
+                });
+            }
+        }
+        out
     }
 }
 
@@ -308,6 +429,13 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                     push(s, &mut out);
                 }
             }
+            for r in entry.routines.iter().flatten() {
+                if let Some(m) = matches_prefix(&r.name, &cur.prefix) {
+                    let mut s = ctx.routine_item(schema, r, 1, false);
+                    s.sort = format!("1{m}{}", r.name.to_lowercase());
+                    push(s, &mut out);
+                }
+            }
         } else {
             // 4) 참조되지 않은 테이블명을 직접 한정자로 쓴 경우
             columns_of(ctx.find_tables(None, q), 0, false, &mut out, &mut push);
@@ -321,6 +449,9 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                     push(s, &mut out);
                 }
             }
+        }
+        for s in ctx.synonym_items(&cur.prefix, 0) {
+            push(s, &mut out);
         }
         // 스키마 이름 (선택하면 `SCHEMA.` 를 넣고 이어서 테이블 제안)
         if ctx.schemas.len() > 1 || ctx.default_schema.is_none() {
@@ -373,6 +504,16 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                         push(s, &mut out);
                     }
                 }
+                for r in entry.routines.iter().flatten() {
+                    if let Some(m) = matches_prefix(&r.name, &cur.prefix) {
+                        let mut s = ctx.routine_item(schema, r, 2, true);
+                        s.sort = format!("2{m}{}", r.name.to_lowercase());
+                        push(s, &mut out);
+                    }
+                }
+            }
+            for s in ctx.synonym_items(&cur.prefix, 2) {
+                push(s, &mut out);
             }
         }
     }
@@ -410,7 +551,7 @@ pub async fn complete(State(state): State<AppState>, Json(req): Json<CompleteReq
 
     let Some(url) = req.connection_url.as_deref() else {
         let empty = BTreeMap::new();
-        let ctx = Context { kind: req.kind, schemas: &empty, default_schema: None, keywords };
+        let ctx = Context::new(req.kind, &empty, None, keywords);
         return Json(build(&ctx, &req.sql, req.offset, limit));
     };
 
@@ -421,7 +562,7 @@ pub async fn complete(State(state): State<AppState>, Json(req): Json<CompleteReq
         None
     };
     let suggestions = cache::with_schemas(&state, req.kind, url, |schemas| {
-        let ctx = Context { kind: req.kind, schemas, default_schema: default_schema.clone(), keywords };
+        let ctx = Context::new(req.kind, schemas, default_schema.clone(), keywords);
         build(&ctx, &req.sql, req.offset, limit)
     });
     Json(suggestions)
@@ -455,6 +596,11 @@ mod tests {
                         columns: vec![col("DEPT_ID", "NUMBER(10)", true), col("DEPT_NAME", "VARCHAR2(50)", false)],
                     },
                 ],
+                routines: Some(vec![
+                    routine("TEST", "CALC_BONUS", true, vec![param("", "NUMBER", "RETURN", false), param("P_EMP_ID", "NUMBER", "IN", false), param("P_RATE", "NUMBER", "IN", true)]),
+                    routine("TEST", "RESET_ALL", false, vec![]),
+                ]),
+                synonyms: Some(vec![]),
                 loaded_at_ms: 1,
                 error: None,
             },
@@ -462,12 +608,40 @@ mod tests {
         m.insert(
             "HR".to_string(),
             SchemaEntry {
-                tables: vec![CachedTable { name: "EMPLOYEES".into(), schema: "HR".into(), is_view: false, columns: vec![col("EMPLOYEE_ID", "NUMBER", true)] }],
+                tables: vec![
+                    CachedTable { name: "EMPLOYEES".into(), schema: "HR".into(), is_view: false, columns: vec![col("EMPLOYEE_ID", "NUMBER", true)] },
+                    CachedTable { name: "JOBS".into(), schema: "HR".into(), is_view: false, columns: vec![col("JOB_ID", "VARCHAR2(10)", true)] },
+                ],
+                routines: Some(vec![
+                    routine("HR", "GET_SAL", true, vec![param("", "NUMBER", "RETURN", false), param("P_ID", "NUMBER", "IN", false)]),
+                    routine("HR", "HR_ONLY", false, vec![param("P_X", "VARCHAR2", "IN", false)]),
+                ]),
+                synonyms: Some(vec![
+                    // 같은 이름의 공용 시노님 → 스키마 생략
+                    syn("PUBLIC", "EMPLOYEES", "HR", "EMPLOYEES"),
+                    syn("PUBLIC", "GET_SAL", "HR", "GET_SAL"),
+                    // 이름이 다른 공용 시노님 → 시노님으로 제안, 컬럼은 대상 테이블
+                    syn("PUBLIC", "STAFF", "HR", "EMPLOYEES"),
+                    // 다른 사용자의 개인 시노님은 스키마 생략 근거가 아님
+                    syn("SCOTT", "JOBS", "HR", "JOBS"),
+                ]),
                 loaded_at_ms: 1,
                 error: None,
             },
         );
         m
+    }
+
+    fn param(name: &str, ty: &str, mode: &str, has_default: bool) -> db_core::RoutineParam {
+        db_core::RoutineParam { name: name.into(), data_type: ty.into(), mode: mode.into(), has_default }
+    }
+
+    fn routine(schema: &str, name: &str, is_function: bool, params: Vec<db_core::RoutineParam>) -> CachedRoutine {
+        CachedRoutine { name: name.into(), schema: schema.into(), is_function, valid: true, params: Some(params) }
+    }
+
+    fn syn(owner: &str, name: &str, target_owner: &str, target_name: &str) -> db_core::SynonymMeta {
+        db_core::SynonymMeta { owner: owner.into(), name: name.into(), target_owner: target_owner.into(), target_name: target_name.into() }
     }
 
     fn kw() -> Vec<CompletionItem> {
@@ -481,7 +655,7 @@ mod tests {
         let offset = sql_with_cursor.find('|').expect("cursor marker");
         let sql = sql_with_cursor.replacen('|', "", 1);
         let schemas = schemas();
-        let ctx = Context { kind: DatabaseKind::Oracle, schemas: &schemas, default_schema: Some("TEST".into()), keywords: kw() };
+        let ctx = Context::new(DatabaseKind::Oracle, &schemas, Some("TEST".into()), kw());
         build(&ctx, &sql, sql[..offset].chars().count(), 100)
     }
 
@@ -499,8 +673,8 @@ mod tests {
     #[test]
     fn other_schema_tables_get_prefix_and_schemas_listed() {
         let r = run("SELECT * FROM |");
-        let emp = r.iter().find(|s| s.label == "EMPLOYEES").unwrap();
-        assert_eq!(emp.insert_text.as_deref(), Some("HR.EMPLOYEES"));
+        let jobs = r.iter().find(|s| s.label == "JOBS").unwrap();
+        assert_eq!(jobs.insert_text.as_deref(), Some("HR.JOBS"));
         assert!(r.iter().any(|s| s.label == "HR" && s.kind == CompletionKind::Schema && s.insert_text.as_deref() == Some("HR.")));
     }
 
@@ -523,7 +697,8 @@ mod tests {
     #[test]
     fn schema_qualifier_lists_tables() {
         let r = run("SELECT * FROM hr.|");
-        assert_eq!(labels(&r), vec!["EMPLOYEES"]);
+        // 테이블 먼저, 이어서 프로시저/함수
+        assert_eq!(labels(&r), vec!["EMPLOYEES", "JOBS", "GET_SAL", "HR_ONLY"]);
         assert_eq!(r[0].insert_text.as_deref(), Some("EMPLOYEES"));
     }
 
@@ -558,5 +733,49 @@ mod tests {
     fn no_refs_in_select_list_still_suggests_tables_by_prefix() {
         let r = run("SELECT sample_e|");
         assert!(r.iter().any(|s| s.label == "SAMPLE_EMP" && s.kind == CompletionKind::Table));
+    }
+
+    #[test]
+    fn same_name_public_synonym_omits_schema() {
+        let r = run("SELECT * FROM emp|");
+        let emp: Vec<_> = r.iter().filter(|s| s.label == "EMPLOYEES").collect();
+        assert_eq!(emp.len(), 1, "table and synonym collapse into one item");
+        assert_eq!(emp[0].insert_text.as_deref(), Some("EMPLOYEES"));
+        // 다른 사용자(SCOTT)의 개인 시노님은 근거가 아님
+        let r = run("SELECT * FROM job|");
+        assert!(r.iter().any(|s| s.label == "JOBS" && s.insert_text.as_deref() == Some("HR.JOBS")));
+    }
+
+    #[test]
+    fn synonyms_in_table_context_and_columns_through_synonym() {
+        let r = run("SELECT * FROM sta|");
+        let staff = r.iter().find(|s| s.label == "STAFF").unwrap();
+        assert_eq!(staff.insert_text.as_deref(), Some("STAFF"));
+        assert_eq!(staff.detail.as_deref(), Some("SYNONYM · HR.EMPLOYEES"));
+        let r = run("SELECT s.| FROM staff s");
+        assert_eq!(labels(&r), vec!["EMPLOYEE_ID"]);
+    }
+
+    #[test]
+    fn routines_are_suggested_with_parameter_snippets() {
+        let r = run("SELECT calc|");
+        let f = r.iter().find(|s| s.label == "CALC_BONUS").unwrap();
+        assert_eq!(f.kind, CompletionKind::Function);
+        // 기본값 있는 P_RATE 는 자리에서 뺀다
+        assert_eq!(f.insert_text.as_deref(), Some("CALC_BONUS(${1:P_EMP_ID})"));
+        assert_eq!(f.detail.as_deref(), Some("FUNCTION · TEST(P_EMP_ID NUMBER, P_RATE NUMBER) RETURN NUMBER"));
+
+        let r = run("BEGIN reset|");
+        let p = r.iter().find(|s| s.label == "RESET_ALL").unwrap();
+        assert_eq!((p.kind, p.insert_text.as_deref()), (CompletionKind::Procedure, Some("RESET_ALL()")));
+
+        // 다른 스키마: 같은 이름 공용 시노님이 있으면 생략, 없으면 스키마 접두사
+        let r = run("SELECT get_s|");
+        assert_eq!(r.iter().find(|s| s.label == "GET_SAL").unwrap().insert_text.as_deref(), Some("GET_SAL(${1:P_ID})"));
+        let r = run("BEGIN hr_o|");
+        assert_eq!(r.iter().find(|s| s.label == "HR_ONLY").unwrap().insert_text.as_deref(), Some("HR.HR_ONLY(${1:P_X})"));
+        // 스키마 한정자 뒤
+        let r = run("BEGIN hr.|");
+        assert_eq!(r.iter().find(|s| s.label == "HR_ONLY").unwrap().insert_text.as_deref(), Some("HR_ONLY(${1:P_X})"));
     }
 }

@@ -99,6 +99,12 @@ pub trait DbDriver: Send + Sync {
     접속 관리자에서 Oracle 의 "접속 정보 입력 방법"을 **TNS** 로 고르고 *TNS 파일 위치*와 *TNS_NAME* 을 입력하면 이 형식으로 저장된다
     (**Connection String** 은 호스트/포트/서비스명 입력).
   - 연결 기술자: `oracle://사용자:비밀번호@(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=db1)(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=ORCL)))`
+- 스키마 캐시: 테이블/뷰/컬럼 외에 독립 프로시저/함수(파라미터 포함, `ALL_ARGUMENTS`)와 시노님(그 스키마 소유 +
+  그 스키마 오브젝트를 가리키는 PUBLIC/접속 사용자 시노님)을 함께 적재한다. 자동완성은 다른 스키마 오브젝트에
+  `SCHEMA.` 를 붙이되, 같은 이름으로 그 오브젝트를 가리키는 PUBLIC/접속 사용자 시노님이 있으면 생략한다.
+  사이드바에서 프로시저/함수를 더블클릭하면 `DBMS_METADATA.GET_DDL`(권한이 없으면 `ALL_SOURCE`)로 만든 정의를 새 탭에 연다.
+- PL/SQL 실행: `CREATE ... PROCEDURE/FUNCTION/PACKAGE/TRIGGER/TYPE`, `DECLARE`, `BEGIN` 문장은 안의 `;` 로 나누지 않고
+  `/` 만 있는 줄에서 끝난다(SQL*Plus 방식). 이런 문장이 있는 스크립트는 SQL 구문 검사를 하지 않는다.
 - 동작: 콘솔은 Auto-Commit, Grid Apply 는 트랜잭션(커밋/롤백), 후행 `;` 는 자동 제거(PL/SQL 블록 제외), 커서는 전용 스레드에서 청크 단위로 읽는다.
 - 라이브 테스트 (접속 정보는 환경변수로만 전달):
 

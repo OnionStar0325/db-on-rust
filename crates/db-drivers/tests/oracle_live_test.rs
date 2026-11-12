@@ -306,3 +306,73 @@ async fn oracle_datetime_roundtrip() {
 
     exec(&mut conn, &format!("DROP TABLE {t} PURGE")).await;
 }
+
+/// 캐시용 프로시저/함수 목록: 독립 PROCEDURE/FUNCTION 만, 유형과 컴파일 상태 포함
+#[tokio::test]
+async fn oracle_routines() {
+    let Some(url) = url() else {
+        eprintln!("ORACLE_TEST_URL not set; skipping");
+        return;
+    };
+    let driver = OracleDriver;
+    let base = table_name();
+    let (p, f, bad) = (format!("P_{base}"), format!("F_{base}"), format!("B_{base}"));
+    let mut conn = driver.connect(&url).await.expect("connect");
+    exec(&mut conn, &format!("CREATE OR REPLACE PROCEDURE {p} AS BEGIN NULL; END;")).await;
+    exec(
+        &mut conn,
+        &format!("CREATE OR REPLACE FUNCTION {f}(p_id IN NUMBER, p_rate IN NUMBER DEFAULT 1, p_out OUT VARCHAR2) RETURN NUMBER AS BEGIN p_out := 'x'; RETURN p_id * p_rate; END;"),
+    )
+    .await;
+    // 컴파일 오류가 있는 프로시저는 생성은 되지만 INVALID (드라이버에 따라 경고가 오류로 올 수 있어 결과는 무시)
+    let _ = conn.execute_statement(&format!("CREATE OR REPLACE PROCEDURE {bad} AS BEGIN no_such_proc_xyz; END;"), &[], tok()).await;
+
+    let user = db_drivers::oracle::parse_oracle_url(&url).unwrap().user.to_uppercase();
+    let mut provider = driver.schema_provider(&url).await.expect("provider");
+    let routines = provider.get_routines(&user).await.expect("routines");
+    let find = |n: &str| routines.iter().find(|r| r.name == n).unwrap_or_else(|| panic!("{n} missing"));
+    assert!(!find(&p).is_function && find(&p).valid);
+    assert!(find(&f).is_function && find(&f).valid);
+    assert!(!find(&bad).valid);
+
+    // 파라미터: 반환값(RETURN) + 순서/모드/기본값, 인자 없는 프로시저는 빈 목록
+    let ps = find(&f).params.clone().expect("params");
+    let brief: Vec<(&str, &str, &str, bool)> =
+        ps.iter().map(|p| (p.name.as_str(), p.data_type.as_str(), p.mode.as_str(), p.has_default)).collect();
+    assert_eq!(
+        brief,
+        vec![("", "NUMBER", "RETURN", false), ("P_ID", "NUMBER", "IN", false), ("P_RATE", "NUMBER", "IN", true), ("P_OUT", "VARCHAR2", "OUT", false)]
+    );
+    assert_eq!(find(&p).params.as_deref(), Some(&[][..]));
+
+    // 정의: CREATE OR REPLACE ... 로 시작하고 '/' 줄로 끝나며, 그대로 다시 실행할 수 있다
+    let src = provider.get_routine_source(&user, &f, true).await.expect("source");
+    println!("{src}");
+    assert!(src.trim_start().to_uppercase().starts_with("CREATE OR REPLACE"), "{src}");
+    assert!(src.trim_end().ends_with("
+/"), "{src}");
+    exec(&mut conn, &src).await;
+    let src_p = provider.get_routine_source(&user, &p, false).await.expect("proc source");
+    assert!(src_p.to_uppercase().contains("PROCEDURE"));
+    assert!(provider.get_routine_source(&user, "NO_SUCH_ROUTINE_XYZ", false).await.is_err());
+
+    // 시노님: 개인 시노님(이 스키마 소유), 공용 시노님은 권한이 있을 때만
+    let syn_name = format!("S_{base}");
+    exec(&mut conn, &format!("CREATE SYNONYM {syn_name} FOR {f}")).await;
+    let public_ok = conn.execute_statement(&format!("CREATE OR REPLACE PUBLIC SYNONYM {f} FOR {user}.{f}"), &[], tok()).await.is_ok();
+    let syns = provider.get_synonyms(&user).await.expect("synonyms");
+    let s = syns.iter().find(|s| s.name == syn_name).expect("private synonym");
+    assert_eq!((s.owner.as_str(), s.target_owner.as_str(), s.target_name.as_str()), (user.as_str(), user.as_str(), f.as_str()));
+    if public_ok {
+        assert!(syns.iter().any(|s| s.owner == "PUBLIC" && s.name == f && s.target_owner == user));
+        exec(&mut conn, &format!("DROP PUBLIC SYNONYM {f}")).await;
+    } else {
+        eprintln!("no CREATE PUBLIC SYNONYM privilege; public synonym check skipped");
+    }
+    exec(&mut conn, &format!("DROP SYNONYM {syn_name}")).await;
+
+    for n in [&p, &bad] {
+        exec(&mut conn, &format!("DROP PROCEDURE {n}")).await;
+    }
+    exec(&mut conn, &format!("DROP FUNCTION {f}")).await;
+}

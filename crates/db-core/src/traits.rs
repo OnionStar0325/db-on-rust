@@ -1,6 +1,6 @@
 use crate::cursor::{BufferedCursor, RowCursor};
 use crate::error::DbError;
-use crate::model::{BoundValue, ColumnMeta, DatabaseKind, QueryResult, TableMeta};
+use crate::model::{BoundValue, ColumnMeta, DatabaseKind, QueryResult, RoutineMeta, SynonymMeta, TableMeta};
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
@@ -67,6 +67,22 @@ pub trait SchemaProvider: Send + Sync {
             t.columns = self.get_columns(&t.schema, &t.name).await.unwrap_or_default();
         }
         Ok(tables)
+    }
+
+    /// 스키마의 저장 프로시저/함수 목록 (캐시 적재용). 지원하지 않는 드라이버는 빈 목록.
+    async fn get_routines(&mut self, _schema: &str) -> Result<Vec<RoutineMeta>, DbError> {
+        Ok(Vec::new())
+    }
+
+    /// 프로시저/함수 정의(실행하면 다시 만들 수 있는 `CREATE OR REPLACE ...` 문)
+    async fn get_routine_source(&mut self, _schema: &str, _name: &str, _is_function: bool) -> Result<String, DbError> {
+        Err(DbError::UnsupportedDriver("routine source is not supported for this database".to_string()))
+    }
+
+    /// 스키마와 관련된 시노님 (캐시 적재용): 그 스키마가 소유한 것과, 그 스키마의 오브젝트를 가리키는
+    /// 공용/현재 사용자 시노님. 지원하지 않는 드라이버는 빈 목록.
+    async fn get_synonyms(&mut self, _schema: &str) -> Result<Vec<SynonymMeta>, DbError> {
+        Ok(Vec::new())
     }
 
     /// 테이블의 기본 키(Primary Key) 컬럼명 목록 조회

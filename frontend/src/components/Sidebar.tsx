@@ -13,10 +13,13 @@ import {
   Archive,
   Loader2,
   AlertCircle,
+  SquareFunction,
+  Workflow,
+  Link2,
+  CornerDownLeft,
 } from 'lucide-react';
 import { ConnectionProfile } from '../types';
 import { useI18n } from '../i18n';
-import appIcon from '../assets/app-icon.svg';
 import { dbKindFromUrl } from '../utils/dbKind';
 import { buildSections, flattenSections } from '../utils/groups';
 
@@ -25,6 +28,8 @@ interface SidebarProps {
   currentConnection: ConnectionProfile | null;
   onSelectConnection: (conn: ConnectionProfile) => void;
   onTableDoubleClick: (tableName: string) => void;
+  /** 프로시저/함수 더블클릭: 정의를 새 탭에 연다 */
+  onRoutineOpen: (r: { schema: string; name: string; is_function: boolean }) => void;
   onAddConnection: () => void;
   onEditConnection: (conn: ConnectionProfile) => void;
   /** 스키마 캐시가 바뀌면 증가 (트리 다시 읽기) */
@@ -41,9 +46,34 @@ interface TreeTable {
   schema: string;
   is_view: boolean;
 }
+/** 프로시저/함수 파라미터 (함수 반환값은 mode = RETURN, name = '') */
+interface TreeParam {
+  name: string;
+  data_type: string;
+  mode: string;
+  has_default: boolean;
+}
+/** 프로시저/함수 (사이드바에서 하나의 그룹) */
+interface TreeRoutine {
+  name: string;
+  schema: string;
+  is_function: boolean;
+  valid: boolean;
+  params?: TreeParam[];
+}
+/** 시노님 (owner 가 PUBLIC 이면 공용) */
+interface TreeSynonym {
+  owner: string;
+  name: string;
+  target_owner: string;
+  target_name: string;
+}
 interface TreeSchema {
   name: string;
   tables: TreeTable[];
+  /** 지원하지 않는 DB 나 이전 서버 응답에서는 없음 */
+  routines?: TreeRoutine[];
+  synonyms?: TreeSynonym[];
   error?: string | null;
   loaded_at_ms?: number;
 }
@@ -208,6 +238,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   currentConnection,
   onSelectConnection,
   onTableDoubleClick,
+  onRoutineOpen,
   onAddConnection,
   onEditConnection,
   reloadToken,
@@ -376,6 +407,125 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   };
 
+  const renderRoutines = (folderId: string, routines: TreeRoutine[]) => {
+    if (routines.length === 0) return null;
+    return (
+      <div>
+        <div
+          onClick={() => toggle(folderId)}
+          className="flex items-center space-x-1 px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer text-jb-muted hover:text-jb-text"
+        >
+          {isOpen(folderId) ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+          <Folder className="w-3.5 h-3.5 text-orange-400/80" />
+          <span>
+            {t('tree.routines')} ({routines.length})
+          </span>
+        </div>
+        {isOpen(folderId) && (
+          <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">
+            {routines.map((r) => {
+              // 펼침: 파라미터 목록 (캐시에 함께 적재되어 있어 DB 왕복 없음). 더블클릭: 정의를 새 탭에
+              const nodeId = `${folderId}|${r.schema}|${r.name}`;
+              const open = !!expanded[nodeId];
+              const params = r.params ?? [];
+              const args = params.filter((p) => p.mode !== 'RETURN');
+              const ret = params.find((p) => p.mode === 'RETURN');
+              return (
+                <div key={`${r.schema}.${r.name}`}>
+                  <div
+                    onClick={() => toggle(nodeId)}
+                    onDoubleClick={() => onRoutineOpen({ schema: r.schema, name: r.name, is_function: r.is_function })}
+                    title={`${r.is_function ? 'FUNCTION' : 'PROCEDURE'} ${r.schema}.${r.name}${r.valid ? '' : ` (${t('tree.invalid')})`}\n${t('tree.routineOpenHint')}`}
+                    className="flex items-center justify-between px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer group"
+                  >
+                    <div className="flex items-center space-x-1.5 truncate">
+                      {open ? <ChevronDown className="w-3 h-3 text-jb-muted" /> : <ChevronRight className="w-3 h-3 text-jb-muted" />}
+                      {r.is_function ? (
+                        <SquareFunction className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+                      ) : (
+                        <Workflow className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      )}
+                      <span className={`font-semibold truncate group-hover:text-jb-accent ${r.valid ? 'text-jb-text' : 'text-red-400 line-through'}`}>{r.name}</span>
+                      {!r.valid && <AlertCircle className="w-3 h-3 text-red-400 shrink-0" />}
+                    </div>
+                    {r.params && <span className="text-[10px] text-jb-muted">{args.length}</span>}
+                  </div>
+
+                  {open && (
+                    <div className="ml-4 pl-1 border-l border-jb-border/40 space-y-0.5 mt-0.5">
+                      {!r.params ? (
+                        <div className="px-1 text-[10px] text-jb-muted">{t('tree.paramsUnknown')}</div>
+                      ) : args.length === 0 && !ret ? (
+                        <div className="px-1 text-[10px] text-jb-muted">{t('tree.noParams')}</div>
+                      ) : null}
+                      {args.map((p) => (
+                        <div key={p.name} className="flex items-center justify-between px-1 py-0.5 hover:bg-jb-hover rounded text-[10px]">
+                          <div className="flex items-center space-x-1 text-jb-text truncate">
+                            <span className="w-11 shrink-0 text-[9px] font-semibold text-sky-400">{p.mode}</span>
+                            <span className="truncate">{p.name}</span>
+                            {p.has_default && <span className="text-[9px] text-jb-muted">{t('tree.paramDefault')}</span>}
+                          </div>
+                          <span className="text-[9px] text-jb-muted ml-2 shrink-0">{p.data_type}</span>
+                        </div>
+                      ))}
+                      {ret && (
+                        <div className="flex items-center justify-between px-1 py-0.5 hover:bg-jb-hover rounded text-[10px]">
+                          <div className="flex items-center space-x-1 text-orange-300">
+                            <CornerDownLeft className="w-3 h-3 shrink-0" />
+                            <span className="font-semibold">RETURN</span>
+                          </div>
+                          <span className="text-[9px] text-jb-muted ml-2 shrink-0">{ret.data_type}</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderSynonyms = (folderId: string, synonyms: TreeSynonym[]) => {
+    if (synonyms.length === 0) return null;
+    return (
+      <div>
+        <div
+          onClick={() => toggle(folderId)}
+          className="flex items-center space-x-1 px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer text-jb-muted hover:text-jb-text"
+        >
+          {isOpen(folderId) ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+          <Folder className="w-3.5 h-3.5 text-teal-400/80" />
+          <span>
+            {t('tree.synonyms')} ({synonyms.length})
+          </span>
+        </div>
+        {isOpen(folderId) && (
+          <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">
+            {synonyms.map((s) => (
+              <div
+                key={`${s.owner}.${s.name}`}
+                title={`${s.owner === 'PUBLIC' ? 'PUBLIC SYNONYM' : 'SYNONYM'} ${s.owner}.${s.name} → ${s.target_owner}.${s.target_name}`}
+                className="flex items-center justify-between pl-[18px] pr-1.5 py-0.5 hover:bg-jb-hover rounded cursor-default"
+              >
+                <div className="flex items-center space-x-1.5 truncate">
+                  <Link2 className="w-3.5 h-3.5 text-teal-400 shrink-0" />
+                  <span className="font-semibold text-jb-text truncate">{s.name}</span>
+                  {s.owner === 'PUBLIC' && <span className="text-[9px] text-jb-muted">PUBLIC</span>}
+                </div>
+                <span className="text-[9px] text-jb-muted ml-2 truncate">
+                  {s.target_owner}.{s.target_name}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const rootId = key ? `${key}|root` : 'root';
 
   return (
@@ -383,7 +533,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* 사이드바 헤더 (Database Explorer) */}
       <div className="h-9 px-3 flex items-center justify-between border-b border-jb-border bg-jb-header font-medium text-jb-text">
         <div className="flex items-center space-x-1.5">
-          <img src={appIcon} alt="db-on-rust" title="db-on-rust" className="w-4 h-4 shrink-0" draggable={false} />
           <span className="font-semibold tracking-tight text-xs">{t('sidebar.title')}</span>
         </div>
         <div className="flex items-center space-x-1 text-jb-muted">
@@ -462,7 +611,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       {t('tree.retry')}
                     </button>
                   </div>
-                ) : tree.schemas.every((s) => s.tables.length === 0) ? (
+                ) : tree.schemas.every((s) => s.tables.length === 0 && !s.routines?.length && !s.synonyms?.length) ? (
                   <div className="px-1.5 py-1 text-jb-muted">{t('tree.empty')}</div>
                 ) : (
                   tree.schemas.map((sch) => {
@@ -486,13 +635,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         {isOpen(schemaId) && sch.error && (
                           <div className="ml-6 mt-0.5 text-[10px] text-red-400 break-words">{sch.error}</div>
                         )}
-                        {isOpen(schemaId) && !sch.error && sch.tables.length === 0 && (
+                        {isOpen(schemaId) && !sch.error && sch.tables.length === 0 && !sch.routines?.length && !sch.synonyms?.length && (
                           <div className="ml-6 mt-0.5 text-[10px] text-jb-muted">{t('tree.noObjects')}</div>
                         )}
                         {isOpen(schemaId) && (
                           <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">
                             {renderFolder(`${schemaId}|tables`, t('tree.tables'), 'text-blue-400/80', sch.tables.filter((x) => !x.is_view))}
                             {renderFolder(`${schemaId}|views`, t('tree.views'), 'text-purple-400/80', sch.tables.filter((x) => x.is_view))}
+                            {renderRoutines(`${schemaId}|routines`, sch.routines ?? [])}
+                            {renderSynonyms(`${schemaId}|synonyms`, sch.synonyms ?? [])}
                           </div>
                         )}
                       </div>
