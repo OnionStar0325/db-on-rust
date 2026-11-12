@@ -60,6 +60,10 @@ A high-performance multi-DBMS client built on Rust. It connects to Oracle, SQL S
 - **color.bg**: `#1e1f22` — Main editor and canvas background; active tab background
 - **color.border**: `#393b40` — Region borders; scrollbar thumb
 - **color.border-strong**: `#4e5157` — Focus border; scrollbar thumb hover
+- **color.editor.current-line**: `#26282E` — SQL editor current line highlight
+- **color.editor.line-number**: `#4B5059` — SQL editor line numbers
+- **color.editor.line-number-active**: `#A1A3AB` — SQL editor active line number
+- **color.editor.selection**: `#214283` — SQL editor selection background
 - **color.env.development**: `#4CAF50` — Development environment profile color
 - **color.env.local**: `#9E9E9E` — Local environment profile color
 - **color.env.production**: `#E53935` — Production environment profile color
@@ -69,6 +73,14 @@ A high-performance multi-DBMS client built on Rust. It connects to Oracle, SQL S
 - **color.icon**: `#aeb3c0` — Default icon color
 - **color.panel**: `#2b2d30` — Sidebar, toolbar, panel and top header background
 - **color.success**: `#57965c` — Run button; successful results
+- **color.syntax.column**: `#C77DBB` — SQL editor column names
+- **color.syntax.comment**: `#7A7E85` — SQL editor comments
+- **color.syntax.function**: `#56A8F5` — SQL editor built-in functions followed by an opening parenthesis
+- **color.syntax.keyword**: `#CF8E6D` — SQL editor keywords, including word operators such as INNER, OUTER, LEFT, AND, NULL
+- **color.syntax.number**: `#2AACB8` — SQL editor numeric literals
+- **color.syntax.string**: `#6AAB73` — SQL editor string literals
+- **color.syntax.table**: `#BCBEC4` — SQL editor schema names, table names, table aliases and dot qualifiers such as A1 in A1.DEPT_ID
+- **color.syntax.text**: `#BCBEC4` — SQL editor default text, operators, delimiters
 - **color.text**: `#dfe1e5` — Primary text
 - **color.text-muted**: `#9ba0a8` — Secondary text
 - **color.warning**: `#f78a2e` — Warnings
@@ -354,6 +366,8 @@ Record, review, and validate changes before adoption.
 - README describes the Local environment as blue, but the code (DataSourceModal.tsx) uses grey #9E9E9E. This system follows the code
 
 - The 320px width / 200% reflow target is a contract requirement; the current IDE layout has not been verified at that width
+
+- SQL editor syntax colors (color.syntax.*, color.editor.*) follow the DataGrip default Dark scheme. color.syntax.comment #7A7E85 is 4.04:1 on color.bg, below 4.5:1; it keeps the DataGrip value
 
 ### Decision provenance
 

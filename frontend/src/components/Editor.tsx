@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import Editor, { OnMount } from '@monaco-editor/react';
+import Editor, { BeforeMount, OnMount } from '@monaco-editor/react';
 import { dbKindFromUrl } from '../utils/dbKind';
 import { useI18n } from '../i18n';
 import { ActionId, useSettings } from '../settings';
 import { ACTION_IDS, parseKeybinding } from '../settings/keymap';
 import { toMonacoSnippet } from '../settings/liveTemplate';
+import { registerSqlLanguage, SQL_LANGUAGE_ID } from './sqlLanguage';
 import { statementAtOffset } from '../utils/sqlStatements';
 
 export interface SelectionInfo {
@@ -194,7 +195,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
     if (!ready) return;
     const monaco = monacoRef.current;
 
-    const provider = monaco.languages.registerCompletionItemProvider('sql', {
+    const provider = monaco.languages.registerCompletionItemProvider(SQL_LANGUAGE_ID, {
       provideCompletionItems: (model: any, position: any) => {
         const word = model.getWordUntilPosition(position);
         const range = {
@@ -239,7 +240,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
       Keyword: K.Keyword,
     };
 
-    const provider = monaco.languages.registerCompletionItemProvider('sql', {
+    const provider = monaco.languages.registerCompletionItemProvider(SQL_LANGUAGE_ID, {
       triggerCharacters: ['.', ' '],
       provideCompletionItems: async (model: any, position: any) => {
         const word = model.getWordUntilPosition(position);
@@ -304,6 +305,48 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
     return () => provider.dispose();
   }, [ready]);
 
+  // vs-dark 기반. 문자열은 주석(#6A9955)보다 밝은 녹색으로 구분한다.
+  // 나머지 구문 색은 저채도 다크 IDE 톤(DESIGN.md)에 맞추고, 배경 #1e1f22 대비 4.5:1 이상을 유지한다.
+  // 테이블·스키마 이름은 sqlLanguage 의 `table` 토큰(회색), 나머지 identifier(컬럼명 등)는 분홍색.
+  const handleBeforeMount: BeforeMount = (monaco) => {
+    registerSqlLanguage(monaco);
+    monaco.editor.defineTheme('db-dark', {
+      base: 'vs-dark',
+      inherit: true,
+      // DataGrip 기본 Dark 컬러 스킴 값. 대비는 배경 #1e1f22 기준.
+      rules: [
+        { token: '', foreground: 'BCBEC4' }, // 기본 텍스트 8.87:1
+        { token: 'string', foreground: '6AAB73' }, // 녹색 6.03:1
+        { token: 'string.sql', foreground: '6AAB73' },
+        { token: 'comment', foreground: '7A7E85' }, // 회색 4.04:1 (DataGrip 원값, 4.5:1 미만)
+        { token: 'comment.sql', foreground: '7A7E85' },
+        { token: 'comment.quote.sql', foreground: '7A7E85' },
+        { token: 'keyword', foreground: 'CF8E6D' }, // 주황 6.08:1
+        { token: 'keyword.sql', foreground: 'CF8E6D' },
+        { token: 'number', foreground: '2AACB8' }, // 청록 6.04:1
+        { token: 'number.sql', foreground: '2AACB8' },
+        { token: 'identifier', foreground: 'C77DBB' }, // 분홍 5.56:1 (컬럼명 등)
+        { token: 'identifier.sql', foreground: 'C77DBB' },
+        { token: 'predefined', foreground: '56A8F5' }, // 하늘 6.53:1 (내장 함수)
+        { token: 'predefined.sql', foreground: '56A8F5' },
+        { token: 'table', foreground: 'BCBEC4' }, // 스키마·테이블명 = 기본 텍스트
+        { token: 'table.sql', foreground: 'BCBEC4' },
+        { token: 'operator', foreground: 'BCBEC4' },
+        { token: 'operator.sql', foreground: 'BCBEC4' },
+        { token: 'delimiter', foreground: 'BCBEC4' },
+        { token: 'delimiter.sql', foreground: 'BCBEC4' },
+      ],
+      colors: {
+        'editor.background': '#1E1F22',
+        'editor.foreground': '#BCBEC4',
+        'editorLineNumber.foreground': '#4B5059',
+        'editorLineNumber.activeForeground': '#A1A3AB',
+        'editor.lineHighlightBackground': '#26282E',
+        'editor.selectionBackground': '#214283',
+      },
+    });
+  };
+
   const handleEditorDidMount: OnMount = (editor, monaco) => {
     editorRef.current = editor;
     monacoRef.current = monaco;
@@ -333,8 +376,9 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
     >
       <Editor
         height="100%"
-        defaultLanguage="sql"
-        theme="vs-dark"
+        defaultLanguage={SQL_LANGUAGE_ID}
+        theme="db-dark"
+        beforeMount={handleBeforeMount}
         defaultValue={doc.text}
         onChange={(val) => {
           if (!applyingExternal.current) onChangeRef.current(val || '');

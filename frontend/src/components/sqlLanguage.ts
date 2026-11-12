@@ -1,0 +1,129 @@
+/**
+ * Monaco 기본 SQL 토크나이저를 확장한 에디터 언어.
+ *
+ * 기본 토크나이저는 스키마·테이블·컬럼을 모두 `identifier` 로 묶는다.
+ * FROM / JOIN / INTO / UPDATE / TABLE / VIEW 뒤에 오는 이름(`schema.table` 포함)은
+ * `table` 토큰으로 분리해 테이블 색을 따로 칠할 수 있게 한다.
+ *
+ * 기본 'sql' 언어는 지연 로딩되는 토크나이저 팩토리가 나중에 덮어쓸 수 있으므로
+ * 별도 언어 ID 로 등록한다.
+ */
+import { conf, language } from 'monaco-editor/esm/vs/basic-languages/sql/sql.js';
+
+export const SQL_LANGUAGE_ID = 'dbsql';
+
+const QUOTED_NAME = /"[^"]*"|\[[^\]]*\]|`[^`]*`/;
+
+const tokenizer = language.tokenizer as Record<string, unknown[]>;
+
+const WORD = /[\w@#$]+/;
+
+// 기본 규칙은 USER_ID, LEFT 처럼 내장 함수와 이름이 같은 단어를 모두 함수로 칠한다.
+// 내장 함수는 '(' 가 뒤따를 때만 함수로 보고, 아니면 키워드 또는 identifier(컬럼명 등)로 본다.
+const wordRules = [
+  [
+    /[\w@#$]+(?=\s*\()/,
+    {
+      cases: {
+        // LEFT( / RIGHT( 는 연산자 목록에도 있으므로 함수를 먼저 본다.
+        '@builtinFunctions': 'predefined',
+        '@operators': 'keyword',
+        '@keywords': 'keyword',
+        '@default': 'identifier',
+      },
+    },
+  ],
+  [
+    WORD,
+    {
+      cases: {
+        '@operators': 'keyword',
+        '@builtinVariables': 'predefined',
+        '@keywords': 'keyword',
+        '@default': 'identifier',
+      },
+    },
+  ],
+];
+
+// INNER / OUTER / LEFT / AND / NULL 같은 단어형 연산자는 DataGrip 처럼 키워드로 칠한다.
+// (위 cases 의 '@operators': 'keyword'. 기호 연산자는 기본 규칙대로 operator.)
+
+// A1.DEPT_ID 의 A1 처럼 '.' 앞의 한정자(별칭·테이블·스키마)는 테이블 색으로 칠한다.
+const qualifierRule = [/[\w@#$]+(?=\.)/, 'table'];
+
+const baseRoot = tokenizer.root.flatMap((rule) =>
+  Array.isArray(rule) && rule[0] instanceof RegExp && rule[0].source === WORD.source
+    ? [qualifierRule, ...wordRules]
+    : [rule],
+);
+
+const dbSqlLanguage = {
+  ...language,
+  tokenizer: {
+    ...tokenizer,
+    root: [
+      // 테이블 이름이 뒤따르는 키워드. 단어 경계로 update_time 같은 컬럼명은 제외한다.
+      [/(?:from|join|into|update|table|view)\b/, { token: 'keyword', next: '@tableName' }],
+      ...baseRoot,
+    ],
+    tableName: [
+      { include: '@whitespace' },
+      { include: '@comments' },
+      [QUOTED_NAME, { token: 'table', switchTo: '@tableAfter' }],
+      // '.' 이 뒤따르면 스키마 이름. PUBLIC 처럼 키워드와 같은 이름도 포함한다.
+      [/[\w@#$]+(?=\.)/, { token: 'table', switchTo: '@tableAfter' }],
+      [
+        /[\w@#$]+/,
+        {
+          cases: {
+            '@keywords': { token: '@rematch', next: '@pop' },
+            '@default': { token: 'table', switchTo: '@tableAfter' },
+          },
+        },
+      ],
+      [/./, { token: '@rematch', next: '@pop' }],
+    ],
+    tableAfter: [
+      // schema.table
+      [/\./, { token: 'delimiter', switchTo: '@tableName' }],
+      // FROM a, b
+      [/,/, { token: 'delimiter', switchTo: '@tableName' }],
+      // FROM EMP A1 / FROM EMP AS A1: 별칭 선언도 한정자(A1.)와 같은 색으로 칠한다.
+      [/\s+/, { token: 'white', switchTo: '@tableAlias' }],
+      [/./, { token: '@rematch', next: '@pop' }],
+    ],
+    tableAlias: [
+      { include: '@whitespace' },
+      { include: '@comments' },
+      [/as\b/, 'keyword'],
+      [QUOTED_NAME, { token: 'table', switchTo: '@aliasAfter' }],
+      [
+        /[\w@#$]+/,
+        {
+          cases: {
+            '@keywords': { token: '@rematch', next: '@pop' },
+            '@default': { token: 'table', switchTo: '@aliasAfter' },
+          },
+        },
+      ],
+      [/./, { token: '@rematch', next: '@pop' }],
+    ],
+    aliasAfter: [
+      // FROM a x, b y
+      [/,/, { token: 'delimiter', switchTo: '@tableName' }],
+      [/./, { token: '@rematch', next: '@pop' }],
+    ],
+  },
+};
+
+let registered = false;
+
+/** 한 번만 등록한다. beforeMount 에서 호출. */
+export const registerSqlLanguage = (monaco: any) => {
+  if (registered) return;
+  registered = true;
+  monaco.languages.register({ id: SQL_LANGUAGE_ID, extensions: ['.sql'], aliases: ['SQL'] });
+  monaco.languages.setLanguageConfiguration(SQL_LANGUAGE_ID, conf);
+  monaco.languages.setMonarchTokensProvider(SQL_LANGUAGE_ID, dbSqlLanguage);
+};
