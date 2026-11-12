@@ -15,12 +15,12 @@ export default {
           hover: '#35373c',       // 호버 상태
           border: '#393b40',      // 경계선
           borderLight: '#4e5157', // 포커스 경계선
-          accent: '#3574f0',      // JetBrains Blue
+          accent: '#336fe6',      // JetBrains Blue (white text 4.61:1)
           success: '#57965c',     // JetBrains Green (Run 버튼)
           warn: '#f78a2e',        // Warning Amber
           error: '#f75464',       // Error Red
           text: '#dfe1e5',        // 기본 텍스트
-          muted: '#868a91',       // 부가 텍스트
+          muted: '#9ba0a8',       // 부가 텍스트 (panel 5.25:1, hover 4.53:1)
           icon: '#aeb3c0',        // 아이콘 기본색
         }
       },

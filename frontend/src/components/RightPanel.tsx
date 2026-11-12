@@ -229,7 +229,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
             <div className="p-2 border-t border-jb-border bg-jb-panel">
               <button
                 onClick={onExecuteApply}
-                className="w-full py-1.5 text-xs font-bold bg-jb-success hover:brightness-110 text-white rounded transition shadow"
+                className="w-full py-1.5 text-xs font-bold bg-jb-success hover:brightness-110 text-jb-bg rounded transition shadow"
               >
                 {t('right.execute')}
               </button>

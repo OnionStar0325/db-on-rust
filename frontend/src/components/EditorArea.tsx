@@ -48,7 +48,7 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
   const { t } = useI18n();
   const { settings } = useSettings();
   const keys = settings.keymap;
-  const primaryColor = currentConnection?.environment.primary_color || '#3574f0';
+  const primaryColor = currentConnection?.environment.primary_color || '#336fe6';
   const envLevel = typeof currentConnection?.environment.level === 'string'
     ? currentConnection.environment.level.toUpperCase()
     : 'CUSTOM';
@@ -84,7 +84,7 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
             onClick={() => onAction('run')}
             disabled={isRunning}
             title={t('editor.runTitle', { key: keys.run })}
-            className="flex items-center space-x-1 px-2.5 py-1 bg-jb-success hover:brightness-110 rounded text-white font-bold transition disabled:opacity-50"
+            className="flex items-center space-x-1 px-2.5 py-1 bg-jb-success hover:brightness-110 rounded text-jb-bg font-bold transition disabled:opacity-50"
           >
             <Play className="w-3.5 h-3.5 fill-current" />
             <span className="text-[11px]">{isRunning ? t('editor.running') : t('editor.run')}</span>

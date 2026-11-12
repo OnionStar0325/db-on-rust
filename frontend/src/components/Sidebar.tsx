@@ -210,7 +210,7 @@ const ConnectionCombobox: React.FC<ComboProps> = ({ connections: unordered, grou
                   <div className={`truncate font-mono ${c.id === current?.id ? 'text-jb-accent font-semibold' : ''}`}>
                     {c.name}
                     {c.secret_missing && (
-                      <span className="ml-1 text-amber-400" title={t('ds.secretMissing')}>
+                      <span className="ml-1 text-jb-warn" title={t('ds.secretMissing')}>
                         ⚠
                       </span>
                     )}

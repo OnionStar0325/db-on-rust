@@ -33,11 +33,25 @@ body {
 .jb-tab-active {
   background-color: #1e1f22;
   color: #dfe1e5;
-  border-bottom: 2px solid #3574f0;
+  border-bottom: 2px solid #336fe6;
 }
 
 /* 메시지 팝업 등장 */
 @keyframes msgIn {
   from { opacity: 0; transform: translateY(4px) scale(0.98); }
   to { opacity: 1; transform: none; }
+}
+
+/* 동작 줄이기: 등장·펄스·트랜지션은 끄고, 로딩 스피너만 유지 */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .animate-spin {
+    animation-duration: 1s !important;
+    animation-iteration-count: infinite !important;
+  }
 }

@@ -172,7 +172,7 @@ const TemplatesTab: React.FC = () => {
                 <input value={selected.description} onChange={(e) => update({ description: e.target.value })} className={inputCls} />
               </div>
             </div>
-            {dup && <div className="text-amber-400">{t('lt.dupAbbr')}</div>}
+            {dup && <div className="text-jb-warn">{t('lt.dupAbbr')}</div>}
 
             <div>
               <label className={labelCls}>{t('lt.text')}</label>
@@ -299,7 +299,7 @@ const KeymapTab: React.FC = () => {
           <span>{t('keymap.reset')}</span>
         </button>
       </div>
-      {warn && <div className="text-amber-400">{warn}</div>}
+      {warn && <div className="text-jb-warn">{warn}</div>}
 
       <div className="border border-jb-border rounded divide-y divide-jb-border">
         {ACTION_IDS.map((id) => (

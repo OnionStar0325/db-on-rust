@@ -440,7 +440,7 @@ export const DataSourceModal: React.FC<Props> = ({
                                 <div className="truncate font-semibold">
                                   {c.name}
                                   {c.secret_missing && (
-                                    <span className="ml-1 text-amber-400" title={t('ds.secretMissing')}>
+                                    <span className="ml-1 text-jb-warn" title={t('ds.secretMissing')}>
                                       ⚠
                                     </span>
                                   )}

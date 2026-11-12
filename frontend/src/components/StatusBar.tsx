@@ -25,7 +25,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   pool = null,
 }) => {
   const { t } = useI18n();
-  const primaryColor = currentConnection?.environment.primary_color || '#3574f0';
+  const primaryColor = currentConnection?.environment.primary_color || '#336fe6';
   const envLevel = typeof currentConnection?.environment.level === 'string'
     ? currentConnection.environment.level.toUpperCase()
     : 'CUSTOM';

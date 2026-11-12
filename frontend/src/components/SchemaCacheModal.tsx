@@ -303,7 +303,7 @@ export const SchemaCacheModal: React.FC<Props> = ({ isOpen, connection, onClose,
                             </span>
                           ) : s.cached ? (
                             <span
-                              className={`flex items-center space-x-1 ${noObjects ? 'text-amber-400' : 'text-green-400'}`}
+                              className={`flex items-center space-x-1 ${noObjects ? 'text-jb-warn' : 'text-green-400'}`}
                               title={noObjects ? t('cache.noteEmptySchema') : undefined}
                             >
                               <CheckCircle2 className="w-3 h-3" />

@@ -9,3 +9,9 @@ dist-ssr/
 .tools/
 
 release/
+
+# AI agents & design system harness
+.claude/
+.cursor/
+.omd/
+
