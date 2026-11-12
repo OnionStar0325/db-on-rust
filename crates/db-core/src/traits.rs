@@ -40,6 +40,10 @@ pub trait DbConnection: Send + Sync {
     async fn commit(&mut self) -> Result<(), DbError>;
     async fn rollback(&mut self) -> Result<(), DbError>;
 
+    /// 자동 커밋 전환. `false` 면 수동 커밋 모드: 이후 문장은 commit/rollback 전까지 반영되지 않고,
+    /// commit/rollback 뒤에도 수동 모드가 유지된다. 수동 모드에서 commit/rollback 은 열린 트랜잭션이 없어도 오류가 아니다.
+    async fn set_auto_commit(&mut self, on: bool) -> Result<(), DbError>;
+
     /// 현재 연결 생존 여부 체크
     async fn ping(&mut self) -> Result<(), DbError>;
 }

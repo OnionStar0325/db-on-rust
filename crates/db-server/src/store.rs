@@ -173,6 +173,9 @@ struct PersistedProfile {
     pool_max: Option<u32>,
     #[serde(default)]
     pool_idle_secs: Option<u64>,
+    /// 기본 트랜잭션 모드: true 면 수동 커밋
+    #[serde(default)]
+    manual_commit: bool,
     /// 비밀번호가 자격 증명 저장소에 있는지
     #[serde(default)]
     has_secret: bool,
@@ -350,6 +353,7 @@ impl Store {
                     shared_cache: p.shared_cache,
                     pool_max: p.pool_max,
                     pool_idle_secs: p.pool_idle_secs,
+                    manual_commit: p.manual_commit,
                 }
             })
             .collect())
@@ -385,6 +389,7 @@ impl Store {
                 shared_cache: p.shared_cache.clone(),
                 pool_max: p.pool_max,
                 pool_idle_secs: p.pool_idle_secs,
+                manual_commit: p.manual_commit,
                 has_secret,
             });
         }
@@ -540,6 +545,7 @@ mod tests {
             shared_cache: None,
             pool_max: Some(3),
             pool_idle_secs: None,
+            manual_commit: false,
             secret_missing: false,
             group: Some("Prod".into()),
         }

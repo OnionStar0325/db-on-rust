@@ -1,0 +1,502 @@
+//! 수동 커밋 모드 세션 (콘솔 탭마다 하나).
+//!
+//! - 커넥션 풀과 분리되어 있다: 풀에서 빌리지 않고 직접 연결하며, 풀의 한도/집계에 들어가지 않고 풀로 돌아가지도 않는다.
+//!   (열린 트랜잭션을 쥔 연결이 풀에 섞이면 다른 실행이 그 트랜잭션 안에서 돌게 된다)
+//! - 세션이 닫히면(마지막 참조가 drop) 연결이 닫히고, 커밋하지 않은 변경은 DB 가 롤백한다.
+
+use db_core::{
+    ends_transaction_sql, is_read_only_sql, BufferedCursor, DataValue, DatabaseKind, DbConnection, DbError, QueryResult, RowCursor,
+};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio_util::sync::CancellationToken;
+
+use crate::factory::{DriverFactory, QueryTarget};
+
+pub struct TxSession {
+    pub kind: DatabaseKind,
+    pub url: String,
+    conn: Box<dyn DbConnection>,
+    /// 커밋/롤백하지 않은 변경이 있을 수 있는지 (조회만 했으면 false)
+    pub pending: bool,
+    /// 이 세션 연결을 쓰는 서버 커서 ID. 다음 실행/커밋/롤백 전에 닫아야 한다 (커서가 연결을 잡고 있을 수 있음)
+    pub cursor_id: Option<String>,
+    /// 세션을 연 뒤 첫 실행에 한 번 보고할 연결 시간
+    connect_time: Option<Duration>,
+}
+
+pub type SharedTxSession = Arc<tokio::sync::Mutex<TxSession>>;
+
+/// 커서를 끝까지 읽지 않고 닫아도 세션이 깨끗하고, 커서가 세션 연결을 함께 쓸 수 있는 드라이버.
+/// 나머지(MySQL/MSSQL)는 결과를 모두 읽은 뒤 잘라서 돌려준다.
+fn streams_in_session(kind: DatabaseKind) -> bool {
+    matches!(kind, DatabaseKind::Postgres | DatabaseKind::Oracle | DatabaseKind::Sqlite)
+}
+
+impl TxSession {
+    /// 실행한 문장들로 대기 중인 변경 여부를 갱신한다 (실패한 쓰기도 트랜잭션 상태를 바꿀 수 있어 포함)
+    fn track(&mut self, sqls: &[&str]) {
+        for s in sqls {
+            if ends_transaction_sql(s) {
+                self.pending = false;
+            } else if !is_read_only_sql(s) {
+                self.pending = true;
+            }
+        }
+    }
+
+    async fn run_pre(&mut self, target: &QueryTarget, cancel: &CancellationToken) -> Result<(), DbError> {
+        for stmt in &target.pre {
+            self.conn.execute_statement(stmt, &[], cancel.clone()).await?;
+        }
+        Ok(())
+    }
+
+    fn sqls(target: &QueryTarget) -> Vec<&str> {
+        target.pre.iter().map(String::as_str).chain(std::iter::once(target.sql.as_str())).collect()
+    }
+
+    /// 전체 결과를 한 번에 가져온다
+    pub async fn execute(&mut self, target: &QueryTarget, cancel: CancellationToken) -> Result<QueryResult, DbError> {
+        let start = Instant::now();
+        let result = async {
+            self.run_pre(target, &cancel).await?;
+            let db_start = Instant::now();
+            let mut r = self.conn.execute_query(&target.sql, &target.params, cancel.clone()).await?;
+            r.db_time_ms = db_start.elapsed().as_millis() as u64;
+            Ok::<_, DbError>(r)
+        }
+        .await;
+        self.track(&Self::sqls(target));
+        let connect = self.connect_time.take().unwrap_or_default();
+        result.map(|mut r| {
+            r.connect_time_ms = connect.as_millis() as u64;
+            r.execution_time_ms = (start.elapsed() + connect).as_millis() as u64;
+            r
+        })
+    }
+
+    /// 첫 `fetch_size` 행만 가져온다. 남은 행이 있으면 커서를 함께 돌려준다 (커서는 세션 연결을 함께 쓴다).
+    pub async fn execute_first_chunk(
+        &mut self,
+        target: &QueryTarget,
+        fetch_size: usize,
+        cancel: CancellationToken,
+    ) -> Result<(QueryResult, Option<Box<dyn RowCursor>>), DbError> {
+        let start = Instant::now();
+        let opened = async {
+            self.run_pre(target, &cancel).await?;
+            let db_start = Instant::now();
+            let mut cursor: Box<dyn RowCursor> = if streams_in_session(self.kind) {
+                self.conn.open_cursor(&target.sql, &target.params, cancel.clone()).await?
+            } else {
+                let r = self.conn.execute_query(&target.sql, &target.params, cancel.clone()).await?;
+                if r.columns.is_empty() {
+                    // 결과 집합이 없는 문장: 영향받은 행 수를 그대로 돌려준다
+                    return Ok((None, r, db_start.elapsed()));
+                }
+                Box::new(BufferedCursor::new(r.columns, r.rows))
+            };
+            let (rows, done) = cursor.fetch(fetch_size).await?;
+            let columns = cursor.columns().to_vec();
+            let result = QueryResult { total_rows: rows.len(), columns, rows, ..Default::default() };
+            Ok::<_, DbError>(((!done).then_some(cursor), result, db_start.elapsed()))
+        }
+        .await;
+        self.track(&Self::sqls(target));
+        let connect = self.connect_time.take().unwrap_or_default();
+        let (cursor, mut result, db_time) = opened?;
+        result.db_time_ms = db_time.as_millis() as u64;
+        result.connect_time_ms = connect.as_millis() as u64;
+        result.execution_time_ms = (start.elapsed() + connect).as_millis() as u64;
+        Ok((result, cursor))
+    }
+
+    pub async fn commit(&mut self) -> Result<(), DbError> {
+        self.conn.commit().await?;
+        self.pending = false;
+        Ok(())
+    }
+
+    pub async fn rollback(&mut self) -> Result<(), DbError> {
+        self.conn.rollback().await?;
+        self.pending = false;
+        Ok(())
+    }
+
+    async fn stmt(&mut self, sql: &str) -> Result<u64, DbError> {
+        self.conn.execute_statement(sql, &[], CancellationToken::new()).await
+    }
+
+    /// Apply 전에 세이브포인트를 건다. 걸었으면 true.
+    /// MSSQL 은 열린 트랜잭션이 없으면 세이브포인트를 걸 수 없으므로 false (그때 롤백하면 이번 Apply 만 버려진다).
+    async fn set_savepoint(&mut self) -> Result<bool, DbError> {
+        match self.kind {
+            DatabaseKind::Mssql => {
+                let r = self.conn.execute_query("SELECT @@TRANCOUNT", &[], CancellationToken::new()).await?;
+                let open = matches!(r.rows.first().and_then(|row| row.values.first()), Some(DataValue::Int(n)) if *n > 0);
+                if open {
+                    self.stmt(&format!("SAVE TRANSACTION {APPLY_SAVEPOINT}")).await?;
+                }
+                Ok(open)
+            }
+            // PostgreSQL/SQLite 는 드라이버가 SAVEPOINT 앞에서 트랜잭션을 연다 (수동 커밋 모드)
+            _ => self.stmt(&format!("SAVEPOINT {APPLY_SAVEPOINT}")).await.map(|_| true),
+        }
+    }
+
+    /// 이번 Apply 의 변경만 되돌린다
+    async fn undo_apply(&mut self, savepoint: bool) -> Result<(), DbError> {
+        if !savepoint {
+            return self.conn.rollback().await;
+        }
+        let sql = match self.kind {
+            DatabaseKind::Mssql => format!("ROLLBACK TRANSACTION {APPLY_SAVEPOINT}"),
+            _ => format!("ROLLBACK TO SAVEPOINT {APPLY_SAVEPOINT}"),
+        };
+        self.stmt(&sql).await.map(|_| ())
+    }
+
+    /// 그리드 변경 SQL 을 이 세션의 트랜잭션 안에서 실행한다 (커밋하지 않는다).
+    /// 각 문장은 정확히 1행에 반영되어야 하고, 아니면 이번 Apply 의 변경만 세이브포인트로 되돌린다
+    /// (그 전에 세션에서 실행한 변경은 그대로 남는다).
+    pub async fn apply(&mut self, sqls: Vec<String>) -> ApplyOutcome {
+        let mut done = Vec::new();
+        let savepoint = match self.set_savepoint().await {
+            Ok(s) => s,
+            Err(e) => return ApplyOutcome { statements: done, error: Some(e.to_string()) },
+        };
+        let mut failure = None;
+        for sql in sqls {
+            match self.stmt(&sql).await {
+                Ok(1) => done.push((sql, 1)),
+                Ok(n) => {
+                    done.push((sql, n));
+                    failure = Some(format!("{n} row(s) affected (expected 1): the row was changed or deleted by someone else."));
+                    break;
+                }
+                Err(e) => {
+                    done.push((sql, 0));
+                    failure = Some(e.to_string());
+                    break;
+                }
+            }
+        }
+        let Some(msg) = failure else {
+            // 세이브포인트 해제 (Oracle/MSSQL 은 해제 문장이 없다). 실패해도 결과에는 영향 없다
+            if !matches!(self.kind, DatabaseKind::Oracle | DatabaseKind::Mssql) {
+                let _ = self.stmt(&format!("RELEASE SAVEPOINT {APPLY_SAVEPOINT}")).await;
+            }
+            self.pending = true;
+            return ApplyOutcome { statements: done, error: None };
+        };
+        let error = match self.undo_apply(savepoint).await {
+            Ok(()) if savepoint => format!("{msg} This apply was rolled back; earlier changes in the transaction are kept."),
+            Ok(()) => {
+                self.pending = false;
+                format!("{msg} Rolled back.")
+            }
+            Err(e) => {
+                self.pending = true;
+                format!("{msg} Could not roll back this apply ({e}): commit or roll back the transaction yourself.")
+            }
+        };
+        ApplyOutcome { statements: done, error: Some(error) }
+    }
+}
+
+const APPLY_SAVEPOINT: &str = "dbtool_apply";
+
+/// 세션 안에서 실행한 Apply 결과
+#[derive(Debug)]
+pub struct ApplyOutcome {
+    /// (실행한 SQL, 영향받은 행 수)
+    pub statements: Vec<(String, u64)>,
+    pub error: Option<String>,
+}
+
+struct Entry {
+    /// 접속 URL (세션 잠금 없이 찾을 수 있게 따로 둔다)
+    url: String,
+    session: SharedTxSession,
+    /// 마지막으로 브라우저가 이 세션을 쓰거나 살아 있다고 알린 시각
+    last_seen: Instant,
+    /// 마지막으로 이 세션을 알린 브라우저(페이지) ID
+    client: Option<String>,
+}
+
+/// 비활성 브라우저 때문에 강제로 닫은 세션
+pub struct ReapedSession {
+    pub id: String,
+    pub client: Option<String>,
+    pub session: SharedTxSession,
+}
+
+/// 콘솔 탭(세션 ID)별 수동 커밋 세션
+#[derive(Default)]
+pub struct TxSessions {
+    map: Mutex<HashMap<String, Entry>>,
+}
+
+impl TxSessions {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Entry>> {
+        self.map.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 세션을 찾는다. 찾으면 사용 시각을 갱신한다 (브라우저가 쓰고 있다는 뜻)
+    pub fn get(&self, id: &str) -> Option<SharedTxSession> {
+        self.map().get_mut(id).map(|e| {
+            e.last_seen = Instant::now();
+            Arc::clone(&e.session)
+        })
+    }
+
+    /// `id` 의 세션을 돌려준다. 없으면 새로 연결해 수동 커밋 모드로 연다.
+    /// 다른 접속에 묶인 세션이 있으면: 대기 중인 변경이 없을 때만 닫고 새로 열며, 있으면 오류다.
+    pub async fn open(&self, factory: &DriverFactory, id: &str, kind: DatabaseKind, url: &str) -> Result<SharedTxSession, DbError> {
+        if let Some(existing) = self.get(id) {
+            let s = existing.lock().await;
+            if s.url == url && s.kind == kind {
+                drop(s);
+                return Ok(existing);
+            }
+            if s.pending {
+                return Err(DbError::TransactionError(
+                    "this console has uncommitted changes on another connection. Commit or roll back first.".into(),
+                ));
+            }
+            drop(s);
+            self.remove(id);
+        }
+
+        let start = Instant::now();
+        let mut conn = factory.get_driver(kind)?.connect(url).await?;
+        conn.set_auto_commit(false).await?;
+        let session = Arc::new(tokio::sync::Mutex::new(TxSession {
+            kind,
+            url: url.to_string(),
+            conn,
+            pending: false,
+            cursor_id: None,
+            connect_time: Some(start.elapsed()),
+        }));
+        // 동시에 같은 세션을 연 쪽이 있으면 먼저 들어간 것을 쓴다 (이쪽 연결은 닫힌다)
+        let mut map = self.map();
+        let entry = map
+            .entry(id.to_string())
+            .or_insert(Entry { url: url.to_string(), session, last_seen: Instant::now(), client: None });
+        Ok(Arc::clone(&entry.session))
+    }
+
+    /// 세션을 목록에서 뺀다. 마지막 참조가 사라지면 연결이 닫힌다 (커밋하지 않은 변경은 DB 가 롤백).
+    pub fn remove(&self, id: &str) -> Option<SharedTxSession> {
+        self.map().remove(id).map(|e| e.session)
+    }
+
+    /// 조건에 맞는 접속 URL 의 세션을 모두 닫는다 (접속 정보 수정/삭제)
+    pub fn close_where(&self, pred: impl Fn(&str) -> bool) {
+        let removed: Vec<Entry> = {
+            let mut map = self.map();
+            let ids: Vec<String> = map.iter().filter(|(_, e)| pred(&e.url)).map(|(k, _)| k.clone()).collect();
+            ids.into_iter().filter_map(|k| map.remove(&k)).collect()
+        };
+        drop(removed);
+    }
+
+    /// 브라우저가 살아 있다고 알린다: 그 브라우저가 가진 세션들의 시각과 소유 브라우저를 갱신하고,
+    /// 열려 있는 세션을 돌려준다 (없는 ID 는 빠진다: 닫혔거나 강제 종료됨)
+    pub fn heartbeat(&self, client: &str, ids: &[String]) -> Vec<(String, SharedTxSession)> {
+        let now = Instant::now();
+        let mut map = self.map();
+        ids.iter()
+            .filter_map(|id| {
+                let e = map.get_mut(id)?;
+                e.last_seen = now;
+                e.client = Some(client.to_string());
+                Some((id.clone(), Arc::clone(&e.session)))
+            })
+            .collect()
+    }
+
+    /// `timeout` 동안 브라우저가 쓰지도 알리지도 않은 세션을 목록에서 빼서 돌려준다.
+    /// 호출한 쪽이 롤백하고 버리면 연결이 닫힌다.
+    pub fn reap_inactive(&self, timeout: Duration) -> Vec<ReapedSession> {
+        let mut map = self.map();
+        let ids: Vec<String> = map.iter().filter(|(_, e)| e.last_seen.elapsed() >= timeout).map(|(k, _)| k.clone()).collect();
+        ids.into_iter()
+            .filter_map(|id| map.remove(&id).map(|e| ReapedSession { id, client: e.client, session: e.session }))
+            .collect()
+    }
+
+    pub fn len(&self) -> usize {
+        self.map().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pool::{ConnectionPool, PoolConfig};
+
+    fn sqlite_url(tag: &str) -> String {
+        let p = std::env::temp_dir().join(format!("dbtool-tx-{tag}-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        format!("sqlite://{}", p.to_string_lossy().replace('\\', "/"))
+    }
+
+    fn target(url: &str, sql: &str) -> QueryTarget {
+        QueryTarget {
+            id: "t".into(),
+            kind: DatabaseKind::Sqlite,
+            connection_url: url.into(),
+            sql: sql.into(),
+            params: vec![],
+            pre: vec![],
+            pool: None,
+        }
+    }
+
+    async fn count(factory: &DriverFactory, url: &str) -> i64 {
+        let mut c = factory.get_driver(DatabaseKind::Sqlite).unwrap().connect(url).await.unwrap();
+        let r = c.execute_query("SELECT COUNT(*) FROM t", &[], CancellationToken::new()).await.unwrap();
+        match &r.rows[0].values[0] {
+            db_core::DataValue::Int(n) => *n,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn manual_session_holds_changes_until_commit_and_rolls_back() {
+        let factory = DriverFactory::new();
+        let url = sqlite_url("manual");
+        {
+            let mut c = factory.get_driver(DatabaseKind::Sqlite).unwrap().connect(&url).await.unwrap();
+            c.execute_statement("CREATE TABLE t (a INTEGER)", &[], CancellationToken::new()).await.unwrap();
+        }
+        let sessions = TxSessions::new();
+        let s = sessions.open(&factory, "tab-1", DatabaseKind::Sqlite, &url).await.unwrap();
+        let mut g = s.lock().await;
+
+        g.execute(&target(&url, "SELECT * FROM t"), CancellationToken::new()).await.unwrap();
+        assert!(!g.pending, "a read does not leave pending changes");
+
+        g.execute(&target(&url, "INSERT INTO t VALUES (1)"), CancellationToken::new()).await.unwrap();
+        assert!(g.pending);
+        g.rollback().await.unwrap();
+        assert!(!g.pending);
+        assert_eq!(count(&factory, &url).await, 0, "rolled back");
+
+        // 커밋 뒤에도 수동 모드가 유지된다
+        g.execute(&target(&url, "INSERT INTO t VALUES (2)"), CancellationToken::new()).await.unwrap();
+        g.commit().await.unwrap();
+        g.execute(&target(&url, "INSERT INTO t VALUES (3)"), CancellationToken::new()).await.unwrap();
+        assert!(g.pending);
+        drop(g);
+        drop(s);
+        // 세션을 닫으면 커밋하지 않은 변경은 버려진다
+        sessions.remove("tab-1");
+        assert_eq!(count(&factory, &url).await, 1);
+    }
+
+    #[tokio::test]
+    async fn sessions_do_not_touch_the_pool() {
+        let factory = DriverFactory::new();
+        let pool = ConnectionPool::new();
+        let url = sqlite_url("isolated");
+        drop(pool.acquire(&factory, DatabaseKind::Sqlite, &url, &PoolConfig::default()).await.unwrap());
+        let before = pool.stats(&url).unwrap();
+
+        let sessions = TxSessions::new();
+        let s = sessions.open(&factory, "tab-1", DatabaseKind::Sqlite, &url).await.unwrap();
+        s.lock().await.execute(&target(&url, "CREATE TABLE x (a INTEGER)"), CancellationToken::new()).await.unwrap();
+        drop(s);
+        sessions.remove("tab-1");
+
+        assert_eq!(pool.stats(&url).unwrap(), before, "pool counters unchanged");
+    }
+
+    #[tokio::test]
+    async fn rebinding_to_another_connection_needs_no_pending_changes() {
+        let factory = DriverFactory::new();
+        let (a, b) = (sqlite_url("bind-a"), sqlite_url("bind-b"));
+        let sessions = TxSessions::new();
+        let s = sessions.open(&factory, "tab", DatabaseKind::Sqlite, &a).await.unwrap();
+        s.lock().await.execute(&target(&a, "CREATE TABLE t (a INTEGER)"), CancellationToken::new()).await.unwrap();
+        drop(s);
+        assert!(sessions.open(&factory, "tab", DatabaseKind::Sqlite, &b).await.is_err());
+        sessions.get("tab").unwrap().lock().await.commit().await.unwrap();
+        let s = sessions.open(&factory, "tab", DatabaseKind::Sqlite, &b).await.unwrap();
+        assert_eq!(s.lock().await.url, b);
+        assert_eq!(sessions.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn first_chunk_cursor_shares_the_session() {
+        let factory = DriverFactory::new();
+        let url = sqlite_url("chunk");
+        let sessions = TxSessions::new();
+        let s = sessions.open(&factory, "tab", DatabaseKind::Sqlite, &url).await.unwrap();
+        let mut g = s.lock().await;
+        g.execute(&target(&url, "CREATE TABLE t (a INTEGER)"), CancellationToken::new()).await.unwrap();
+        g.execute(&target(&url, "INSERT INTO t VALUES (1),(2),(3)"), CancellationToken::new()).await.unwrap();
+        let (r, cursor) = g.execute_first_chunk(&target(&url, "SELECT a FROM t"), 2, CancellationToken::new()).await.unwrap();
+        assert_eq!(r.rows.len(), 2, "uncommitted rows are visible in the session");
+        let mut cursor = cursor.expect("one row left");
+        assert_eq!(cursor.fetch(10).await.unwrap().0.len(), 1);
+        drop(cursor);
+        g.rollback().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn apply_keeps_earlier_changes_and_undoes_only_a_failed_apply() {
+        let factory = DriverFactory::new();
+        let url = sqlite_url("apply");
+        let sessions = TxSessions::new();
+        let s = sessions.open(&factory, "tab", DatabaseKind::Sqlite, &url).await.unwrap();
+        let mut g = s.lock().await;
+        g.execute(&target(&url, "CREATE TABLE t (a INTEGER)"), CancellationToken::new()).await.unwrap();
+        g.commit().await.unwrap();
+        g.execute(&target(&url, "INSERT INTO t VALUES (1)"), CancellationToken::new()).await.unwrap();
+
+        // 성공한 Apply: 커밋하지 않고 대기
+        let ok = g.apply(vec!["INSERT INTO t VALUES (2)".into()]).await;
+        assert!(ok.error.is_none(), "{:?}", ok.error);
+        assert!(g.pending);
+
+        // 실패한 Apply (0행): 이번 Apply 만 되돌린다
+        let bad = g.apply(vec!["INSERT INTO t VALUES (3)".into(), "UPDATE t SET a = 9 WHERE a = 100".into()]).await;
+        assert!(bad.error.as_deref().unwrap().contains("0 row(s)"), "{:?}", bad.error);
+        let r = g.execute(&target(&url, "SELECT a FROM t ORDER BY a"), CancellationToken::new()).await.unwrap();
+        assert_eq!(r.rows.len(), 2, "rows 1 and 2 stay, 3 is undone");
+        assert!(g.pending);
+
+        g.commit().await.unwrap();
+        drop(g);
+        assert_eq!(count(&factory, &url).await, 2);
+    }
+
+    #[tokio::test]
+    async fn inactive_sessions_are_reaped_and_heartbeat_keeps_them() {
+        let factory = DriverFactory::new();
+        let url = sqlite_url("reap");
+        let sessions = TxSessions::new();
+        sessions.open(&factory, "a", DatabaseKind::Sqlite, &url).await.unwrap();
+        sessions.open(&factory, "b", DatabaseKind::Sqlite, &url).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let alive = sessions.heartbeat("client-1", &["a".to_string(), "gone".to_string()]);
+        assert_eq!(alive.len(), 1);
+        let reaped = sessions.reap_inactive(Duration::from_millis(50));
+        assert_eq!(reaped.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec!["b"]);
+        assert!(sessions.get("a").is_some());
+        assert!(sessions.get("b").is_none());
+    }
+}

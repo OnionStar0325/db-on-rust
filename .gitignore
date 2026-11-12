@@ -10,8 +10,13 @@ dist-ssr/
 
 release/
 
+*.db-journal
+*.db-wal
+*.db-shm
+
 # AI agents & design system harness
 .claude/
 .cursor/
 .omd/
+
 

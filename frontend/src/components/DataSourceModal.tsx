@@ -23,6 +23,8 @@ export interface DataSourceInput {
   pool_max: number | null;
   /** 커넥션 풀 유휴 시간(초) (null = 기본) */
   pool_idle_secs: number | null;
+  /** 기본 트랜잭션 모드: true 면 수동 커밋 */
+  manual_commit: boolean;
   /** 그룹 이름 (빈 문자열이면 미분류) */
   group: string;
 }
@@ -66,6 +68,8 @@ interface FormState {
   poolMax: string;
   /** 커넥션 풀 유휴 시간(분) (빈 문자열 = 기본) */
   poolIdleMin: string;
+  /** 기본 트랜잭션 모드: true 면 수동 커밋 */
+  manualCommit: boolean;
   group: string;
   /** Oracle 접속 정보 입력 방법: Connection String(호스트/포트/서비스) 또는 TNS(tnsnames.ora 위치 + 별칭) */
   oracleMethod: 'connstr' | 'tns';
@@ -92,6 +96,7 @@ const emptyForm = (type: DbType = 'postgres'): FormState => ({
   sharedCache: '',
   poolMax: '',
   poolIdleMin: '',
+  manualCommit: false,
   group: '',
   oracleMethod: 'connstr',
   tnsAdmin: '',
@@ -162,6 +167,7 @@ const formFromProfile = (p: ConnectionProfile): FormState => {
     sharedCache: p.shared_cache ?? '',
     poolMax: p.pool_max ? String(p.pool_max) : '',
     poolIdleMin: p.pool_idle_secs ? String(Math.round(p.pool_idle_secs / 60)) : '',
+    manualCommit: !!p.manual_commit,
     group: p.group ?? '',
   };
 };
@@ -261,6 +267,7 @@ export const DataSourceModal: React.FC<Props> = ({
     shared_cache: form.sharedCache.trim(),
     pool_max: parseInt(form.poolMax, 10) > 0 ? Math.min(parseInt(form.poolMax, 10), 50) : null,
     pool_idle_secs: parseFloat(form.poolIdleMin) > 0 ? Math.round(parseFloat(form.poolIdleMin) * 60) : null,
+    manual_commit: form.manualCommit,
     group: form.group.trim(),
   });
 
@@ -303,7 +310,7 @@ export const DataSourceModal: React.FC<Props> = ({
 
   const handleDuplicate = async (p: ConnectionProfile) => {
     const res = await onSave(
-      { name: `${p.name} ${t('ds.copySuffix')}`, level: typeof p.environment.level === 'string' ? p.environment.level : p.environment.level.custom, connection_url: p.connection_url, read_only: p.read_only, cache_schemas: p.cache_schemas ?? [], group: p.group ?? '', shared_cache: p.shared_cache ?? '', pool_max: p.pool_max ?? null, pool_idle_secs: p.pool_idle_secs ?? null },
+      { name: `${p.name} ${t('ds.copySuffix')}`, level: typeof p.environment.level === 'string' ? p.environment.level : p.environment.level.custom, connection_url: p.connection_url, read_only: p.read_only, cache_schemas: p.cache_schemas ?? [], group: p.group ?? '', shared_cache: p.shared_cache ?? '', pool_max: p.pool_max ?? null, pool_idle_secs: p.pool_idle_secs ?? null, manual_commit: !!p.manual_commit },
       null,
     );
     if (typeof res !== 'string') select(res);
@@ -705,6 +712,23 @@ export const DataSourceModal: React.FC<Props> = ({
                     </div>
                   </div>
                   <p className="mt-1 text-[10px] text-jb-muted leading-relaxed">{t('ds.poolHint')}</p>
+                </div>
+                <div>
+                  <label className={labelCls}>{t('ds.txMode')}</label>
+                  <div className="flex items-center space-x-4">
+                    {([false, true] as const).map((manual) => (
+                      <label key={String(manual)} className="flex items-center space-x-1.5 cursor-pointer">
+                        <input
+                          type="radio"
+                          name="ds-tx-mode"
+                          checked={form.manualCommit === manual}
+                          onChange={() => set('manualCommit', manual)}
+                        />
+                        <span>{manual ? t('tx.manual') : t('tx.auto')}</span>
+                      </label>
+                    ))}
+                  </div>
+                  <p className="mt-1 text-[10px] text-jb-muted leading-relaxed">{t('ds.txModeHint')}</p>
                 </div>
                 <div className="flex items-center justify-between">
                   <div className="flex items-center space-x-1.5">

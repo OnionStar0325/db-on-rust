@@ -927,6 +927,7 @@ mod tests {
             shared_cache: shared.map(String::from),
             pool_max: None,
             pool_idle_secs: None,
+            manual_commit: false,
         }
     }
 
@@ -940,6 +941,7 @@ mod tests {
             profiles: Arc::new(Mutex::new(profiles)),
             cache: Arc::new(Mutex::new(HashMap::new())),
             pool: db_drivers::ConnectionPool::new(),
+            tx: db_drivers::TxSessions::new(),
             cursors: Arc::new(Mutex::new(HashMap::new())),
             store: Some(Arc::new(store)),
             groups: Arc::new(Mutex::new(vec![])),

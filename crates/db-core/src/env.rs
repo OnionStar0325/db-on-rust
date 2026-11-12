@@ -95,4 +95,7 @@ pub struct ConnectionProfile {
     /// 유휴 연결을 닫기까지의 시간(초) (None = 기본 600)
     #[serde(default)]
     pub pool_idle_secs: Option<u64>,
+    /// 기본 트랜잭션 모드: true 면 수동 커밋(Manual), false 면 자동 커밋(Auto-Commit)
+    #[serde(default)]
+    pub manual_commit: bool,
 }

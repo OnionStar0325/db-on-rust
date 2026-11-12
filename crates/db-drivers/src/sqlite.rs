@@ -41,6 +41,7 @@ impl DbDriver for SqliteDriver {
 
         Ok(Box::new(SqliteConnection {
             conn: Arc::new(Mutex::new(conn)),
+            manual: false,
         }))
     }
 
@@ -145,6 +146,17 @@ impl RowCursor for SqliteCursor {
 
 pub struct SqliteConnection {
     conn: Arc<Mutex<Connection>>,
+    /// 수동 커밋 모드: 문장 실행 전에 열린 트랜잭션이 없으면 BEGIN 한다
+    manual: bool,
+}
+
+/// 수동 커밋 모드에서 열린 트랜잭션이 없으면 시작한다 (SQLite 에는 세션 단위 autocommit 설정이 없다).
+/// 조회 문장은 트랜잭션을 열지 않는다 (읽기 잠금을 커밋할 때까지 쥐고 있지 않도록).
+fn ensure_tx(conn: &Connection, manual: bool, sql: &str) -> Result<(), DbError> {
+    if manual && conn.is_autocommit() && !db_core::is_read_only_sql(sql) {
+        conn.execute_batch("BEGIN").map_err(|e| DbError::TransactionError(e.to_string()))?;
+    }
+    Ok(())
 }
 
 #[async_trait]
@@ -157,10 +169,12 @@ impl DbConnection for SqliteConnection {
     ) -> Result<QueryResult, DbError> {
         let sql = sql.to_string();
         let conn_arc = Arc::clone(&self.conn);
+        let manual = self.manual;
 
         task::spawn_blocking(move || {
             let start = Instant::now();
             let conn = conn_arc.lock().map_err(|e| DbError::Other(e.to_string()))?;
+            ensure_tx(&conn, manual, &sql)?;
             let mut stmt = conn.prepare(&sql).map_err(|e| DbError::QueryError(e.to_string()))?;
 
             let column_names: Vec<String> = stmt
@@ -216,6 +230,7 @@ impl DbConnection for SqliteConnection {
         let conn_arc = Arc::clone(&self.conn);
         let (init_tx, init_rx) = tokio::sync::oneshot::channel::<Result<Vec<String>, DbError>>();
         let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<FetchCmd>();
+        let manual = self.manual;
 
         std::thread::spawn(move || {
             let conn = match conn_arc.lock() {
@@ -225,6 +240,10 @@ impl DbConnection for SqliteConnection {
                     return;
                 }
             };
+            if let Err(e) = ensure_tx(&conn, manual, &sql) {
+                let _ = init_tx.send(Err(e));
+                return;
+            }
             let mut stmt = match conn.prepare(&sql) {
                 Ok(s) => s,
                 Err(e) => {
@@ -299,8 +318,11 @@ impl DbConnection for SqliteConnection {
         let sql = sql.to_string();
         let conn_arc = Arc::clone(&self.conn);
 
+        let manual = self.manual;
+
         task::spawn_blocking(move || {
             let conn = conn_arc.lock().map_err(|e| DbError::Other(e.to_string()))?;
+            ensure_tx(&conn, manual, &sql)?;
             let affected = conn
                 .execute(&sql, [])
                 .map_err(|e| DbError::QueryError(e.to_string()))?;
@@ -326,8 +348,11 @@ impl DbConnection for SqliteConnection {
         let conn_arc = Arc::clone(&self.conn);
         task::spawn_blocking(move || {
             let conn = conn_arc.lock().map_err(|e| DbError::Other(e.to_string()))?;
-            conn.execute("COMMIT;", [])
-                .map_err(|e| DbError::TransactionError(e.to_string()))?;
+            // 수동 커밋 모드에서는 열린 트랜잭션이 없을 수 있다
+            if !conn.is_autocommit() {
+                conn.execute("COMMIT;", [])
+                    .map_err(|e| DbError::TransactionError(e.to_string()))?;
+            }
             Ok(())
         })
         .await
@@ -338,12 +363,20 @@ impl DbConnection for SqliteConnection {
         let conn_arc = Arc::clone(&self.conn);
         task::spawn_blocking(move || {
             let conn = conn_arc.lock().map_err(|e| DbError::Other(e.to_string()))?;
-            conn.execute("ROLLBACK;", [])
-                .map_err(|e| DbError::TransactionError(e.to_string()))?;
+            // 수동 커밋 모드에서는 열린 트랜잭션이 없을 수 있다
+            if !conn.is_autocommit() {
+                conn.execute("ROLLBACK;", [])
+                    .map_err(|e| DbError::TransactionError(e.to_string()))?;
+            }
             Ok(())
         })
         .await
         .map_err(|e| DbError::TransactionError(e.to_string()))?
+    }
+
+    async fn set_auto_commit(&mut self, on: bool) -> Result<(), DbError> {
+        self.manual = !on;
+        Ok(())
     }
 
     async fn ping(&mut self) -> Result<(), DbError> {

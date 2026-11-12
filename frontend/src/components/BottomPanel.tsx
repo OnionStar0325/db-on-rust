@@ -375,7 +375,7 @@ export const BottomPanel = React.memo(function BottomPanel({
               <div className={e.kind === 'error' ? 'text-jb-error' : e.kind === 'apply' ? 'text-jb-warn' : 'text-jb-muted'}>
                 [{e.time}]{' '}
                 {e.kind === 'query' && t('console.query', { ms: e.ms ?? 0, rows: e.rows ?? 0 })}
-                {e.kind === 'apply' && t('console.apply', { n: e.affected ?? 0 })}
+                {e.kind === 'apply' && t(e.uncommitted ? 'console.applyUncommitted' : 'console.apply', { n: e.affected ?? 0 })}
                 {e.kind === 'error' && t('console.error', { error: e.error ?? '' })}
                 {e.kind === 'fetch' && t('console.fetch', { n: e.rows ?? 0, total: e.total ?? 0 })}
               </div>

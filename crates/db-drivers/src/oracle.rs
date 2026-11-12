@@ -359,7 +359,7 @@ impl DbDriver for OracleDriver {
     #[cfg(feature = "oracle")]
     async fn connect(&self, connection_url: &str) -> Result<Box<dyn DbConnection>, DbError> {
         let conn = native::open(connection_url).await?;
-        Ok(Box::new(native::NativeOracleConnection { conn }))
+        Ok(Box::new(native::NativeOracleConnection { conn, auto_commit: true }))
     }
 
     #[cfg(not(feature = "oracle"))]
@@ -502,6 +502,8 @@ mod native {
 
     pub struct NativeOracleConnection {
         pub conn: SharedConn,
+        /// 세션의 기본 커밋 모드. commit/rollback 뒤 이 값으로 되돌린다 (false = 수동 커밋 모드)
+        pub auto_commit: bool,
     }
 
     fn run_query(conn: &Connection, sql: &str) -> Result<QueryResult, DbError> {
@@ -708,10 +710,11 @@ mod native {
 
         async fn commit(&mut self) -> Result<(), DbError> {
             let conn = Arc::clone(&self.conn);
+            let auto_commit = self.auto_commit;
             task::spawn_blocking(move || {
                 let mut guard = lock(&conn)?;
                 guard.commit().map_err(|e| DbError::TransactionError(e.to_string()))?;
-                guard.set_autocommit(true);
+                guard.set_autocommit(auto_commit);
                 Ok(())
             })
             .await
@@ -720,14 +723,27 @@ mod native {
 
         async fn rollback(&mut self) -> Result<(), DbError> {
             let conn = Arc::clone(&self.conn);
+            let auto_commit = self.auto_commit;
             task::spawn_blocking(move || {
                 let mut guard = lock(&conn)?;
                 guard.rollback().map_err(|e| DbError::TransactionError(e.to_string()))?;
-                guard.set_autocommit(true);
+                guard.set_autocommit(auto_commit);
                 Ok(())
             })
             .await
             .map_err(|e| DbError::TransactionError(e.to_string()))?
+        }
+
+        async fn set_auto_commit(&mut self, on: bool) -> Result<(), DbError> {
+            let conn = Arc::clone(&self.conn);
+            task::spawn_blocking(move || {
+                lock(&conn)?.set_autocommit(on);
+                Ok::<_, DbError>(())
+            })
+            .await
+            .map_err(|e| DbError::TransactionError(e.to_string()))??;
+            self.auto_commit = on;
+            Ok(())
         }
 
         async fn ping(&mut self) -> Result<(), DbError> {

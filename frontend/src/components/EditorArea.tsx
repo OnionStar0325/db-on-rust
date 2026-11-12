@@ -10,11 +10,13 @@ import {
   ListTree,
   Square,
   ScrollText,
+  Check,
+  Undo2,
   Settings as SettingsIcon
 } from 'lucide-react';
 import { SqlEditor, SelectionInfo, EditorDoc } from './Editor';
 import { ActionId, useSettings } from '../settings';
-import { ConnectionProfile } from '../types';
+import { ConnectionProfile, TxMode } from '../types';
 import { useI18n } from '../i18n';
 
 interface EditorAreaProps {
@@ -31,6 +33,13 @@ interface EditorAreaProps {
   isRunning: boolean;
   /** 현재 접속의 기본 스키마 (undefined: 조회 중, null: 알 수 없음) */
   schemaName: string | null | undefined;
+  /** 활성 탭의 트랜잭션 모드 */
+  txMode: TxMode;
+  /** 커밋하지 않은 변경이 있는지 (수동 커밋 모드) */
+  txPending: boolean;
+  onTxModeChange: (mode: TxMode) => void;
+  onCommit: () => void;
+  onRollback: () => void;
 }
 
 export const EditorArea: React.FC<EditorAreaProps> = ({
@@ -44,6 +53,11 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
   onOpenMultiDbModal,
   isRunning,
   schemaName,
+  txMode,
+  txPending,
+  onTxModeChange,
+  onCommit,
+  onRollback,
 }) => {
   const { t } = useI18n();
   const { settings } = useSettings();
@@ -111,6 +125,31 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
             <span className="text-[11px]">{t('editor.explain')}</span>
           </button>
 
+          {/* 수동 커밋 모드: 커밋 / 롤백 */}
+          {txMode === 'manual' && (
+            <>
+              <div className="h-4 w-px bg-jb-border mx-1" />
+              <button
+                onClick={onCommit}
+                disabled={isRunning || !txPending}
+                title={t('tx.commitTitle')}
+                className="flex items-center space-x-1 px-2 py-1 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded transition disabled:opacity-50"
+              >
+                <Check className="w-3.5 h-3.5 text-jb-icon" />
+                <span className="text-[11px]">{t('tx.commit')}</span>
+              </button>
+              <button
+                onClick={onRollback}
+                disabled={isRunning || !txPending}
+                title={t('tx.rollbackTitle')}
+                className="flex items-center space-x-1 px-2 py-1 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded transition disabled:opacity-50"
+              >
+                <Undo2 className="w-3.5 h-3.5 text-jb-icon" />
+                <span className="text-[11px]">{t('tx.rollback')}</span>
+              </button>
+            </>
+          )}
+
           {isRunning && (
             <button
               onClick={() => onAction('cancel')}
@@ -157,7 +196,22 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
         <div className="flex items-center space-x-2 text-[11px] text-jb-muted font-mono">
           <span>{t('editor.schema')}: <strong className="text-jb-text">{schemaName === undefined ? '…' : schemaName ?? '-'}</strong></span>
           <span>|</span>
-          <span>{t('editor.tx')}: <strong className="text-jb-success">Auto-Commit</strong></span>
+          <button
+            onClick={() => onTxModeChange(txMode === 'manual' ? 'auto' : 'manual')}
+            disabled={isRunning}
+            title={t('tx.switchTitle', { mode: t(txMode === 'manual' ? 'tx.manual' : 'tx.auto') })}
+            className="flex items-center space-x-1 px-1.5 py-0.5 rounded hover:bg-jb-hover disabled:opacity-50"
+          >
+            <span>{t('editor.tx')}:</span>
+            <strong className="text-jb-text">
+              {t(txMode === 'manual' ? 'tx.manual' : 'tx.auto')}
+            </strong>
+            {txPending && (
+              <span className="text-jb-warn" title={t('tx.pendingTitle')}>
+                ● {t('tx.pending')}
+              </span>
+            )}
+          </button>
           <button
             onClick={() => onAction('settings')}
             title={t('settings.open', { key: keys.settings })}

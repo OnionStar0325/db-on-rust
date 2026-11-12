@@ -19,7 +19,7 @@ import { isMutating, isUnboundedWrite, splitStatements, statementAtOffset } from
 import { dbKindFromUrl } from './utils/dbKind';
 import { fitSelection } from './utils/formatSelection';
 import { LayoutItem } from './utils/groups';
-import { ConnectionProfile, QueryResult, DataValue, DatabaseKind, RowDiff, CellDiff, GridContext, ConsoleEntry, RecordField, SelectedCell, MultiDbRun, MultiDbResult, PoolStatus, dbTimeOf } from './types';
+import { ConnectionProfile, QueryResult, DataValue, DatabaseKind, RowDiff, CellDiff, GridContext, ConsoleEntry, RecordField, SelectedCell, MultiDbRun, MultiDbResult, PoolStatus, TxMode, dbTimeOf } from './types';
 import { valuesEqual } from './utils/dataValue';
 import { TabBar, TabItem } from './components/TabBar';
 import { TabSwitcher } from './components/TabSwitcher';
@@ -73,6 +73,10 @@ const currentSchemaQuery = (kind: DatabaseKind): string | null => {
 const preview = (sql: string) => (sql.length > 400 ? sql.slice(0, 400) + '…' : sql);
 
 /** 에디터 입력이 멈춘 뒤 렌더용 sql 상태에 반영하기까지의 지연 (ms) */
+/** 탭의 트랜잭션 모드: 탭에서 고른 값, 없으면 접속의 기본값. 커밋하지 않은 변경이 남아 있으면 항상 수동 */
+const txModeOf = (tab: TabState, conn: ConnectionProfile | null): TxMode =>
+  tab.txPending ? 'manual' : tab.txMode ?? (conn?.manual_commit ? 'manual' : 'auto');
+
 const SQL_COMMIT_DELAY = 300;
 /** 키 컬럼이 없을 때 넘기는 고정 배열 (매 렌더 새 배열이면 memo 된 그리드가 다시 그려진다) */
 const NO_KEYS: string[] = [];
@@ -84,6 +88,7 @@ export default function App() {
   const initialTabs = useRef(loadInitialTabs(DEFAULT_SQL)).current;
   const [tabs, setTabs] = useState<TabState[]>(initialTabs.tabs);
   const [activeTabId, setActiveTabId] = useState<string>(initialTabs.activeId);
+  const activeTab = tabs.find((x) => x.id === activeTabId);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   // 스키마 캐시 관리 창 / 캐시 변경 알림 (사이드바 트리 갱신용)
   const [cacheModalOpen, setCacheModalOpen] = useState(false);
@@ -280,6 +285,7 @@ export default function App() {
         shared_cache: currentConnection.shared_cache ?? '',
         pool_max: currentConnection.pool_max ?? null,
         pool_idle_secs: currentConnection.pool_idle_secs ?? null,
+        manual_commit: !!currentConnection.manual_commit,
       },
       currentConnection.id,
     );
@@ -293,7 +299,8 @@ export default function App() {
     setConnections(rest);
 
     // 접속을 삭제해도 탭(SQL)은 유지하고 접속만 해제한다
-    const base = syncedTabs().map((x) => (x.connectionId === id ? { ...x, connectionId: null } : x));
+    // 그 접속의 수동 커밋 세션은 서버가 닫는다 (커밋하지 않은 변경은 롤백)
+    const base = syncedTabs().map((x) => (x.connectionId === id ? { ...x, connectionId: null, txPending: false } : x));
     if (currentConnection?.id === id) selectConnection(rest[0] ?? null, base);
     else setTabs(base);
   };
@@ -512,6 +519,11 @@ export default function App() {
       }
     }
 
+    // 수동 커밋 모드: 이 탭의 전용 세션에서 실행한다 (커넥션 풀을 쓰지 않음)
+    const runTabId = activeTabId;
+    const runTab = tabs.find((x) => x.id === runTabId);
+    const txSession = runTab && txModeOf(runTab, currentConnection) === 'manual' ? runTabId : undefined;
+
     const controller = new AbortController();
     abortRef.current = controller;
     setIsRunning(true);
@@ -539,6 +551,7 @@ export default function App() {
               },
             ],
             fetch_size: settings.exec.fetchSize > 0 ? settings.exec.fetchSize : undefined,
+            tx_session: txSession,
           }),
         });
 
@@ -546,6 +559,7 @@ export default function App() {
           failure = `HTTP ${res.status}`;
         } else {
           const first = (await res.json()).outcomes?.[0];
+          if (typeof first?.tx_pending === 'boolean') setTabTx(runTabId, { txPending: first.tx_pending });
           const executedSql: string = first?.executed_sql ?? statements[i];
           if (first?.success && first.data) {
             last = first.data;
@@ -614,6 +628,113 @@ export default function App() {
   };
 
   const handleCancel = () => abortRef.current?.abort();
+
+  // ---- 트랜잭션 모드 (탭별). 수동 커밋 탭은 서버의 전용 세션(세션 ID = 탭 ID)을 쓴다.
+  const setTabTx = (id: string, patch: Partial<Pick<TabState, 'txMode' | 'txPending'>>) =>
+    setTabs((prev) => prev.map((x) => (x.id === id ? { ...x, ...patch } : x)));
+
+  type TxResponse = { open: boolean; pending: boolean; error: string | null };
+  const txRequest = async (action: 'commit' | 'rollback' | 'close', body: Record<string, unknown>): Promise<TxResponse> => {
+    try {
+      const res = await fetch(`/api/tx/${action}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) return { open: true, pending: true, error: `HTTP ${res.status}` };
+      return await res.json();
+    } catch (err) {
+      return { open: true, pending: true, error: String(err) };
+    }
+  };
+
+  // 커밋/롤백하면 세션의 결과 커서도 닫히므로 더 불러오기를 끈다
+  const dropSessionCursor = () => {
+    if (fetchInfo.cursorId) setFetchInfo({ cursorId: null, hasMore: false, loading: false });
+  };
+
+  const endTx = async (action: 'commit' | 'rollback') => {
+    const id = activeTabId;
+    const r = await txRequest(action, { session_id: id });
+    dropSessionCursor();
+    if (r.error) {
+      message.error(t(action === 'commit' ? 'tx.commitFailed' : 'tx.rollbackFailed'), r.error);
+      log({ kind: 'error', sql: action.toUpperCase(), error: r.error });
+    } else {
+      log({ kind: 'query', sql: action.toUpperCase() });
+    }
+    setTabTx(id, { txPending: r.pending });
+  };
+
+  const changeTxMode = async (mode: TxMode) => {
+    const tab = tabs.find((x) => x.id === activeTabId);
+    if (!tab || txModeOf(tab, currentConnection) === mode) return;
+    if (mode === 'manual') {
+      setTabTx(tab.id, { txMode: 'manual' });
+      return;
+    }
+    // 자동 커밋으로: 남은 변경은 커밋하고 세션을 닫는다 (커밋이 실패하면 수동 모드 유지)
+    if (tab.txPending) {
+      if (!window.confirm(t('tx.confirmAuto'))) return;
+      const r = await txRequest('close', { session_id: tab.id, commit: true });
+      dropSessionCursor();
+      if (r.error) {
+        message.error(t('tx.commitFailed'), r.error);
+        log({ kind: 'error', sql: 'COMMIT', error: r.error });
+        setTabTx(tab.id, { txPending: r.pending });
+        return;
+      }
+      log({ kind: 'query', sql: 'COMMIT' });
+    } else {
+      await txRequest('close', { session_id: tab.id });
+      dropSessionCursor();
+    }
+    setTabTx(tab.id, { txMode: 'auto', txPending: false });
+  };
+
+  // 브라우저 활성 알림 (heartbeat): 이 페이지가 가진 수동 커밋 세션을 서버에 알린다.
+  // 웹 모드 서버는 일정 시간 알림이 없는 세션을 비활성 브라우저의 것으로 보고 강제 종료(롤백)한다.
+  // 응답(열린 세션 → 대기 변경 여부)으로 새로고침 후 표시를 복원하고, 강제 종료된 세션을 알아낸다.
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+  useEffect(() => {
+    const clientId = `page-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    let stopped = false;
+    const beat = () => {
+      const ids = tabsRef.current.map((x) => x.id);
+      fetch('/api/tx/heartbeat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ client_id: clientId, session_ids: ids }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((m: Record<string, boolean> | null) => {
+          if (!m || stopped) return;
+          const closed = tabsRef.current.filter((x) => ids.includes(x.id) && x.txPending && !(x.id in m));
+          if (closed.length > 0) message.warning(t('tx.sessionClosed', { names: closed.map((x) => x.name).join(', ') }));
+          setTabs((prev) =>
+            prev.map((x) => {
+              if (!ids.includes(x.id)) return x;
+              const pending = m[x.id] ?? false;
+              return x.txPending === pending ? x : { ...x, txPending: pending };
+            }),
+          );
+        })
+        .catch(() => undefined);
+    };
+    beat();
+    const timer = setInterval(beat, 15_000);
+    // 숨겨졌던 탭이 다시 보이면 바로 알린다 (숨긴 탭은 타이머가 느려진다)
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') beat();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, []);
 
   // 서버 커서 정리 (실패해도 무시: 서버가 유휴 시간 후 자동 정리)
   const closeCursor = (id: string | null) => {
@@ -818,6 +939,14 @@ export default function App() {
       return;
     }
     if (!perConnection) {
+      const active = base.find((x) => x.id === activeTabId);
+      if (active?.txPending && currentConnRef.current?.id !== conn.id) {
+        // 탭의 수동 커밋 세션은 이전 접속에 묶여 있다: 롤백하고 닫은 뒤 바꾼다
+        if (!window.confirm(t('tx.confirmSwitchConn', { name: conn.name }))) return;
+        void txRequest('close', { session_id: active.id });
+        dropSessionCursor();
+        base = base.map((x) => (x.id === active.id ? { ...x, txPending: false } : x));
+      }
       currentConnRef.current = conn;
       setCurrentConnection(conn);
       setTabs(base);
@@ -838,7 +967,10 @@ export default function App() {
       ? pendingCount > 0
       : Object.keys(target.dirtyCells).length + target.newRows.length + target.deletedRows.length > 0;
     if (hasPending && !window.confirm(t('tab.confirmClose', { name: target.name }))) return;
+    if (target.txPending && !window.confirm(t('tx.confirmCloseTab', { name: target.name }))) return;
     closeCursor(isActive ? fetchInfo.cursorId : target.cursorId);
+    // 수동 커밋 세션이 있으면 닫는다 (커밋하지 않은 변경은 롤백). 세션이 없으면 서버에서 아무 일도 없다
+    void txRequest('close', { session_id: id });
 
     const base = syncedTabs();
     const rest = base.filter((x) => x.id !== id);
@@ -1116,6 +1248,9 @@ export default function App() {
   };
 
   const callGridApply = async (diffs: RowDiff[], dryRun: boolean) => {
+    // 수동 커밋 모드: 탭의 세션 트랜잭션 안에서 실행하고 커밋하지 않는다
+    const tab = tabs.find((x) => x.id === activeTabId);
+    const txSession = !dryRun && tab && txModeOf(tab, currentConnection) === 'manual' ? tab.id : undefined;
     const res = await fetch('/api/grid/apply', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1124,13 +1259,17 @@ export default function App() {
         connection_url: currentConnection!.connection_url,
         diffs,
         dry_run: dryRun,
+        tx_session: txSession,
       }),
     });
-    return (await res.json()) as {
+    const data = (await res.json()) as {
       statements: { sql: string; affected: number }[];
       committed: boolean;
       error: string | null;
+      tx_pending?: boolean;
     };
+    if (txSession && typeof data.tx_pending === 'boolean') setTabTx(txSession, { txPending: data.tx_pending });
+    return data;
   };
 
   // 적용 대기 중인 변경 수 (셀 수정 + 추가 + 삭제)
@@ -1240,8 +1379,17 @@ export default function App() {
 
     try {
       const data = await callGridApply(diffs, false);
+      // 수동 커밋 세션: 오류가 없으면 반영됐지만 커밋 대기
+      const inSession = typeof data.tx_pending === 'boolean';
+      const applied = data.committed || (inSession && !data.error);
       data.statements.forEach((s) =>
-        log({ kind: data.committed ? 'apply' : 'error', sql: s.sql, affected: s.affected, error: data.committed ? undefined : '' }),
+        log({
+          kind: applied ? 'apply' : 'error',
+          sql: s.sql,
+          affected: s.affected,
+          error: applied ? undefined : '',
+          uncommitted: applied && !data.committed ? true : undefined,
+        }),
       );
       if (data.error) {
         log({ kind: 'error', sql: '', error: data.error });
@@ -1269,6 +1417,7 @@ export default function App() {
       name: x.name,
       color: conn?.environment.primary_color ?? '#6b7280',
       dirty: live ? pendingCount > 0 : Object.keys(x.dirtyCells).length + x.newRows.length + x.deletedRows.length > 0,
+      txPending: x.txPending,
       connectionName: conn?.name ?? '-',
       preview: firstLine(live ? sql : x.sql),
     };
@@ -1345,6 +1494,11 @@ export default function App() {
               }}
               isRunning={isRunning}
               schemaName={currentSchema}
+              txMode={activeTab ? txModeOf(activeTab, currentConnection) : 'auto'}
+              txPending={!!activeTab?.txPending}
+              onTxModeChange={changeTxMode}
+              onCommit={() => endTx('commit')}
+              onRollback={() => endTx('rollback')}
             />
           </div>
 

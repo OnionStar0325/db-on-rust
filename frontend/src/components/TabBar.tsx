@@ -9,6 +9,8 @@ export interface TabItem {
   color: string;
   /** 적용 대기 중인 변경이 있는지 */
   dirty: boolean;
+  /** 커밋하지 않은 트랜잭션 변경이 있는지 (수동 커밋 모드) */
+  txPending?: boolean;
   connectionName: string;
   /** SQL 첫 줄 미리보기 */
   preview: string;
@@ -65,6 +67,11 @@ export const TabBar: React.FC<TabBarProps> = ({
               <span className="max-w-[140px] truncate">{tab.name}.sql</span>
               <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: tab.color }} />
               {tab.dirty && <span className="text-jb-warn text-[10px]">●</span>}
+              {tab.txPending && (
+                <span className="text-jb-warn text-[9px] font-mono font-bold" title={t('tx.pendingTitle')}>
+                  TX
+                </span>
+              )}
               <button
                 title={t('tab.close')}
                 onClick={(e) => {

@@ -371,6 +371,11 @@ impl DbConnection for MysqlConnection {
         self.conn.lock().await.query_drop("ROLLBACK").await.map_err(|e| DbError::TransactionError(e.to_string()))
     }
 
+    async fn set_auto_commit(&mut self, on: bool) -> Result<(), DbError> {
+        let sql = if on { "SET autocommit = 1" } else { "SET autocommit = 0" };
+        self.conn.lock().await.query_drop(sql).await.map_err(|e| DbError::TransactionError(e.to_string()))
+    }
+
     async fn ping(&mut self) -> Result<(), DbError> {
         self.conn.lock().await.ping().await.map_err(qerr)
     }

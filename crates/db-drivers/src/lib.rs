@@ -5,6 +5,7 @@ pub mod oracle;
 pub mod pool;
 pub mod postgres;
 pub mod sqlite;
+pub mod tx_session;
 
 pub use factory::{
     alters_session, execute_first_chunk, execute_first_chunk_pooled, DriverFactory, ExecutionOutcome, ParallelQueryExecutor,
@@ -16,3 +17,4 @@ pub use mysql::MysqlDriver;
 pub use oracle::OracleDriver;
 pub use postgres::PostgresDriver;
 pub use sqlite::SqliteDriver;
+pub use tx_session::{ApplyOutcome, ReapedSession, SharedTxSession, TxSession, TxSessions};

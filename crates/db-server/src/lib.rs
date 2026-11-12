@@ -19,7 +19,7 @@ use db_core::{
     AutocompleteIndex, ConnectionProfile, DatabaseKind,
     EnvironmentLevel, EnvironmentTheme, RowCursor, RowData, RowDiff, SqlReverseGenerator, VariableBinder,
 };
-use db_drivers::{execute_first_chunk_pooled, DriverFactory, ParallelQueryExecutor, PoolConfig, QueryTarget};
+use db_drivers::{execute_first_chunk_pooled, DriverFactory, ParallelQueryExecutor, PoolConfig, QueryTarget, TxSession};
 use db_formatter::{FormatMode, FormatterConfig, SqlFormatter};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -35,6 +35,9 @@ pub struct CursorSession {
 }
 
 const CURSOR_IDLE_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+/// 웹 모드: 브라우저가 이 시간 동안 수동 커밋 세션을 쓰지도 알리지도(heartbeat) 않으면 비활성으로 보고 세션을 강제 종료한다.
+/// 브라우저는 15초마다 알리지만, 숨긴 탭은 타이머가 1분 간격까지 늦춰지므로 여유를 둔다.
+const TX_INACTIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 const MAX_CURSORS: usize = 64;
 
 #[derive(Clone)]
@@ -50,6 +53,8 @@ pub struct AppState {
     pub cache: cache::CacheStore,
     /// 접속(URL)별 커넥션 풀 (쿼리 실행/그리드 반영에서 연결을 재사용)
     pub pool: Arc<db_drivers::ConnectionPool>,
+    /// 수동 커밋 모드 세션 (콘솔 탭별 전용 연결, 커넥션 풀과 분리)
+    pub tx: Arc<db_drivers::TxSessions>,
     /// 파일 저장소 (저장이 꺼져 있으면 None)
     pub store: Option<Arc<store::Store>>,
     /// 접속 그룹 순서 (빈 그룹 포함)
@@ -182,6 +187,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
             shared_cache: None,
             pool_max: None,
             pool_idle_secs: None,
+            manual_commit: false,
             secret_missing: false,
             group: None,
         },
@@ -195,6 +201,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
             shared_cache: None,
             pool_max: None,
             pool_idle_secs: None,
+            manual_commit: false,
             secret_missing: false,
             group: None,
         },
@@ -208,6 +215,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
             shared_cache: None,
             pool_max: None,
             pool_idle_secs: None,
+            manual_commit: false,
             secret_missing: false,
             group: None,
         },
@@ -221,6 +229,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
             shared_cache: None,
             pool_max: None,
             pool_idle_secs: None,
+            manual_commit: false,
             secret_missing: false,
             group: None,
         },
@@ -234,6 +243,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
             shared_cache: None,
             pool_max: None,
             pool_idle_secs: None,
+            manual_commit: false,
             secret_missing: false,
             group: None,
         },
@@ -269,6 +279,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
         profiles: Arc::new(Mutex::new(profiles)),
         cache: Arc::new(Mutex::new(HashMap::new())),
         pool: db_drivers::ConnectionPool::new(),
+        tx: db_drivers::TxSessions::new(),
         cursors: Arc::new(Mutex::new(HashMap::new())),
         store: store.clone(),
         groups: Arc::new(Mutex::new(initial_groups)),
@@ -301,6 +312,35 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
             loop {
                 tick.tick().await;
                 cursors.lock().unwrap().retain(|_, s| s.last_used.elapsed() < CURSOR_IDLE_TTL);
+            }
+        });
+    }
+
+    // 웹 모드: 비활성 브라우저의 수동 커밋 세션 강제 종료 (커밋하지 않은 변경은 롤백).
+    // 데스크톱 앱은 창을 닫으면 서버도 끝나므로 하지 않는다.
+    if !state.desktop {
+        let st = state.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(15));
+            loop {
+                tick.tick().await;
+                for reaped in st.tx.reap_inactive(TX_INACTIVE_TIMEOUT) {
+                    let st = st.clone();
+                    tokio::spawn(async move {
+                        let mut s = reaped.session.lock().await;
+                        close_session_cursor(&st, &mut s);
+                        let pending = s.pending;
+                        let rolled = s.rollback().await;
+                        eprintln!(
+                            "[tx] closed manual-commit session {} (browser {}) after {}s without activity; pending={}, rollback={}",
+                            reaped.id,
+                            reaped.client.as_deref().unwrap_or("-"),
+                            TX_INACTIVE_TIMEOUT.as_secs(),
+                            pending,
+                            rolled.map_or_else(|e| e.to_string(), |_| "ok".into()),
+                        );
+                    });
+                }
             }
         });
     }
@@ -338,6 +378,11 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
         .route("/api/query/execute", post(execute_query))
         .route("/api/pool/status", post(pool_status))
         .route("/api/pool/close", post(pool_close))
+        .route("/api/tx/commit", post(tx_commit))
+        .route("/api/tx/rollback", post(tx_rollback))
+        .route("/api/tx/close", post(tx_close))
+        .route("/api/tx/status", post(tx_status))
+        .route("/api/tx/heartbeat", post(tx_heartbeat))
         .route("/api/query/fetch", post(fetch_more))
         .route("/api/query/close-cursor", post(close_cursor))
         .route("/api/sql/validate", post(validate_sql))
@@ -391,6 +436,9 @@ pub(crate) struct ProfileInput {
     /// 커넥션 풀 유휴 시간(초) (비우면 기본)
     #[serde(default)]
     pool_idle_secs: Option<u64>,
+    /// 기본 트랜잭션 모드: true 면 수동 커밋
+    #[serde(default)]
+    manual_commit: bool,
 }
 
 pub(crate) fn build_profile(id: String, input: ProfileInput) -> Result<ConnectionProfile, (StatusCode, String)> {
@@ -415,6 +463,7 @@ pub(crate) fn build_profile(id: String, input: ProfileInput) -> Result<Connectio
         shared_cache: input.shared_cache.as_deref().map(str::trim).filter(|g| !g.is_empty()).map(String::from),
         pool_max: input.pool_max.map(|n| n.clamp(1, 50)),
         pool_idle_secs: input.pool_idle_secs.map(|n| n.clamp(10, 86_400)),
+        manual_commit: input.manual_commit,
         cache_schemas: {
             // 공백 제거, 빈 값/대소문자 무시 중복 제거 (입력 순서 유지)
             let mut seen = std::collections::HashSet::new();
@@ -553,6 +602,7 @@ async fn update_connection(
             // 접속 주소/비밀번호가 바뀌면 이전 연결은 더 쓰지 않는다
             if old_url != profile.connection_url {
                 state.pool.close(&old_url);
+                state.tx.close_where(|u| u == old_url);
             }
             // URL 이 바뀌면 이전 캐시는 버리고, 대상 스키마에서 빠진 스키마의 캐시를 정리한다
             // 비밀번호만 바뀐 경우는 같은 DB 이므로 캐시를 유지한다
@@ -591,6 +641,7 @@ async fn delete_connection(
     if let (true, Some(url)) = (deleted, removed_url) {
         if !state.profiles.lock().unwrap().iter().any(|p| p.connection_url == url) {
             state.pool.close(&url);
+            state.tx.close_where(|u| u == url);
         }
     }
     if deleted {
@@ -662,6 +713,9 @@ struct ExecuteRequest {
     /// true 면 커넥션 풀을 쓰지 않고 새로 연결한다 (접속 테스트)
     #[serde(default)]
     no_pool: bool,
+    /// 수동 커밋 모드 세션 ID (콘솔 탭). 지정하면 풀 대신 그 세션의 전용 연결에서 실행한다 (대상 1개만)
+    #[serde(default)]
+    tx_session: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -694,6 +748,9 @@ struct OutcomeDto {
     /// 더 가져올 행이 남았을 때 커서 ID
     cursor_id: Option<String>,
     has_more: bool,
+    /// 수동 커밋 세션에서 실행했을 때: 커밋/롤백하지 않은 변경이 있는지
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tx_pending: Option<bool>,
 }
 
 /// 접속 URL 의 풀 설정: 프로필(비밀번호를 뺀 URL 이 같은 것)의 값, 없으면 기본
@@ -781,6 +838,24 @@ async fn execute_query(
             .collect()
     };
 
+    // 수동 커밋 모드: 콘솔 탭의 전용 세션에서 실행한다 (풀을 쓰지 않음)
+    if let Some(sid) = payload.tx_session.as_deref() {
+        let outcome = match <[QueryTarget; 1]>::try_from(query_targets) {
+            Ok([target]) => execute_in_session(&state, sid, target, payload.fetch_size).await,
+            Err(_) => OutcomeDto {
+                target_id: String::new(),
+                success: false,
+                data: None,
+                error: Some("a manual-commit session runs on exactly one connection".into()),
+                executed_sql: None,
+                cursor_id: None,
+                has_more: false,
+                tx_pending: None,
+            },
+        };
+        return Json(ExecutionResponse { outcomes: vec![outcome] });
+    }
+
     let executed: HashMap<String, String> =
         query_targets
             .iter()
@@ -806,6 +881,7 @@ async fn execute_query(
                     executed_sql,
                     has_more: cursor_id.is_some(),
                     cursor_id,
+                    tx_pending: None,
                 }
             }
             Err(e) => OutcomeDto {
@@ -816,6 +892,7 @@ async fn execute_query(
                 executed_sql,
                 cursor_id: None,
                 has_more: false,
+                tx_pending: None,
             },
         };
         return Json(ExecutionResponse { outcomes: vec![outcome] });
@@ -836,6 +913,7 @@ async fn execute_query(
                     executed_sql,
                     cursor_id: None,
                     has_more: false,
+                    tx_pending: None,
                 },
                 Err(e) => OutcomeDto {
                     target_id: o.target_id,
@@ -845,12 +923,179 @@ async fn execute_query(
                     executed_sql,
                     cursor_id: None,
                     has_more: false,
+                    tx_pending: None,
                 },
             }
         })
         .collect();
 
     Json(ExecutionResponse { outcomes })
+}
+
+/// 로그에 보여줄 실행 SQL (선행 문장 포함)
+fn executed_sql_of(t: &QueryTarget) -> String {
+    t.pre.iter().map(String::as_str).chain(std::iter::once(t.sql.as_str())).collect::<Vec<_>>().join(";\n")
+}
+
+/// 세션 연결을 잡고 있던 이전 결과 커서를 닫는다 (다음 실행/커밋/롤백 전에)
+fn close_session_cursor(state: &AppState, s: &mut TxSession) {
+    if let Some(id) = s.cursor_id.take() {
+        let cursor = state.cursors.lock().unwrap().remove(&id);
+        drop(cursor);
+    }
+}
+
+async fn execute_in_session(state: &AppState, sid: &str, target: QueryTarget, fetch_size: Option<usize>) -> OutcomeDto {
+    let executed_sql = Some(executed_sql_of(&target));
+    let fail = |e: String, pending: Option<bool>| OutcomeDto {
+        target_id: target.id.clone(),
+        success: false,
+        data: None,
+        error: Some(e),
+        executed_sql: executed_sql.clone(),
+        cursor_id: None,
+        has_more: false,
+        tx_pending: pending,
+    };
+    let session = match state.tx.open(&state.factory, sid, target.kind, &target.connection_url).await {
+        Ok(s) => s,
+        Err(e) => {
+            // 다른 접속에 묶인 세션에 변경이 남아 있으면 그 상태를 그대로 알려 준다
+            let pending = match state.tx.get(sid) {
+                Some(s) => Some(s.lock().await.pending),
+                None => None,
+            };
+            return fail(e.to_string(), pending);
+        }
+    };
+    let mut s = session.lock().await;
+    close_session_cursor(state, &mut s);
+    let token = CancellationToken::new();
+    let run = match fetch_size.filter(|n| *n > 0) {
+        Some(size) => s.execute_first_chunk(&target, size.min(1_000_000), token).await,
+        None => s.execute(&target, token).await.map(|d| (d, None)),
+    };
+    match run {
+        Ok((data, cursor)) => {
+            let cursor_id = cursor.map(|c| register_cursor(state, c));
+            s.cursor_id = cursor_id.clone();
+            OutcomeDto {
+                target_id: target.id.clone(),
+                success: true,
+                data: Some(data),
+                error: None,
+                executed_sql,
+                has_more: cursor_id.is_some(),
+                cursor_id,
+                tx_pending: Some(s.pending),
+            }
+        }
+        Err(e) => fail(e.to_string(), Some(s.pending)),
+    }
+}
+
+#[derive(Deserialize)]
+struct TxRequest {
+    session_id: String,
+}
+
+#[derive(Deserialize)]
+struct TxCloseRequest {
+    session_id: String,
+    /// true 면 커밋하고 닫는다 (기본: 롤백)
+    #[serde(default)]
+    commit: bool,
+}
+
+#[derive(Serialize)]
+struct TxResponse {
+    /// 세션이 아직 열려 있는지
+    open: bool,
+    /// 커밋/롤백하지 않은 변경이 있는지
+    pending: bool,
+    error: Option<String>,
+}
+
+/// 수동 커밋 세션 커밋 (세션은 수동 모드로 계속 열려 있다)
+async fn tx_commit(State(state): State<AppState>, Json(req): Json<TxRequest>) -> Json<TxResponse> {
+    let Some(session) = state.tx.get(&req.session_id) else {
+        return Json(TxResponse { open: false, pending: false, error: None });
+    };
+    let mut s = session.lock().await;
+    close_session_cursor(&state, &mut s);
+    let error = s.commit().await.err().map(|e| e.to_string());
+    Json(TxResponse { open: true, pending: s.pending, error })
+}
+
+/// 수동 커밋 세션 롤백. 롤백이 실패하면(연결 끊김 등) 세션을 닫는다: 연결이 닫히면 DB 가 롤백한다.
+async fn tx_rollback(State(state): State<AppState>, Json(req): Json<TxRequest>) -> Json<TxResponse> {
+    let Some(session) = state.tx.get(&req.session_id) else {
+        return Json(TxResponse { open: false, pending: false, error: None });
+    };
+    let mut s = session.lock().await;
+    close_session_cursor(&state, &mut s);
+    match s.rollback().await {
+        Ok(()) => Json(TxResponse { open: true, pending: false, error: None }),
+        Err(e) => {
+            drop(s);
+            state.tx.remove(&req.session_id);
+            Json(TxResponse { open: false, pending: false, error: Some(format!("{e}. The session was closed.")) })
+        }
+    }
+}
+
+/// 수동 커밋 세션을 닫는다 (자동 커밋으로 전환, 탭 닫기). `commit` 이 true 인데 커밋이 실패하면 세션을 남긴다.
+async fn tx_close(State(state): State<AppState>, Json(req): Json<TxCloseRequest>) -> Json<TxResponse> {
+    let Some(session) = state.tx.get(&req.session_id) else {
+        return Json(TxResponse { open: false, pending: false, error: None });
+    };
+    let mut s = session.lock().await;
+    close_session_cursor(&state, &mut s);
+    if req.commit {
+        if let Err(e) = s.commit().await {
+            return Json(TxResponse { open: true, pending: s.pending, error: Some(e.to_string()) });
+        }
+    } else {
+        // 실패해도 연결을 닫으면 DB 가 롤백한다
+        let _ = s.rollback().await;
+    }
+    drop(s);
+    state.tx.remove(&req.session_id);
+    Json(TxResponse { open: false, pending: false, error: None })
+}
+
+#[derive(Deserialize)]
+struct TxStatusRequest {
+    session_ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct HeartbeatRequest {
+    /// 브라우저 페이지 ID (페이지를 열 때마다 새로 만든다)
+    client_id: String,
+    /// 이 페이지가 가진 세션 ID (콘솔 탭 ID)
+    session_ids: Vec<String>,
+}
+
+/// 브라우저가 살아 있다고 알린다. 알린 세션은 강제 종료 대상에서 빠지고, 열려 있는 세션의 대기 변경 여부를 돌려준다
+/// (빠진 ID 는 닫혔거나 비활성으로 강제 종료된 세션).
+async fn tx_heartbeat(State(state): State<AppState>, Json(req): Json<HeartbeatRequest>) -> Json<HashMap<String, bool>> {
+    let mut out = HashMap::new();
+    for (id, session) in state.tx.heartbeat(&req.client_id, &req.session_ids) {
+        out.insert(id, session.lock().await.pending);
+    }
+    Json(out)
+}
+
+/// 열려 있는 세션의 대기 중인 변경 여부 (세션 ID → pending). 닫혔거나 없는 세션은 빠진다.
+async fn tx_status(State(state): State<AppState>, Json(req): Json<TxStatusRequest>) -> Json<HashMap<String, bool>> {
+    let mut out = HashMap::new();
+    for id in req.session_ids {
+        if let Some(session) = state.tx.get(&id) {
+            out.insert(id, session.lock().await.pending);
+        }
+    }
+    Json(out)
 }
 
 #[derive(Deserialize)]
@@ -1000,6 +1245,9 @@ struct GridApplyRequest {
     /// true 면 SQL 만 생성하고 실행하지 않는다 (미리보기)
     #[serde(default)]
     dry_run: bool,
+    /// 수동 커밋 세션 ID. 지정하면 그 세션의 트랜잭션 안에서 실행하고 커밋하지 않는다
+    #[serde(default)]
+    tx_session: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -1013,10 +1261,13 @@ struct GridApplyResponse {
     statements: Vec<ExecutedStatement>,
     committed: bool,
     error: Option<String>,
+    /// 수동 커밋 세션에서 실행했을 때: 커밋/롤백하지 않은 변경이 있는지
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tx_pending: Option<bool>,
 }
 
 fn apply_error(statements: Vec<ExecutedStatement>, msg: impl Into<String>) -> Json<GridApplyResponse> {
-    Json(GridApplyResponse { statements, committed: false, error: Some(msg.into()) })
+    Json(GridApplyResponse { statements, committed: false, error: Some(msg.into()), tx_pending: None })
 }
 
 /// 그리드 변경을 SQL 로 만들어 하나의 트랜잭션으로 실행한다.
@@ -1035,7 +1286,7 @@ async fn grid_apply(
 
     if req.dry_run {
         let statements = sqls.into_iter().map(|sql| ExecutedStatement { sql, affected: 0 }).collect();
-        return Json(GridApplyResponse { statements, committed: false, error: None });
+        return Json(GridApplyResponse { statements, committed: false, error: None, tx_pending: None });
     }
 
     let read_only = state
@@ -1046,6 +1297,19 @@ async fn grid_apply(
         .any(|p| p.connection_url == req.connection_url && p.read_only);
     if read_only {
         return apply_error(vec![], "read-only connection: changes cannot be applied");
+    }
+
+    // 수동 커밋 모드: 탭의 세션 트랜잭션 안에서 실행하고 커밋하지 않는다 (풀을 쓰지 않음)
+    if let Some(sid) = req.tx_session.as_deref() {
+        let session = match state.tx.open(&state.factory, sid, req.kind, &req.connection_url).await {
+            Ok(s) => s,
+            Err(e) => return apply_error(vec![], e.to_string()),
+        };
+        let mut s = session.lock().await;
+        close_session_cursor(&state, &mut s);
+        let outcome = s.apply(sqls).await;
+        let statements = outcome.statements.into_iter().map(|(sql, affected)| ExecutedStatement { sql, affected }).collect();
+        return Json(GridApplyResponse { statements, committed: false, error: outcome.error, tx_pending: Some(s.pending) });
     }
 
     // 커넥션 풀에서 빌린다. 트랜잭션을 깔끔히 끝내지 못한 연결(롤백/커밋 실패)은 풀에 돌려보내지 않는다
@@ -1089,7 +1353,7 @@ async fn grid_apply(
         pooled.discard();
         return apply_error(done, e.to_string());
     }
-    Json(GridApplyResponse { statements: done, committed: true, error: None })
+    Json(GridApplyResponse { statements: done, committed: true, error: None, tx_pending: None })
 }
 
 // ------------------------------------------------------------------ 커서 (청크 더 가져오기)

@@ -422,14 +422,24 @@ impl DbConnection for MssqlConnection {
     }
 
     async fn commit(&mut self) -> Result<(), DbError> {
-        self.execute_statement("COMMIT TRANSACTION;", &[], CancellationToken::new())
+        // 수동 커밋 모드에서는 열린 트랜잭션이 없을 수 있다
+        self.execute_statement("IF @@TRANCOUNT > 0 COMMIT TRANSACTION;", &[], CancellationToken::new())
             .await?;
         Ok(())
     }
 
     async fn rollback(&mut self) -> Result<(), DbError> {
-        self.execute_statement("ROLLBACK TRANSACTION;", &[], CancellationToken::new())
+        self.execute_statement("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;", &[], CancellationToken::new())
             .await?;
+        Ok(())
+    }
+
+    async fn set_auto_commit(&mut self, on: bool) -> Result<(), DbError> {
+        // IMPLICIT_TRANSACTIONS ON: 첫 문장에서 트랜잭션이 자동으로 열리고 COMMIT/ROLLBACK 전까지 유지된다
+        let sql = if on { "SET IMPLICIT_TRANSACTIONS OFF;" } else { "SET IMPLICIT_TRANSACTIONS ON;" };
+        self.execute_statement(sql, &[], CancellationToken::new())
+            .await
+            .map_err(|e| DbError::TransactionError(e.to_string()))?;
         Ok(())
     }
 

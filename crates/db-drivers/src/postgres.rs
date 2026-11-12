@@ -149,7 +149,7 @@ impl DbDriver for PostgresDriver {
     }
 
     async fn connect(&self, connection_url: &str) -> Result<Box<dyn DbConnection>, DbError> {
-        Ok(Box::new(PostgresConnection { client: connect_client(connection_url).await? }))
+        Ok(Box::new(PostgresConnection { client: connect_client(connection_url).await?, manual: false }))
     }
 
     async fn schema_provider(&self, connection_url: &str) -> Result<Box<dyn SchemaProvider>, DbError> {
@@ -276,6 +276,19 @@ async fn run_query(client: &Client, sql: &str) -> Result<QueryResult, DbError> {
 
 pub struct PostgresConnection {
     client: Arc<Client>,
+    /// 수동 커밋 모드: 문장 실행 전에 BEGIN 한다 (이미 트랜잭션 안이면 서버는 경고만 낸다)
+    manual: bool,
+}
+
+impl PostgresConnection {
+    /// 수동 커밋 모드면 트랜잭션을 연다 (PostgreSQL 에는 세션 단위 autocommit 설정이 없다).
+    /// 조회 문장은 트랜잭션을 열지 않는다.
+    async fn ensure_tx(&self, sql: &str) -> Result<(), DbError> {
+        if self.manual && !db_core::is_read_only_sql(sql) {
+            self.client.simple_query("BEGIN").await.map_err(qerr)?;
+        }
+        Ok(())
+    }
 }
 
 static CURSOR_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -289,6 +302,8 @@ pub struct PgCursor {
     /// "더 있는지" 확인하려고 미리 읽어 둔 한 행
     pending: Option<RowData>,
     finished: bool,
+    /// 커서가 연 트랜잭션인지 (수동 커밋 모드에서는 사용자 트랜잭션 안에서 열리므로 COMMIT 하지 않는다)
+    own_tx: bool,
 }
 
 impl PgCursor {
@@ -335,7 +350,9 @@ impl RowCursor for PgCursor {
         if done {
             // 트랜잭션 정리 (실패해도 연결이 닫히면 서버가 정리한다)
             let _ = self.client.simple_query(&format!("CLOSE {}", self.name)).await;
-            let _ = self.client.simple_query("COMMIT").await;
+            if self.own_tx {
+                let _ = self.client.simple_query("COMMIT").await;
+            }
         }
         Ok((out, done))
     }
@@ -354,6 +371,7 @@ impl DbConnection for PostgresConnection {
         _params: &[BoundValue],
         _cancel_token: CancellationToken,
     ) -> Result<QueryResult, DbError> {
+        self.ensure_tx(sql).await?;
         run_query(&self.client, sql).await
     }
 
@@ -364,18 +382,28 @@ impl DbConnection for PostgresConnection {
         cancel_token: CancellationToken,
     ) -> Result<Box<dyn RowCursor>, DbError> {
         let body = sql.trim().trim_end_matches(';').trim().to_string();
+        self.ensure_tx(sql).await?;
+        let manual = self.manual;
 
         // 결과 집합이 있는 단일 조회문만 서버 커서를 쓴다. 나머지(DML, DDL, 다중 문장)는 실행 후 잘라서 돌려준다.
         let described = if is_cursor_query(&body) { describe(&self.client, &body).await } else { None };
         if let Some(cols) = described.filter(|c| !c.is_empty()) {
             let name = format!("dbtool_cur_{}", CURSOR_SEQ.fetch_add(1, Ordering::Relaxed));
+            // 수동 커밋 모드: 사용자 트랜잭션 안에서 연다 (없으면 BEGIN, 이미 있으면 서버 경고만).
+            // DECLARE 가 실패해도 그 트랜잭션이 깨지지 않게 세이브포인트로 감싼다
             let declared = async {
                 self.client.simple_query("BEGIN").await?;
+                if manual {
+                    self.client.simple_query("SAVEPOINT dbtool_cursor").await?;
+                }
                 self.client.simple_query(&format!("DECLARE {name} NO SCROLL CURSOR FOR {body}")).await
             }
             .await;
             match declared {
                 Ok(_) => {
+                    if manual {
+                        let _ = self.client.simple_query("RELEASE SAVEPOINT dbtool_cursor").await;
+                    }
                     return Ok(Box::new(PgCursor {
                         client: Arc::clone(&self.client),
                         meta: meta_of(&cols),
@@ -383,11 +411,17 @@ impl DbConnection for PostgresConnection {
                         name,
                         pending: None,
                         finished: false,
+                        own_tx: !manual,
                     }));
                 }
                 Err(e) => {
                     // 데이터를 바꾸는 CTE 등 커서로 못 여는 문장: 트랜잭션을 정리하고 일반 실행으로 대체
-                    let _ = self.client.simple_query("ROLLBACK").await;
+                    if manual {
+                        let _ = self.client.simple_query("ROLLBACK TO SAVEPOINT dbtool_cursor").await;
+                        let _ = self.client.simple_query("RELEASE SAVEPOINT dbtool_cursor").await;
+                    } else {
+                        let _ = self.client.simple_query("ROLLBACK").await;
+                    }
                     if e.as_db_error().is_none() {
                         return Err(qerr(e));
                     }
@@ -395,7 +429,8 @@ impl DbConnection for PostgresConnection {
             }
         }
 
-        let result = self.execute_query(sql, params, cancel_token).await?;
+        let _ = (params, cancel_token);
+        let result = run_query(&self.client, sql).await?;
         Ok(Box::new(db_core::BufferedCursor::new(result.columns, result.rows)))
     }
 
@@ -405,6 +440,7 @@ impl DbConnection for PostgresConnection {
         _params: &[BoundValue],
         _cancel_token: CancellationToken,
     ) -> Result<u64, DbError> {
+        self.ensure_tx(sql).await?;
         let msgs = self.client.simple_query(sql).await.map_err(qerr)?;
         Ok(msgs
             .iter()
@@ -425,6 +461,11 @@ impl DbConnection for PostgresConnection {
 
     async fn rollback(&mut self) -> Result<(), DbError> {
         self.client.simple_query("ROLLBACK").await.map(|_| ()).map_err(|e| DbError::TransactionError(e.to_string()))
+    }
+
+    async fn set_auto_commit(&mut self, on: bool) -> Result<(), DbError> {
+        self.manual = !on;
+        Ok(())
     }
 
     async fn ping(&mut self) -> Result<(), DbError> {
