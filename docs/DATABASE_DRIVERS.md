@@ -91,6 +91,10 @@ pub trait DbDriver: Send + Sync {
 - 구현: `crates/db-drivers/src/oracle.rs` (ODPI-C 기반 `oracle` 크레이트). `db-server` 는 기본으로 `oracle` 기능을 켠다. 이 기능이 꺼진 빌드는 가짜 결과 대신 명확한 오류를 반환한다.
 - 런타임에 **Oracle Instant Client**(Windows `oci.dll`, Linux `libclntsh.so`)가 PATH 에 있어야 한다. 19c 클라이언트는 11.2 ~ 26ai 서버와 호환된다.
 - 접속 URL: `oracle://사용자:비밀번호@호스트:1521/서비스명` (비밀번호의 특수문자는 퍼센트 인코딩).
+- `@` 뒤에는 Easy Connect 대신 다음도 쓸 수 있다. 접속 정보 가져오기(JSON)의 `connection_url` 에도 같은 형식을 쓴다.
+  - TNS 별칭: `oracle://사용자:비밀번호@MY_TNS_ALIAS` — 별칭 이름만 저장하고, 접속할 때 Oracle Client 가
+    `TNS_ADMIN`(없으면 Instant Client 의 `network/admin`)의 `tnsnames.ora` 에서 찾는다. 앱을 실행하는 PC 에 그 파일이 있어야 한다.
+  - 연결 기술자: `oracle://사용자:비밀번호@(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=db1)(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=ORCL)))`
 - 동작: 콘솔은 Auto-Commit, Grid Apply 는 트랜잭션(커밋/롤백), 후행 `;` 는 자동 제거(PL/SQL 블록 제외), 커서는 전용 스레드에서 청크 단위로 읽는다.
 - 라이브 테스트 (접속 정보는 환경변수로만 전달):
 

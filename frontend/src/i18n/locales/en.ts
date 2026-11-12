@@ -329,7 +329,7 @@ export const en: Record<MessageKey, string> = {
   'storage.exported': 'Saved: {path}',
   'storage.imported': 'Import finished: {created} added, {skipped} skipped',
   'storage.importInvalid': 'Cannot read the JSON file.',
-  'storage.importHint': 'Entries with the same name and the same connection address are skipped. Passwords found in the file are stored in the credential store.',
+  'storage.importHint': 'Entries with the same name and the same connection address are skipped. Passwords found in the file are stored in the credential store. For Oracle, connection_url may also be a TNS alias (oracle://user:pass@MY_TNS_ALIAS) or a connect descriptor (oracle://user:pass@(DESCRIPTION=...)).',
   'storage.cacheFiles': 'Saved cache files',
   'storage.deleteAll': 'Delete all',
   'storage.confirmDeleteAll': 'Delete the saved caches of every connection? They are read from the databases again when needed.',

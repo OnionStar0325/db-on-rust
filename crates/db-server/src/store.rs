@@ -411,6 +411,18 @@ mod tests {
     use crate::cache::{CachedColumn, CachedTable};
 
     #[test]
+    fn oracle_tns_alias_and_descriptor_secret_roundtrip() {
+        let d = "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=db1)(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=ORCL)))";
+        for target in ["MY_TNS_ALIAS", d] {
+            let url = format!("oracle://scott:ti@ger@{target}");
+            let (stripped, secret) = split_secret(&url);
+            assert_eq!(stripped, format!("oracle://scott@{target}"));
+            assert_eq!(secret.as_deref(), Some("ti@ger"));
+            assert_eq!(join_secret(&stripped, "ti@ger"), url);
+        }
+    }
+
+    #[test]
     fn splits_and_joins_url_passwords() {
         let (u, p) = split_secret("postgres://test:p%40ss%21@localhost:5432/db?sslmode=require");
         assert_eq!(u, "postgres://test@localhost:5432/db?sslmode=require");

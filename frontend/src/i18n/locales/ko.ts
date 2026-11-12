@@ -344,7 +344,7 @@ export const ko = {
   'storage.exported': '저장했습니다: {path}',
   'storage.imported': '가져오기 완료: {created}개 추가, {skipped}개 건너뜀',
   'storage.importInvalid': 'JSON 파일을 읽을 수 없습니다.',
-  'storage.importHint': '같은 이름과 같은 접속 주소가 이미 있으면 건너뜁니다. 비밀번호가 들어 있는 파일은 가져오면서 자격 증명 저장소에 보관됩니다.',
+  'storage.importHint': '같은 이름과 같은 접속 주소가 이미 있으면 건너뜁니다. 비밀번호가 들어 있는 파일은 가져오면서 자격 증명 저장소에 보관됩니다. Oracle 은 connection_url 에 TNS 별칭(oracle://user:pass@MY_TNS_ALIAS)이나 연결 기술자(oracle://user:pass@(DESCRIPTION=...))도 쓸 수 있습니다.',
   'storage.cacheFiles': '저장된 캐시 파일',
   'storage.deleteAll': '전체 삭제',
   'storage.confirmDeleteAll': '모든 접속의 저장된 캐시를 삭제할까요? 다음에 필요할 때 DB에서 다시 읽습니다.',

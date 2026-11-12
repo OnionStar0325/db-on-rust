@@ -5,6 +5,10 @@
 //! - 기능이 꺼져 있으면 가짜 결과를 돌려주지 않고 명확한 오류를 반환한다.
 //!
 //! 접속 URL: `oracle://사용자:비밀번호@호스트:포트/서비스명` (비밀번호는 퍼센트 인코딩 가능, 포트 생략 시 1521)
+//! `@` 뒤에는 Easy Connect 대신 다음도 쓸 수 있다.
+//! - TNS 별칭: `oracle://사용자:비밀번호@MY_TNS_ALIAS` — 접속할 때 Oracle Client 가 tnsnames.ora
+//!   (TNS_ADMIN 또는 Instant Client 의 network/admin)에서 찾는다.
+//! - 연결 기술자: `oracle://사용자:비밀번호@(DESCRIPTION=(ADDRESS=...)(CONNECT_DATA=...))`
 
 use async_trait::async_trait;
 use db_core::{DatabaseKind, DbConnection, DbDriver, DbError, SchemaProvider};
@@ -16,7 +20,7 @@ pub struct OracleDriver;
 pub struct OracleTarget {
     pub user: String,
     pub password: String,
-    /// Easy Connect: `//host:port/service`
+    /// Oracle Client 에 넘길 접속 문자열: Easy Connect `//host:port/service`, TNS 별칭, 또는 `(DESCRIPTION=...)` 기술자
     pub connect_string: String,
 }
 
@@ -38,7 +42,15 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// `oracle://user:pass@host:port/service` 해석
+/// TNS 별칭으로 볼 수 있는 이름인지 (tnsnames.ora 의 net_service_name: 영숫자, `_`, `.`, `-`)
+fn is_tns_alias(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
+/// `oracle://user:pass@host:port/service`, `oracle://user:pass@TNS_ALIAS`,
+/// `oracle://user:pass@(DESCRIPTION=...)` 해석
 pub fn parse_oracle_url(url: &str) -> Result<OracleTarget, DbError> {
     let clean = url.trim();
     let rest = clean
@@ -46,9 +58,10 @@ pub fn parse_oracle_url(url: &str) -> Result<OracleTarget, DbError> {
         .or_else(|| clean.strip_prefix("oracle:"))
         .ok_or_else(|| DbError::ConnectionError("Oracle URL must start with oracle://".to_string()))?;
 
-    // 쿼리스트링 제거
+    // 쿼리스트링 제거 (연결 기술자에는 '?' 가 없다)
     let rest = rest.split('?').next().unwrap_or(rest);
 
+    // 마지막 '@' 가 사용자 정보와 접속 대상의 경계 (비밀번호에는 '@' 가 올 수 있고, 연결 기술자에는 없다)
     let (auth, host_part) = match rest.rfind('@') {
         Some(idx) => (Some(&rest[..idx]), &rest[idx + 1..]),
         None => (None, rest),
@@ -64,6 +77,31 @@ pub fn parse_oracle_url(url: &str) -> Result<OracleTarget, DbError> {
         return Err(DbError::ConnectionError(
             "Oracle connection requires a user name: oracle://user:password@host:1521/SERVICE".to_string(),
         ));
+    }
+
+    let host_part = host_part.trim();
+
+    // 연결 기술자: 그대로 Oracle Client 에 넘긴다
+    if host_part.starts_with('(') {
+        let balanced = host_part.chars().fold(0i32, |d, c| match c {
+            '(' => d + 1,
+            ')' => d - 1,
+            _ => d,
+        }) == 0;
+        if !balanced || !host_part.ends_with(')') {
+            return Err(DbError::ConnectionError("Oracle connect descriptor has unbalanced parentheses".to_string()));
+        }
+        return Ok(OracleTarget { user, password, connect_string: host_part.to_string() });
+    }
+
+    // TNS 별칭: 포트(:)도 서비스(/)도 없는 이름. tnsnames.ora 에서 찾는 것은 Oracle Client 가 한다
+    if !host_part.contains('/') && !host_part.contains(':') {
+        if !is_tns_alias(host_part) {
+            return Err(DbError::ConnectionError(format!(
+                "invalid TNS alias '{host_part}': use oracle://user:password@TNS_ALIAS or oracle://user:password@host:1521/SERVICE"
+            )));
+        }
+        return Ok(OracleTarget { user, password, connect_string: host_part.to_string() });
     }
 
     let (hostport, service) = match host_part.find('/') {
@@ -755,6 +793,35 @@ mod tests {
         assert!(parse_oracle_url("oracle://localhost:1521/xe").is_err()); // 사용자 없음
         assert!(parse_oracle_url("oracle://u:p@localhost:1521").is_err()); // 서비스명 없음
         assert!(parse_oracle_url("mysql://x").is_err());
+    }
+
+    #[test]
+    fn tns_alias() {
+        let t = parse_oracle_url("oracle://scott:tiger@MY_TNS_ALIAS").unwrap();
+        assert_eq!((t.user.as_str(), t.password.as_str()), ("scott", "tiger"));
+        assert_eq!(t.connect_string, "MY_TNS_ALIAS");
+        // 도메인이 붙은 별칭, '@' 가 들어간 비밀번호
+        let t = parse_oracle_url("oracle://scott:p%40ss@ti@orcl.example.com").unwrap();
+        assert_eq!(t.password, "p@ss@ti");
+        assert_eq!(t.connect_string, "orcl.example.com");
+        // 사용자 없음, 잘못된 이름
+        assert!(parse_oracle_url("oracle://MY_TNS_ALIAS").is_err());
+        assert!(parse_oracle_url("oracle://u:p@1BAD").is_err());
+        assert!(parse_oracle_url("oracle://u:p@bad name").is_err());
+    }
+
+    #[test]
+    fn connect_descriptor() {
+        let d = "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=db1.example.com)(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=ORCL)))";
+        let t = parse_oracle_url(&format!("oracle://scott:tiger@{d}")).unwrap();
+        assert_eq!((t.user.as_str(), t.password.as_str()), ("scott", "tiger"));
+        assert_eq!(t.connect_string, d);
+        // 비밀번호에 괄호/'@' 가 있어도 경계는 마지막 '@'
+        let t = parse_oracle_url(&format!("oracle://scott:p(a@s)s@{d}")).unwrap();
+        assert_eq!(t.password, "p(a@s)s");
+        assert_eq!(t.connect_string, d);
+        assert!(parse_oracle_url("oracle://scott:tiger@(DESCRIPTION=(ADDRESS=(HOST=x)").is_err());
+        assert!(parse_oracle_url(&format!("oracle://{d}")).is_err()); // 사용자 없음
     }
 
     #[test]

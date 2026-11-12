@@ -94,6 +94,8 @@ const parseUrl = (url: string): Partial<FormState> => {
   if (type === 'sqlite') return { type, filePath: url.replace(/^sqlite:(\/\/)?/, '') };
   const m = url.match(/^[a-z]+:\/\/(?:([^:@/]*)(?::([^@/]*))?@)?([^:/?]+)(?::(\d+))?(?:\/([^?]*))?(\?.*)?$/i);
   if (!m) return { type, mode: 'url', url };
+  // Oracle TNS 별칭(oracle://user@ALIAS)과 연결 기술자(oracle://user@(DESCRIPTION=...))는 호스트/포트/서비스로 나눌 수 없으므로 URL 그대로 편집
+  if (type === 'oracle' && !m[5]) return { type, mode: 'url', url };
   return {
     type,
     user: m[1] ? decodeURIComponent(m[1]) : '',
