@@ -423,6 +423,16 @@ mod tests {
     }
 
     #[test]
+    fn oracle_tns_admin_query_secret_roundtrip() {
+        // 프론트가 만드는 TNS 입력 방법 URL: 경로는 encodeURIComponent 로 인코딩되어 '/', '@', ':' 가 없다
+        let url = "oracle://scott:p%40ss@MY_TNS?tns_admin=C%3A%5Coracle%5Cnetwork%5Cadmin";
+        let (stripped, secret) = split_secret(url);
+        assert_eq!(stripped, "oracle://scott@MY_TNS?tns_admin=C%3A%5Coracle%5Cnetwork%5Cadmin");
+        assert_eq!(secret.as_deref(), Some("p%40ss"));
+        assert_eq!(join_secret(&stripped, "p%40ss"), url);
+    }
+
+    #[test]
     fn splits_and_joins_url_passwords() {
         let (u, p) = split_secret("postgres://test:p%40ss%21@localhost:5432/db?sslmode=require");
         assert_eq!(u, "postgres://test@localhost:5432/db?sslmode=require");

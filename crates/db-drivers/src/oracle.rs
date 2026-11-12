@@ -9,6 +9,9 @@
 //! - TNS 별칭: `oracle://사용자:비밀번호@MY_TNS_ALIAS` — 접속할 때 Oracle Client 가 tnsnames.ora
 //!   (TNS_ADMIN 또는 Instant Client 의 network/admin)에서 찾는다.
 //! - 연결 기술자: `oracle://사용자:비밀번호@(DESCRIPTION=(ADDRESS=...)(CONNECT_DATA=...))`
+//! - TNS 별칭 + 파일 위치: `oracle://사용자:비밀번호@MY_TNS_ALIAS?tns_admin=<퍼센트 인코딩한 경로>` —
+//!   경로는 tnsnames.ora 파일 또는 그 파일이 있는 디렉터리. 접속할 때 앱이 그 파일에서 별칭을 찾아
+//!   연결 기술자로 바꿔 Oracle Client 에 넘긴다 (접속마다 다른 파일을 쓸 수 있다).
 
 use async_trait::async_trait;
 use db_core::{DatabaseKind, DbConnection, DbDriver, DbError, SchemaProvider};
@@ -22,6 +25,8 @@ pub struct OracleTarget {
     pub password: String,
     /// Oracle Client 에 넘길 접속 문자열: Easy Connect `//host:port/service`, TNS 별칭, 또는 `(DESCRIPTION=...)` 기술자
     pub connect_string: String,
+    /// TNS 별칭일 때 tnsnames.ora 위치 (`?tns_admin=`). 없으면 Oracle Client 기본 위치에서 찾는다
+    pub tns_admin: Option<String>,
 }
 
 fn percent_decode(s: &str) -> String {
@@ -58,8 +63,20 @@ pub fn parse_oracle_url(url: &str) -> Result<OracleTarget, DbError> {
         .or_else(|| clean.strip_prefix("oracle:"))
         .ok_or_else(|| DbError::ConnectionError("Oracle URL must start with oracle://".to_string()))?;
 
-    // 쿼리스트링 제거 (연결 기술자에는 '?' 가 없다)
-    let rest = rest.split('?').next().unwrap_or(rest);
+    // 쿼리스트링 분리 (연결 기술자에는 '?' 가 없다). tns_admin 만 사용한다
+    let (rest, query) = match rest.split_once('?') {
+        Some((r, q)) => (r, Some(q)),
+        None => (rest, None),
+    };
+    let tns_admin = query
+        .and_then(|q| {
+            q.split('&').find_map(|kv| {
+                let (k, v) = kv.split_once('=')?;
+                k.eq_ignore_ascii_case("tns_admin").then(|| percent_decode(v))
+            })
+        })
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
 
     // 마지막 '@' 가 사용자 정보와 접속 대상의 경계 (비밀번호에는 '@' 가 올 수 있고, 연결 기술자에는 없다)
     let (auth, host_part) = match rest.rfind('@') {
@@ -91,17 +108,18 @@ pub fn parse_oracle_url(url: &str) -> Result<OracleTarget, DbError> {
         if !balanced || !host_part.ends_with(')') {
             return Err(DbError::ConnectionError("Oracle connect descriptor has unbalanced parentheses".to_string()));
         }
-        return Ok(OracleTarget { user, password, connect_string: host_part.to_string() });
+        return Ok(OracleTarget { user, password, connect_string: host_part.to_string(), tns_admin: None });
     }
 
-    // TNS 별칭: 포트(:)도 서비스(/)도 없는 이름. tnsnames.ora 에서 찾는 것은 Oracle Client 가 한다
+    // TNS 별칭: 포트(:)도 서비스(/)도 없는 이름. tns_admin 이 있으면 접속할 때 앱이 그 파일에서 찾고,
+    // 없으면 Oracle Client 가 기본 위치(TNS_ADMIN 등)의 tnsnames.ora 에서 찾는다
     if !host_part.contains('/') && !host_part.contains(':') {
         if !is_tns_alias(host_part) {
             return Err(DbError::ConnectionError(format!(
                 "invalid TNS alias '{host_part}': use oracle://user:password@TNS_ALIAS or oracle://user:password@host:1521/SERVICE"
             )));
         }
-        return Ok(OracleTarget { user, password, connect_string: host_part.to_string() });
+        return Ok(OracleTarget { user, password, connect_string: host_part.to_string(), tns_admin });
     }
 
     let (hostport, service) = match host_part.find('/') {
@@ -118,7 +136,167 @@ pub fn parse_oracle_url(url: &str) -> Result<OracleTarget, DbError> {
     }
     let hostport = if hostport.contains(':') { hostport.to_string() } else { format!("{hostport}:1521") };
 
-    Ok(OracleTarget { user, password, connect_string: format!("//{hostport}/{service}") })
+    Ok(OracleTarget { user, password, connect_string: format!("//{hostport}/{service}"), tns_admin: None })
+}
+
+impl OracleTarget {
+    /// Oracle Client 에 실제로 넘길 접속 문자열. tnsnames.ora 위치가 지정된 TNS 별칭은 그 파일에서 기술자로 바꾼다
+    pub fn resolved_connect_string(&self) -> Result<String, DbError> {
+        match &self.tns_admin {
+            Some(loc) => resolve_tns_alias(loc, &self.connect_string),
+            None => Ok(self.connect_string.clone()),
+        }
+    }
+}
+
+/// tnsnames.ora 위치: 디렉터리면 그 안의 tnsnames.ora, 아니면 파일 경로 그대로
+fn tnsnames_path(location: &str) -> std::path::PathBuf {
+    let p = std::path::PathBuf::from(location.trim().trim_matches('"'));
+    if p.is_dir() {
+        p.join("tnsnames.ora")
+    } else {
+        p
+    }
+}
+
+/// 따옴표 밖의 공백을 지운다 (여러 줄로 쓴 기술자를 한 줄로)
+fn compact_descriptor(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut quoted = false;
+    for c in s.chars() {
+        if c == '"' {
+            quoted = !quoted;
+        }
+        if quoted || !c.is_whitespace() {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// tnsnames.ora 내용 → `(이름들, 값)` 목록. 값은 `(DESCRIPTION=...)` 기술자(공백 제거) 또는 `IFILE=경로` 같은 한 줄 값
+pub fn parse_tnsnames(text: &str) -> Vec<(Vec<String>, String)> {
+    // '#' 주석 제거 (따옴표 안은 유지)
+    let mut clean = String::with_capacity(text.len());
+    for line in text.lines() {
+        let mut quoted = false;
+        for c in line.chars() {
+            if c == '"' {
+                quoted = !quoted;
+            }
+            if c == '#' && !quoted {
+                break;
+            }
+            clean.push(c);
+        }
+        clean.push('\n');
+    }
+
+    let chars: Vec<char> = clean.chars().collect();
+    let len = chars.len();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < len {
+        // 이름 부분: '=' 까지 (그 전에 괄호가 나오면 깨진 항목이므로 건너뜀)
+        let start = i;
+        while i < len && !matches!(chars[i], '=' | '(' | ')') {
+            i += 1;
+        }
+        if i >= len {
+            break;
+        }
+        if chars[i] != '=' {
+            i += 1;
+            continue;
+        }
+        let names: Vec<String> = chars[start..i]
+            .iter()
+            .collect::<String>()
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        i += 1;
+        while i < len && chars[i].is_whitespace() {
+            i += 1;
+        }
+        let value = if i < len && chars[i] == '(' {
+            let s = i;
+            let mut depth = 0i32;
+            let mut quoted = false;
+            while i < len {
+                let c = chars[i];
+                i += 1;
+                if c == '"' {
+                    quoted = !quoted;
+                } else if !quoted && c == '(' {
+                    depth += 1;
+                } else if !quoted && c == ')' {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+            }
+            compact_descriptor(&chars[s..i].iter().collect::<String>())
+        } else {
+            let s = i;
+            while i < len && chars[i] != '\n' {
+                i += 1;
+            }
+            chars[s..i].iter().collect::<String>().trim().to_string()
+        };
+        if !names.is_empty() {
+            out.push((names, value));
+        }
+    }
+    out
+}
+
+/// tnsnames.ora 파일(IFILE 포함)을 읽어 `(별칭, 기술자)` 목록을 만든다
+fn load_tnsnames(path: &std::path::Path, out: &mut Vec<(String, String)>, depth: u8) -> Result<(), DbError> {
+    if depth > 8 {
+        return Err(DbError::ConnectionError(format!("tnsnames.ora IFILE nesting is too deep: {}", path.display())));
+    }
+    let bytes = std::fs::read(path)
+        .map_err(|e| DbError::ConnectionError(format!("cannot read tnsnames.ora '{}': {e}", path.display())))?;
+    for (names, value) in parse_tnsnames(&String::from_utf8_lossy(&bytes)) {
+        if names.len() == 1 && names[0].eq_ignore_ascii_case("IFILE") {
+            let inc = std::path::PathBuf::from(value.trim_matches('"'));
+            let inc = match (inc.is_relative(), path.parent()) {
+                (true, Some(dir)) => dir.join(inc),
+                _ => inc,
+            };
+            load_tnsnames(&inc, out, depth + 1)?;
+        } else if value.starts_with('(') {
+            out.extend(names.into_iter().map(|n| (n, value.clone())));
+        }
+    }
+    Ok(())
+}
+
+/// tnsnames.ora 위치(파일 또는 디렉터리)에서 별칭을 찾아 연결 기술자를 돌려준다.
+/// 대소문자는 무시하고, 정확히 같은 이름이 없으면 도메인을 뗀 이름(`ORCL` ↔ `ORCL.WORLD`)이 하나뿐일 때 그것을 쓴다.
+pub fn resolve_tns_alias(location: &str, alias: &str) -> Result<String, DbError> {
+    let path = tnsnames_path(location);
+    let mut entries = Vec::new();
+    load_tnsnames(&path, &mut entries, 0)?;
+
+    if let Some((_, d)) = entries.iter().find(|(n, _)| n.eq_ignore_ascii_case(alias)) {
+        return Ok(d.clone());
+    }
+    let base = |s: &str| s.split('.').next().unwrap_or(s).to_ascii_uppercase();
+    let hits: Vec<_> = entries.iter().filter(|(n, _)| base(n) == base(alias)).collect();
+    if hits.len() == 1 {
+        return Ok(hits[0].1.clone());
+    }
+
+    let shown = entries.iter().take(20).map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ");
+    Err(DbError::ConnectionError(format!(
+        "TNS alias '{alias}' not found in {} (available: {})",
+        path.display(),
+        if shown.is_empty() { "none" } else { &shown }
+    )))
 }
 
 /// Oracle 은 문장 끝의 `;` 를 허용하지 않는다(ORA-00933). 단, PL/SQL 블록(`END;`)은 유지한다.
@@ -205,7 +383,8 @@ mod native {
     pub async fn open(url: &str) -> Result<SharedConn, DbError> {
         let target = parse_oracle_url(url)?;
         task::spawn_blocking(move || {
-            let mut conn = Connection::connect(&target.user, &target.password, &target.connect_string)
+            let connect_string = target.resolved_connect_string()?;
+            let mut conn = Connection::connect(&target.user, &target.password, &connect_string)
                 .map_err(|e| DbError::ConnectionError(format!("Oracle connection failed: {e}")))?;
             // 콘솔은 Auto-Commit 이 기본 (명시적 트랜잭션은 begin_transaction 에서 해제)
             conn.set_autocommit(true);
@@ -808,6 +987,69 @@ mod tests {
         assert!(parse_oracle_url("oracle://MY_TNS_ALIAS").is_err());
         assert!(parse_oracle_url("oracle://u:p@1BAD").is_err());
         assert!(parse_oracle_url("oracle://u:p@bad name").is_err());
+    }
+
+    #[test]
+    fn tns_alias_with_tns_admin() {
+        let t = parse_oracle_url("oracle://scott:tiger@MY_DB?tns_admin=C%3A%5Coracle%5Cnetwork%5Cadmin").unwrap();
+        assert_eq!(t.connect_string, "MY_DB");
+        assert_eq!(t.tns_admin.as_deref(), Some(r"C:\oracle\network\admin"));
+        // 빈 값은 무시, Easy Connect 에는 적용하지 않음
+        assert_eq!(parse_oracle_url("oracle://u:p@MY_DB?tns_admin=").unwrap().tns_admin, None);
+        assert_eq!(parse_oracle_url("oracle://u:p@h:1521/XE?tns_admin=x").unwrap().tns_admin, None);
+        // 지정하지 않으면 별칭 그대로 Oracle Client 에 넘긴다
+        assert_eq!(parse_oracle_url("oracle://u:p@MY_DB").unwrap().resolved_connect_string().unwrap(), "MY_DB");
+    }
+
+    #[test]
+    fn parses_tnsnames_entries() {
+        let text = r#"
+# comment line
+ORCL, ORCL.WORLD =
+  (DESCRIPTION =
+    (ADDRESS = (PROTOCOL = TCP)(HOST = db1.example.com)(PORT = 1521)) # trailing comment
+    (CONNECT_DATA = (SERVICE_NAME = orcl))
+  )
+dev.example.com=(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=dev)(PORT=1522))(CONNECT_DATA=(SID=DEV)))
+IFILE = other.ora
+"#;
+        let e = parse_tnsnames(text);
+        assert_eq!(e.len(), 3);
+        assert_eq!(e[0].0, vec!["ORCL".to_string(), "ORCL.WORLD".to_string()]);
+        assert_eq!(
+            e[0].1,
+            "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=db1.example.com)(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=orcl)))"
+        );
+        assert_eq!(e[1].0, vec!["dev.example.com".to_string()]);
+        assert_eq!((e[2].0[0].as_str(), e[2].1.as_str()), ("IFILE", "other.ora"));
+    }
+
+    #[test]
+    fn resolves_alias_from_file_and_directory() {
+        let dir = std::env::temp_dir().join(format!("tns-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("tnsnames.ora"),
+            "PROD = (DESCRIPTION=(ADDRESS=(HOST=p)(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=P)))\nIFILE=extra.ora\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("extra.ora"), "dev.world = (DESCRIPTION=(ADDRESS=(HOST=d))(CONNECT_DATA=(SID=D)))\n").unwrap();
+
+        let loc = dir.to_string_lossy().to_string();
+        let file = dir.join("tnsnames.ora").to_string_lossy().to_string();
+        let prod = "(DESCRIPTION=(ADDRESS=(HOST=p)(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=P)))";
+        assert_eq!(resolve_tns_alias(&loc, "prod").unwrap(), prod); // 디렉터리, 대소문자 무시
+        assert_eq!(resolve_tns_alias(&file, "PROD").unwrap(), prod); // 파일 경로
+        // IFILE + 도메인 없는 이름
+        assert_eq!(resolve_tns_alias(&loc, "DEV").unwrap(), "(DESCRIPTION=(ADDRESS=(HOST=d))(CONNECT_DATA=(SID=D)))");
+        let err = resolve_tns_alias(&loc, "NOPE").unwrap_err().to_string();
+        assert!(err.contains("PROD") && err.contains("dev.world"), "{err}");
+        assert!(resolve_tns_alias(&dir.join("missing.ora").to_string_lossy(), "PROD").is_err());
+
+        let enc = loc.replace('%', "%25").replace('\\', "%5C").replace(':', "%3A").replace('/', "%2F");
+        let t = parse_oracle_url(&format!("oracle://u:p@prod?tns_admin={enc}")).unwrap();
+        assert_eq!(t.resolved_connect_string().unwrap(), prod);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

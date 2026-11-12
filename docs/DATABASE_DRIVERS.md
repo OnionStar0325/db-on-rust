@@ -94,6 +94,10 @@ pub trait DbDriver: Send + Sync {
 - `@` 뒤에는 Easy Connect 대신 다음도 쓸 수 있다. 접속 정보 가져오기(JSON)의 `connection_url` 에도 같은 형식을 쓴다.
   - TNS 별칭: `oracle://사용자:비밀번호@MY_TNS_ALIAS` — 별칭 이름만 저장하고, 접속할 때 Oracle Client 가
     `TNS_ADMIN`(없으면 Instant Client 의 `network/admin`)의 `tnsnames.ora` 에서 찾는다. 앱을 실행하는 PC 에 그 파일이 있어야 한다.
+  - TNS 별칭 + 파일 위치: `oracle://사용자:비밀번호@MY_TNS_ALIAS?tns_admin=<퍼센트 인코딩한 경로>` — 경로는 `tnsnames.ora`
+    파일 또는 그 파일이 있는 폴더. 접속할 때 앱이 그 파일(IFILE 포함)에서 별칭을 찾아 연결 기술자로 바꿔 넘기므로 접속마다 다른 파일을 쓸 수 있다.
+    접속 관리자에서 Oracle 의 "접속 정보 입력 방법"을 **TNS** 로 고르고 *TNS 파일 위치*와 *TNS_NAME* 을 입력하면 이 형식으로 저장된다
+    (**Connection String** 은 호스트/포트/서비스명 입력).
   - 연결 기술자: `oracle://사용자:비밀번호@(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=db1)(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=ORCL)))`
 - 동작: 콘솔은 Auto-Commit, Grid Apply 는 트랜잭션(커밋/롤백), 후행 `;` 는 자동 제거(PL/SQL 블록 제외), 커서는 전용 스레드에서 청크 단위로 읽는다.
 - 라이브 테스트 (접속 정보는 환경변수로만 전달):

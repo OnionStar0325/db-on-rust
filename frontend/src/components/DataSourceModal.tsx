@@ -55,6 +55,11 @@ interface FormState {
   /** 캐시 대상 스키마 (쉼표 구분 입력) */
   cacheSchemas: string;
   group: string;
+  /** Oracle 접속 정보 입력 방법: Connection String(호스트/포트/서비스) 또는 TNS(tnsnames.ora 위치 + 별칭) */
+  oracleMethod: 'connstr' | 'tns';
+  /** tnsnames.ora 파일 경로 또는 그 파일이 있는 디렉터리 */
+  tnsAdmin: string;
+  tnsName: string;
 }
 
 const emptyForm = (type: DbType = 'postgres'): FormState => ({
@@ -73,7 +78,12 @@ const emptyForm = (type: DbType = 'postgres'): FormState => ({
   readOnly: false,
   cacheSchemas: '',
   group: '',
+  oracleMethod: 'connstr',
+  tnsAdmin: '',
+  tnsName: '',
 });
+
+const isTnsAlias = (s: string) => /^[A-Za-z][\w.-]*$/.test(s);
 
 export const detectType = (url: string): DbType =>
   (DB_TYPES.find((t) => url.startsWith(t.kind))?.kind ?? 'mssql') as DbType;
@@ -82,6 +92,10 @@ export const buildUrl = (f: FormState): string => {
   if (f.mode === 'url') return f.url.trim();
   if (f.type === 'sqlite') return `sqlite://${f.filePath.trim()}`;
   const auth = f.user ? `${encodeURIComponent(f.user)}${f.password ? ':' + encodeURIComponent(f.password) : ''}@` : '';
+  if (f.type === 'oracle' && f.oracleMethod === 'tns') {
+    const loc = f.tnsAdmin.trim();
+    return `oracle://${auth}${f.tnsName.trim()}${loc ? `?tns_admin=${encodeURIComponent(loc)}` : ''}`;
+  }
   const port = f.port ? `:${f.port}` : '';
   const db = f.database ? `/${f.database}` : '';
   const ssl = f.ssl ? '?sslmode=require' : '';
@@ -94,8 +108,21 @@ const parseUrl = (url: string): Partial<FormState> => {
   if (type === 'sqlite') return { type, filePath: url.replace(/^sqlite:(\/\/)?/, '') };
   const m = url.match(/^[a-z]+:\/\/(?:([^:@/]*)(?::([^@/]*))?@)?([^:/?]+)(?::(\d+))?(?:\/([^?]*))?(\?.*)?$/i);
   if (!m) return { type, mode: 'url', url };
-  // Oracle TNS 별칭(oracle://user@ALIAS)과 연결 기술자(oracle://user@(DESCRIPTION=...))는 호스트/포트/서비스로 나눌 수 없으므로 URL 그대로 편집
-  if (type === 'oracle' && !m[5]) return { type, mode: 'url', url };
+  if (type === 'oracle' && !m[5]) {
+    // TNS 별칭(oracle://user@ALIAS?tns_admin=경로) → TNS 입력 방법
+    if (!m[4] && isTnsAlias(m[3])) {
+      return {
+        type,
+        oracleMethod: 'tns',
+        user: m[1] ? decodeURIComponent(m[1]) : '',
+        password: m[2] ? decodeURIComponent(m[2]) : '',
+        tnsName: m[3],
+        tnsAdmin: new URLSearchParams((m[6] ?? '').slice(1)).get('tns_admin') ?? '',
+      };
+    }
+    // 연결 기술자(oracle://user@(DESCRIPTION=...))는 필드로 나눌 수 없으므로 URL 그대로 편집
+    return { type, mode: 'url', url };
+  }
   return {
     type,
     user: m[1] ? decodeURIComponent(m[1]) : '',
@@ -205,8 +232,10 @@ export const DataSourceModal: React.FC<Props> = ({
   const url = buildUrl(form);
   const typeInfo = DB_TYPES.find((t) => t.kind === form.type)!;
 
+  const oracleTns = form.mode === 'fields' && form.type === 'oracle' && form.oracleMethod === 'tns';
+
   const toInput = (): DataSourceInput => ({
-    name: form.name.trim() || `${typeInfo.label} @ ${form.type === 'sqlite' ? form.filePath : form.host}`,
+    name: form.name.trim() || `${typeInfo.label} @ ${form.type === 'sqlite' ? form.filePath : oracleTns ? form.tnsName.trim() : form.host}`,
     level: form.level,
     connection_url: url,
     read_only: form.readOnly,
@@ -217,6 +246,10 @@ export const DataSourceModal: React.FC<Props> = ({
   const validate = (): string | null => {
     if (form.mode === 'url') return url ? null : t('ds.errUrl');
     if (form.type === 'sqlite') return form.filePath.trim() ? null : t('ds.errFile');
+    if (oracleTns) {
+      if (!isTnsAlias(form.tnsName.trim())) return t('ds.errTnsName');
+      return form.user.trim() ? null : t('ds.errUser');
+    }
     return form.host.trim() ? null : t('ds.errHost');
   };
 
@@ -486,21 +519,62 @@ export const DataSourceModal: React.FC<Props> = ({
                 </div>
               ) : (
                 <>
-                  <div className="grid grid-cols-12 gap-3">
-                    <div className="col-span-9">
-                      <label className={labelCls}>{t('ds.host')}</label>
-                      <input value={form.host} onChange={(e) => set('host', e.target.value)} className={inputCls} />
+                  {form.type === 'oracle' && (
+                    <div>
+                      <label className={labelCls}>{t('ds.oracleMethod')}</label>
+                      <div className="flex items-center space-x-4" role="radiogroup">
+                        {(['connstr', 'tns'] as const).map((m) => (
+                          <label key={m} className="flex items-center space-x-1.5 cursor-pointer">
+                            <input
+                              type="radio"
+                              name="oracle-method"
+                              value={m}
+                              checked={form.oracleMethod === m}
+                              onChange={() => set('oracleMethod', m)}
+                            />
+                            <span>{m === 'connstr' ? t('ds.oracleConnStr') : t('ds.oracleTns')}</span>
+                          </label>
+                        ))}
+                      </div>
                     </div>
-                    <div className="col-span-3">
-                      <label className={labelCls}>{t('ds.port')}</label>
-                      <input type="number" value={form.port} onChange={(e) => set('port', e.target.value)} className={inputCls} />
-                    </div>
-                  </div>
+                  )}
 
-                  <label className="flex items-center space-x-1.5 cursor-pointer w-fit">
-                    <input type="checkbox" checked={form.ssl} onChange={(e) => set('ssl', e.target.checked)} />
-                    <span>{t('ds.ssl')}</span>
-                  </label>
+                  {oracleTns ? (
+                    <>
+                      <div>
+                        <label className={labelCls}>{t('ds.tnsAdmin')}</label>
+                        <input
+                          value={form.tnsAdmin}
+                          onChange={(e) => set('tnsAdmin', e.target.value)}
+                          className={inputCls}
+                          placeholder="C:\oracle\network\admin\tnsnames.ora"
+                        />
+                        <p className="mt-1 text-[10px] text-jb-muted leading-relaxed">{t('ds.tnsAdminHint')}</p>
+                      </div>
+                      <div>
+                        <label className={labelCls}>{t('ds.tnsName')}</label>
+                        <input value={form.tnsName} onChange={(e) => set('tnsName', e.target.value)} className={inputCls} placeholder="ORCL" />
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-12 gap-3">
+                        <div className="col-span-9">
+                          <label className={labelCls}>{t('ds.host')}</label>
+                          <input value={form.host} onChange={(e) => set('host', e.target.value)} className={inputCls} />
+                        </div>
+                        <div className="col-span-3">
+                          <label className={labelCls}>{t('ds.port')}</label>
+                          <input type="number" value={form.port} onChange={(e) => set('port', e.target.value)} className={inputCls} />
+                        </div>
+                      </div>
+
+                      <label className="flex items-center space-x-1.5 cursor-pointer w-fit">
+                        <input type="checkbox" checked={form.ssl} onChange={(e) => set('ssl', e.target.checked)} />
+                        <span>{t('ds.ssl')}</span>
+                      </label>
+                    </>
+                  )}
 
                   <div className="grid grid-cols-2 gap-3">
                     <div>
@@ -524,10 +598,12 @@ export const DataSourceModal: React.FC<Props> = ({
                     </div>
                   </div>
 
-                  <div>
-                    <label className={labelCls}>{t('ds.database')}</label>
-                    <input value={form.database} onChange={(e) => set('database', e.target.value)} className={inputCls} />
-                  </div>
+                  {!oracleTns && (
+                    <div>
+                      <label className={labelCls}>{form.type === 'oracle' ? t('ds.serviceName') : t('ds.database')}</label>
+                      <input value={form.database} onChange={(e) => set('database', e.target.value)} className={inputCls} />
+                    </div>
+                  )}
                 </>
               )}
 
