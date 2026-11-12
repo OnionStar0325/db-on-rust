@@ -420,13 +420,33 @@ export const ResultGrid = React.memo(function ResultGrid({
     window.addEventListener('pointerup', up);
   };
 
+  // 그리드와 같은 글꼴로 문자열의 실제 픽셀 너비를 잰다 (한글 등 폭이 다른 문자도 정확히)
+  const measureCtx = useRef<CanvasRenderingContext2D | null>(null);
+  const textWidth = (text: string, font: string): number => {
+    measureCtx.current ??= document.createElement('canvas').getContext('2d');
+    const ctx = measureCtx.current;
+    if (!ctx) return text.length * 7;
+    ctx.font = font;
+    return ctx.measureText(text).width;
+  };
+
+  // 너비 자동 맞춤: 컬럼명(+키/정렬/필터 아이콘, 메뉴 버튼)과 앞 200행 값 중 넓은 쪽.
+  // 데이터 유형은 계산에 넣지 않는다 (남는 공간에만 표시되는 보조 정보).
   const autosize = (col: number) => {
-    const sample = rows.slice(0, 200);
-    const longest = Math.max(
-      columns[col].name.length + columns[col].raw_type_name.length + 4,
-      ...sample.map((r) => textOf(r.values[col]).length),
-    );
-    setWidths((w) => ({ ...w, [col]: Math.min(600, Math.max(MIN_WIDTH, longest * 7 + 24)) }));
+    const c = columns[col];
+    const table = containerRef.current?.querySelector('table');
+    const family = table ? getComputedStyle(table).fontFamily : 'monospace';
+
+    let header = textWidth(c.name + (isKey(c.name, c.is_primary_key) ? ' 🔑' : ''), `600 11px ${family}`);
+    const sortIdx = sorts.findIndex((s) => s.col === col);
+    if (sortIdx >= 0) header += 16 + (sorts.length > 1 ? 4 + textWidth(String(sortIdx + 1), `9px ${family}`) : 0); // 화살표(12) + 간격
+    if (filters[col]) header += 16; // 필터 아이콘(12) + 간격
+    header += 12 + 12 + 18 + 1 + 4; // th 좌우 여백, 크기 조절 손잡이 자리(pr-3), 메뉴 버튼, 테두리, 여유
+
+    const dataFont = `11px ${family}`;
+    const data = rows.slice(0, 200).reduce((m, r) => Math.max(m, textWidth(textOf(r.values[col]), dataFont)), 0) + 12 + 1 + 4;
+
+    setWidths((w) => ({ ...w, [col]: Math.min(600, Math.max(MIN_WIDTH, Math.ceil(Math.max(header, data)))) }));
   };
 
   /* ---- 가상 스크롤 */
@@ -538,9 +558,12 @@ export const ResultGrid = React.memo(function ResultGrid({
                       active?.col === i ? 'bg-jb-hover/40' : ''
                     }`}
                   >
-                    <div className="flex items-center justify-between pr-3 overflow-hidden">
-                      <span className="flex items-center space-x-1 min-w-0">
-                        <span className={`font-semibold truncate ${isKey(col.name, col.is_primary_key) ? 'text-amber-400' : 'text-jb-text'}`}>
+                    {/* 너비가 모자라면 데이터 유형이 먼저 줄어들고(가려지고), 그래도 모자랄 때만 컬럼명이 잘린다.
+                        컬럼명 묶음은 줄어들지 않되 데이터 유형 간격(4px)과 메뉴 버튼 자리(18px)를 남긴 너비까지만 차지하고,
+                        데이터 유형은 basis 0 의 flex-1 이라 남은 공간만 쓴다. */}
+                    <div className="flex items-center pr-3 overflow-hidden">
+                      <span className="flex items-center space-x-1 min-w-0 shrink-0 max-w-[calc(100%-22px)]">
+                        <span className={`font-semibold truncate min-w-0 ${isKey(col.name, col.is_primary_key) ? 'text-amber-400' : 'text-jb-text'}`}>
                           {col.name} {isKey(col.name, col.is_primary_key) && <span title={t('grid.keyColumn')}>🔑</span>}
                         </span>
                         {sort &&
@@ -549,23 +572,26 @@ export const ResultGrid = React.memo(function ResultGrid({
                           ) : (
                             <ArrowDown className="w-3 h-3 text-jb-accent shrink-0" />
                           ))}
-                        {sorts.length > 1 && sort && <span className="text-[9px] text-jb-accent">{sortIdx + 1}</span>}
+                        {sorts.length > 1 && sort && <span className="text-[9px] text-jb-accent shrink-0">{sortIdx + 1}</span>}
                         {filtered && <Filter className="w-3 h-3 text-jb-warn shrink-0" />}
                       </span>
-                      <span className="flex items-center space-x-0.5 shrink-0">
-                        <span className="text-[9px] text-jb-muted font-normal truncate max-w-[70px]">{col.raw_type_name}</span>
-                        <button
-                          title={t('grid.menu')}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-                            setMenu({ x: r.left, y: r.bottom, col: i });
-                          }}
-                          className="p-0.5 rounded hover:bg-jb-hover text-jb-muted hover:text-jb-text"
-                        >
-                          <ChevronDown className="w-3 h-3" />
-                        </button>
+                      <span
+                        title={col.raw_type_name}
+                        className="flex-1 basis-0 min-w-0 ml-1 text-right text-[9px] text-jb-muted font-normal truncate"
+                      >
+                        {col.raw_type_name}
                       </span>
+                      <button
+                        title={t('grid.menu')}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                          setMenu({ x: r.left, y: r.bottom, col: i });
+                        }}
+                        className="shrink-0 ml-0.5 p-0.5 rounded hover:bg-jb-hover text-jb-muted hover:text-jb-text"
+                      >
+                        <ChevronDown className="w-3 h-3" />
+                      </button>
                     </div>
                     <div
                       onPointerDown={(e) => startResize(e, i)}
