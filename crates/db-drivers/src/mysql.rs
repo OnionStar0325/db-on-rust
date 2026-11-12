@@ -278,6 +278,7 @@ impl DbConnection for MysqlConnection {
             total_rows,
             affected_rows: if cols.is_empty() { affected } else { 0 },
             execution_time_ms: start.elapsed().as_millis() as u64,
+            ..Default::default()
         })
     }
 

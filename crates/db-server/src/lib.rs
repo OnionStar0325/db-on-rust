@@ -19,7 +19,7 @@ use db_core::{
     AutocompleteIndex, ConnectionProfile, DatabaseKind,
     EnvironmentLevel, EnvironmentTheme, RowCursor, RowData, RowDiff, SqlReverseGenerator, VariableBinder,
 };
-use db_drivers::{execute_first_chunk, DriverFactory, ParallelQueryExecutor, QueryTarget};
+use db_drivers::{execute_first_chunk_pooled, DriverFactory, ParallelQueryExecutor, PoolConfig, QueryTarget};
 use db_formatter::{FormatterConfig, SqlFormatter};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -48,6 +48,8 @@ pub struct AppState {
     pub cursors: Arc<Mutex<HashMap<String, CursorSession>>>,
     /// 접속별 스키마 오브젝트 캐시 (cache.rs)
     pub cache: cache::CacheStore,
+    /// 접속(URL)별 커넥션 풀 (쿼리 실행/그리드 반영에서 연결을 재사용)
+    pub pool: Arc<db_drivers::ConnectionPool>,
     /// 파일 저장소 (저장이 꺼져 있으면 None)
     pub store: Option<Arc<store::Store>>,
     /// 접속 그룹 순서 (빈 그룹 포함)
@@ -178,6 +180,8 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
             read_only: false,
             cache_schemas: vec![],
             shared_cache: None,
+            pool_max: None,
+            pool_idle_secs: None,
             secret_missing: false,
             group: None,
         },
@@ -189,6 +193,8 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
             read_only: false,
             cache_schemas: vec![],
             shared_cache: None,
+            pool_max: None,
+            pool_idle_secs: None,
             secret_missing: false,
             group: None,
         },
@@ -200,6 +206,8 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
             read_only: false,
             cache_schemas: vec![],
             shared_cache: None,
+            pool_max: None,
+            pool_idle_secs: None,
             secret_missing: false,
             group: None,
         },
@@ -211,6 +219,8 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
             read_only: false,
             cache_schemas: vec![],
             shared_cache: None,
+            pool_max: None,
+            pool_idle_secs: None,
             secret_missing: false,
             group: None,
         },
@@ -222,6 +232,8 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
             read_only: false,
             cache_schemas: vec![],
             shared_cache: None,
+            pool_max: None,
+            pool_idle_secs: None,
             secret_missing: false,
             group: None,
         },
@@ -256,6 +268,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
         formatter: Arc::new(SqlFormatter::new(FormatterConfig::default())),
         profiles: Arc::new(Mutex::new(profiles)),
         cache: Arc::new(Mutex::new(HashMap::new())),
+        pool: db_drivers::ConnectionPool::new(),
         cursors: Arc::new(Mutex::new(HashMap::new())),
         store: store.clone(),
         groups: Arc::new(Mutex::new(initial_groups)),
@@ -267,6 +280,17 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
     if store.is_some() {
         persist_profiles(&state);
         cache::load_persisted(&state);
+    }
+    // 유휴 시간이 지난 풀 연결을 주기적으로 닫는다 (DB 세션을 오래 붙잡지 않도록)
+    {
+        let pool = Arc::clone(&state.pool);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
+            loop {
+                tick.tick().await;
+                pool.prune_idle();
+            }
+        });
     }
 
     // 오래 쓰지 않은 커서 정리 (연결/메모리 누수 방지)
@@ -312,6 +336,8 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
         .route("/api/variables/extract", post(extract_variables))
         .route("/api/autocomplete", post(complete::complete))
         .route("/api/query/execute", post(execute_query))
+        .route("/api/pool/status", post(pool_status))
+        .route("/api/pool/close", post(pool_close))
         .route("/api/query/fetch", post(fetch_more))
         .route("/api/query/close-cursor", post(close_cursor))
         .route("/api/sql/validate", post(validate_sql))
@@ -359,6 +385,12 @@ pub(crate) struct ProfileInput {
     /// 공용 캐시 이름 (비우면 로컬 캐시)
     #[serde(default)]
     shared_cache: Option<String>,
+    /// 커넥션 풀 최대 연결 수 (비우면 기본)
+    #[serde(default)]
+    pool_max: Option<u32>,
+    /// 커넥션 풀 유휴 시간(초) (비우면 기본)
+    #[serde(default)]
+    pool_idle_secs: Option<u64>,
 }
 
 pub(crate) fn build_profile(id: String, input: ProfileInput) -> Result<ConnectionProfile, (StatusCode, String)> {
@@ -381,6 +413,8 @@ pub(crate) fn build_profile(id: String, input: ProfileInput) -> Result<Connectio
         secret_missing: false,
         group: input.group.as_deref().map(str::trim).filter(|g| !g.is_empty()).map(String::from),
         shared_cache: input.shared_cache.as_deref().map(str::trim).filter(|g| !g.is_empty()).map(String::from),
+        pool_max: input.pool_max.map(|n| n.clamp(1, 50)),
+        pool_idle_secs: input.pool_idle_secs.map(|n| n.clamp(10, 86_400)),
         cache_schemas: {
             // 공백 제거, 빈 값/대소문자 무시 중복 제거 (입력 순서 유지)
             let mut seen = std::collections::HashSet::new();
@@ -516,6 +550,10 @@ async fn update_connection(
             *slot = profile.clone();
             drop(list);
             ensure_group(&state, &profile.group);
+            // 접속 주소/비밀번호가 바뀌면 이전 연결은 더 쓰지 않는다
+            if old_url != profile.connection_url {
+                state.pool.close(&old_url);
+            }
             // URL 이 바뀌면 이전 캐시는 버리고, 대상 스키마에서 빠진 스키마의 캐시를 정리한다
             // 비밀번호만 바뀐 경우는 같은 DB 이므로 캐시를 유지한다
             if cache::ukey(&old_url) != cache::ukey(&profile.connection_url) {
@@ -547,8 +585,13 @@ async fn delete_connection(
         .map(|u| list.iter().any(|p| cache::ukey(&p.connection_url) == cache::ukey(u)))
         .unwrap_or(true);
     drop(list);
-    if let (true, false, Some(url)) = (deleted, still_used, removed_url) {
+    if let (true, false, Some(url)) = (deleted, still_used, removed_url.clone()) {
         cache::drop_connection(&state, &url);
+    }
+    if let (true, Some(url)) = (deleted, removed_url) {
+        if !state.profiles.lock().unwrap().iter().any(|p| p.connection_url == url) {
+            state.pool.close(&url);
+        }
     }
     if deleted {
         if let Some(store) = &state.store {
@@ -603,6 +646,9 @@ struct ExecuteRequest {
     /// 한 번에 가져올 행 수. 지정하면(대상이 1개일 때) 커서로 첫 청크만 읽고 나머지는 /api/query/fetch 로 가져온다.
     #[serde(default)]
     fetch_size: Option<usize>,
+    /// true 면 커넥션 풀을 쓰지 않고 새로 연결한다 (접속 테스트)
+    #[serde(default)]
+    no_pool: bool,
 }
 
 #[derive(Deserialize)]
@@ -637,6 +683,57 @@ struct OutcomeDto {
     has_more: bool,
 }
 
+/// 접속 URL 의 풀 설정: 프로필(비밀번호를 뺀 URL 이 같은 것)의 값, 없으면 기본
+pub(crate) fn pool_config(state: &AppState, url: &str) -> PoolConfig {
+    let key = cache::ukey(url);
+    let mut cfg = PoolConfig::default();
+    if let Some(p) = state.profiles.lock().unwrap().iter().find(|p| cache::ukey(&p.connection_url) == key) {
+        if let Some(n) = p.pool_max {
+            cfg.max_size = n.clamp(1, 50) as usize;
+        }
+        if let Some(s) = p.pool_idle_secs {
+            cfg.idle_timeout = std::time::Duration::from_secs(s.clamp(10, 86_400));
+        }
+    }
+    cfg
+}
+
+#[derive(Deserialize)]
+struct PoolRequest {
+    connection_url: String,
+}
+
+#[derive(Serialize)]
+struct PoolStatusResponse {
+    max_size: usize,
+    in_use: usize,
+    idle: usize,
+    /// 지금까지 새로 연 연결 수 / 풀에서 재사용한 횟수
+    opened: u64,
+    reused: u64,
+    idle_timeout_secs: u64,
+}
+
+/// 접속 하나의 커넥션 풀 상태 (아직 쓰지 않았으면 0)
+async fn pool_status(axum::extract::State(state): axum::extract::State<AppState>, Json(req): Json<PoolRequest>) -> Json<PoolStatusResponse> {
+    let cfg = pool_config(&state, &req.connection_url);
+    let s = state.pool.stats(&req.connection_url);
+    Json(PoolStatusResponse {
+        max_size: s.as_ref().map_or(cfg.max_size, |s| s.max_size),
+        in_use: s.as_ref().map_or(0, |s| s.in_use),
+        idle: s.as_ref().map_or(0, |s| s.idle),
+        opened: s.as_ref().map_or(0, |s| s.opened),
+        reused: s.as_ref().map_or(0, |s| s.reused),
+        idle_timeout_secs: cfg.idle_timeout.as_secs(),
+    })
+}
+
+/// 접속 하나의 풀을 비운다 (유휴 연결 종료, 사용 중인 연결은 끝나면 닫힘)
+async fn pool_close(axum::extract::State(state): axum::extract::State<AppState>, Json(req): Json<PoolRequest>) -> StatusCode {
+    state.pool.close(&req.connection_url);
+    StatusCode::NO_CONTENT
+}
+
 async fn execute_query(
     axum::extract::State(state): axum::extract::State<AppState>,
     Json(payload): Json<ExecuteRequest>,
@@ -656,6 +753,7 @@ async fn execute_query(
                     binder.inline_literals(&t.sql, &t.variables, t.kind)
                 };
                 QueryTarget {
+                    pool: (!payload.no_pool).then(|| pool_config(&state, &t.connection_url)),
                     id: t.id,
                     kind: t.kind,
                     connection_url: t.connection_url,
@@ -681,7 +779,7 @@ async fn execute_query(
     if let (Some(size), [target]) = (payload.fetch_size.filter(|n| *n > 0), query_targets.as_slice()) {
         let size = size.min(1_000_000);
         let executed_sql = executed.get(&target.id).cloned();
-        let outcome = match execute_first_chunk(&state.factory, target, size, cancel_token).await {
+        let outcome = match execute_first_chunk_pooled(&state.factory, Some(&state.pool), target, size, cancel_token).await {
             Ok((data, cursor)) => {
                 let cursor_id = cursor.map(|c| register_cursor(&state, c));
                 OutcomeDto {
@@ -707,7 +805,7 @@ async fn execute_query(
         return Json(ExecutionResponse { outcomes: vec![outcome] });
     }
 
-    let results = ParallelQueryExecutor::execute_parallel(&state.factory, query_targets, cancel_token).await;
+    let results = ParallelQueryExecutor::execute_parallel_pooled(&state.factory, Some(&state.pool), query_targets, cancel_token).await;
 
     let outcomes = results
         .into_iter()
@@ -934,15 +1032,15 @@ async fn grid_apply(
         return apply_error(vec![], "read-only connection: changes cannot be applied");
     }
 
-    let driver = match state.factory.get_driver(req.kind) {
-        Ok(d) => d,
-        Err(e) => return apply_error(vec![], e.to_string()),
-    };
-    let mut conn = match driver.connect(&req.connection_url).await {
+    // 커넥션 풀에서 빌린다. 트랜잭션을 깔끔히 끝내지 못한 연결(롤백/커밋 실패)은 풀에 돌려보내지 않는다
+    let cfg = pool_config(&state, &req.connection_url);
+    let mut pooled = match state.pool.acquire(&state.factory, req.kind, &req.connection_url, &cfg).await {
         Ok(c) => c,
         Err(e) => return apply_error(vec![], e.to_string()),
     };
+    let conn = pooled.conn();
     if let Err(e) = conn.begin_transaction().await {
+        pooled.discard();
         return apply_error(vec![], e.to_string());
     }
 
@@ -951,7 +1049,9 @@ async fn grid_apply(
         match conn.execute_statement(&sql, &[], CancellationToken::new()).await {
             Ok(1) => done.push(ExecutedStatement { sql, affected: 1 }),
             Ok(n) => {
-                let _ = conn.rollback().await;
+                if conn.rollback().await.is_err() {
+                    pooled.discard();
+                }
                 done.push(ExecutedStatement { sql, affected: n });
                 return apply_error(
                     done,
@@ -959,7 +1059,9 @@ async fn grid_apply(
                 );
             }
             Err(e) => {
-                let _ = conn.rollback().await;
+                if conn.rollback().await.is_err() {
+                    pooled.discard();
+                }
                 done.push(ExecutedStatement { sql, affected: 0 });
                 return apply_error(done, format!("{e}. Rolled back."));
             }
@@ -967,6 +1069,8 @@ async fn grid_apply(
     }
 
     if let Err(e) = conn.commit().await {
+        let _ = conn.rollback().await;
+        pooled.discard();
         return apply_error(done, e.to_string());
     }
     Json(GridApplyResponse { statements: done, committed: true, error: None })

@@ -268,6 +268,7 @@ async fn run_query(client: &Client, sql: &str) -> Result<QueryResult, DbError> {
         // SELECT 의 CommandComplete 는 행 수이므로 변경 행 수는 결과 집합이 없을 때만 의미가 있다
         affected_rows: if total_rows == 0 && columns.is_empty() { affected } else { 0 },
         execution_time_ms: start.elapsed().as_millis() as u64,
+        ..Default::default()
     })
 }
 

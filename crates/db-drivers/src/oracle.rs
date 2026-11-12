@@ -523,6 +523,7 @@ mod native {
                 total_rows,
                 affected_rows: 0,
                 execution_time_ms: start.elapsed().as_millis() as u64,
+                ..Default::default()
             })
         } else {
             stmt.execute(&[]).map_err(qerr)?;
@@ -533,6 +534,7 @@ mod native {
                 total_rows: 0,
                 affected_rows: affected,
                 execution_time_ms: start.elapsed().as_millis() as u64,
+                ..Default::default()
             })
         }
     }

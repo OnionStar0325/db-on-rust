@@ -22,6 +22,10 @@ export interface ConnectionProfile {
   group?: string | null;
   /** 공용 캐시 이름 (없으면 이 접속 전용 로컬 캐시) */
   shared_cache?: string | null;
+  /** 커넥션 풀 최대 연결 수 (없으면 기본 5) */
+  pool_max?: number | null;
+  /** 커넥션 풀 유휴 연결 유지 시간(초) (없으면 기본 600) */
+  pool_idle_secs?: number | null;
 }
 
 export interface ColumnMeta {
@@ -47,8 +51,26 @@ export interface QueryResult {
   rows: RowData[];
   total_rows: number;
   affected_rows: number;
+  /** 전체 실행 시간 (연결 확보 + 실행 + 첫 결과 가져오기) */
   execution_time_ms: number;
+  /** 순수 쿼리 수행 시간 (DB 동작 시간: 본 문장 실행 + 결과 가져오기) */
+  db_time_ms?: number;
+  /** 연결을 얻는 데 걸린 시간 (커넥션 풀 재사용 시 거의 0) */
+  connect_time_ms?: number;
 }
+
+/** 커넥션 풀 상태 (접속 하나) */
+export interface PoolStatus {
+  max_size: number;
+  in_use: number;
+  idle: number;
+  opened: number;
+  reused: number;
+  idle_timeout_secs: number;
+}
+
+/** 순수 쿼리 수행 시간 (서버가 주지 않은 이전 응답이면 전체 시간) */
+export const dbTimeOf = (r: QueryResult): number => r.db_time_ms ?? r.execution_time_ms;
 
 export interface OutcomeDto {
   target_id: string;

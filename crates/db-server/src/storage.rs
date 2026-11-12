@@ -199,6 +199,8 @@ fn build_export(state: &AppState, include_passwords: bool) -> serde_json::Value 
                 "cache_schemas": p.cache_schemas,
                 "group": p.group,
                 "shared_cache": p.shared_cache,
+                "pool_max": p.pool_max,
+                "pool_idle_secs": p.pool_idle_secs,
             })
         })
         .collect();

@@ -109,6 +109,14 @@ pub trait DbDriver: Send + Sync {
 - 프로시저/함수 정의 캐시: 처음 열 때 정의를 캐시에 저장하고, 다음에 열 때 DB 정의와 비교한다(줄 끝 공백/CRLF 무시).
   다르면 캐시를 DB 정의로 갱신할지 묻는다(탭에는 항상 DB 정의). 캐시 갱신 시 `LAST_DDL_TIME` 이 바뀐 루틴은 정의를 다시 읽는다.
   DB 를 읽지 못하면 캐시된 정의를 연다.
+- 커넥션 풀 (모든 DB 공통, `crates/db-drivers/src/pool.rs`): 쿼리 실행과 그리드 반영은 접속(URL)별 풀에서 연결을 빌린다.
+  접속 정보에서 최대 연결 수(기본 5)와 유휴 유지 시간(기본 10분)을 지정한다. 30초 넘게 쉰 연결은 빌려주기 전에 ping 으로 확인하고,
+  유휴 시간이 지난 연결은 30초마다 닫는다. 세션을 바꾸는 문장(`BEGIN`/`START TRANSACTION`(Oracle 제외), `SET`, `USE`,
+  `ALTER SESSION`, `PRAGMA`, `LOCK` 등)을 실행했거나, 취소됐거나, 오류 뒤 ping 에 실패한 연결은 풀에 돌려보내지 않는다
+  (풀이 없을 때처럼 실행마다 깨끗한 세션). 행이 남은 커서가 쓰는 연결은 풀에서 떼어 낸다. 접속 테스트는 풀을 거치지 않는다.
+  스키마 캐시 적재(SchemaProvider)는 풀을 쓰지 않는다.
+- 실행 시간: `execution_time_ms` 는 전체(연결 확보 + 실행 + 첫 결과), `db_time_ms` 는 순수 쿼리 수행 시간(본 문장 실행 + 결과 가져오기),
+  `connect_time_ms` 는 연결 확보 시간. Console Output 은 `db_time_ms` 를 표시한다.
 - PL/SQL 실행: `CREATE ... PROCEDURE/FUNCTION/PACKAGE/TRIGGER/TYPE`, `DECLARE`, `BEGIN` 문장은 안의 `;` 로 나누지 않고
   `/` 만 있는 줄에서 끝난다(SQL*Plus 방식). 이런 문장이 있는 스크립트는 SQL 구문 검사를 하지 않는다.
 - 동작: 콘솔은 Auto-Commit, Grid Apply 는 트랜잭션(커밋/롤백), 후행 `;` 는 자동 제거(PL/SQL 블록 제외), 커서는 전용 스레드에서 청크 단위로 읽는다.

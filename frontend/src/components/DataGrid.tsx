@@ -66,6 +66,8 @@ export const DataGrid: React.FC<DataGridProps> = ({
           <span>총 행수: <strong className="text-blue-400 font-mono">{data.total_rows}</strong></span>
           <span>|</span>
           <span>실행시간: <strong className="text-emerald-400 font-mono">{data.execution_time_ms}ms</strong></span>
+          <span>|</span>
+          <span>DB: <strong className="text-sky-400 font-mono">{data.db_time_ms ?? data.execution_time_ms}ms</strong></span>
         </div>
 
         {dirtyCount > 0 && (

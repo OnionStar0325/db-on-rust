@@ -925,6 +925,8 @@ mod tests {
             secret_missing: false,
             group: None,
             shared_cache: shared.map(String::from),
+            pool_max: None,
+            pool_idle_secs: None,
         }
     }
 
@@ -937,6 +939,7 @@ mod tests {
             formatter: Arc::new(db_formatter::SqlFormatter::new(db_formatter::FormatterConfig::default())),
             profiles: Arc::new(Mutex::new(profiles)),
             cache: Arc::new(Mutex::new(HashMap::new())),
+            pool: db_drivers::ConnectionPool::new(),
             cursors: Arc::new(Mutex::new(HashMap::new())),
             store: Some(Arc::new(store)),
             groups: Arc::new(Mutex::new(vec![])),

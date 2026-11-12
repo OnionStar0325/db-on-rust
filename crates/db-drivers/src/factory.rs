@@ -2,14 +2,16 @@ use crate::mssql::MssqlDriver;
 use crate::mysql::MysqlDriver;
 use crate::oracle::OracleDriver;
 use crate::postgres::PostgresDriver;
+use crate::pool::{ConnectionPool, PoolConfig, PooledConnection};
 use crate::sqlite::SqliteDriver;
-use db_core::{BoundValue, DatabaseKind, DbDriver, DbError, QueryResult, RowCursor};
-use std::time::Instant;
+use db_core::{BoundValue, DatabaseKind, DbConnection, DbDriver, DbError, QueryResult, RowCursor};
+use std::time::{Duration, Instant};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
-/// 드라이버 레지스트리 및 팩토리
+/// 드라이버 레지스트리 및 팩토리 (복제해도 드라이버는 공유)
+#[derive(Clone)]
 pub struct DriverFactory {
     drivers: HashMap<DatabaseKind, Arc<dyn DbDriver>>,
 }
@@ -59,6 +61,81 @@ pub struct QueryTarget {
     pub params: Vec<BoundValue>,
     /// 본 쿼리 직전에 같은 세션에서 실행할 문장들 (예: Oracle `EXPLAIN PLAN FOR ...`)
     pub pre: Vec<String>,
+    /// 커넥션 풀 설정. None 이면 풀을 쓰지 않고 새로 연결한다 (접속 테스트, CLI)
+    pub pool: Option<PoolConfig>,
+}
+
+/// 실행에 쓸 연결: 풀에서 빌렸거나 새로 연 것
+enum Checkout {
+    Pooled(PooledConnection),
+    Fresh(Box<dyn DbConnection>),
+}
+
+impl Checkout {
+    fn conn(&mut self) -> &mut dyn DbConnection {
+        match self {
+            Checkout::Pooled(p) => p.conn(),
+            Checkout::Fresh(c) => c.as_mut(),
+        }
+    }
+}
+
+async fn checkout(
+    factory: &DriverFactory,
+    pool: Option<&Arc<ConnectionPool>>,
+    target: &QueryTarget,
+) -> Result<(Checkout, Duration), DbError> {
+    let start = Instant::now();
+    match (pool, &target.pool) {
+        (Some(pool), Some(cfg)) => {
+            let c = pool.acquire(factory, target.kind, &target.connection_url, cfg).await?;
+            let t = c.acquire_time;
+            Ok((Checkout::Pooled(c), t))
+        }
+        _ => {
+            let c = factory.get_driver(target.kind)?.connect(&target.connection_url).await?;
+            Ok((Checkout::Fresh(c), start.elapsed()))
+        }
+    }
+}
+
+/// 세션 상태를 바꾸는 문장인지. 이런 연결은 풀에 돌려보내지 않는다
+/// (풀이 없을 때처럼 문장마다 깨끗한 세션에서 실행되도록: 열린 트랜잭션/세션 설정이 다른 실행에 섞이지 않게).
+pub fn alters_session(kind: DatabaseKind, sql: &str) -> bool {
+    let head: String = sql
+        .trim_start()
+        .chars()
+        .take(40)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let starts = |w: &str| head.starts_with(w) && head[w.len()..].chars().next().is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+    // Oracle 의 BEGIN 은 PL/SQL 블록 (자동 커밋), 다른 DB 의 BEGIN 은 트랜잭션 시작
+    (kind != DatabaseKind::Oracle && starts("begin"))
+        || starts("start")
+        || starts("set")
+        || starts("use")
+        || starts("savepoint")
+        || starts("lock")
+        || head.starts_with("alter session")
+        || head.starts_with("pragma")
+        || head.starts_with("attach")
+        || head.starts_with("detach")
+        || head.starts_with("create temp")
+        || head.starts_with("create global temporary")
+        || head.starts_with("declare global temporary")
+}
+
+/// 실행이 끝난 연결 정리: 세션을 바꿨거나 취소됐거나 오류 후 응답이 없으면 풀에서 버린다
+async fn settle(mut c: Checkout, kind: DatabaseKind, sqls: &[&str], cancelled: bool, failed: bool) {
+    if let Checkout::Pooled(p) = &mut c {
+        let mut drop_it = cancelled || sqls.iter().any(|s| alters_session(kind, s));
+        if !drop_it && failed {
+            drop_it = tokio::time::timeout(Duration::from_secs(5), p.conn().ping()).await.map_or(true, |r| r.is_err());
+        }
+        if drop_it {
+            p.discard();
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -68,42 +145,32 @@ pub struct ExecutionOutcome {
 }
 
 impl ParallelQueryExecutor {
-    /// 여러 대상 DB에 동시에 쿼리를 발송하고 비동기로 결과를 수집
+    /// 여러 대상 DB에 동시에 쿼리를 발송하고 비동기로 결과를 수집 (풀 없이 매번 새로 연결)
     pub async fn execute_parallel(
         factory: &DriverFactory,
+        targets: Vec<QueryTarget>,
+        cancel_token: CancellationToken,
+    ) -> Vec<ExecutionOutcome> {
+        Self::execute_parallel_pooled(factory, None, targets, cancel_token).await
+    }
+
+    /// 여러 대상 DB에 동시에 쿼리를 발송한다. `pool` 과 대상의 풀 설정이 있으면 풀에서 연결을 빌린다.
+    pub async fn execute_parallel_pooled(
+        factory: &DriverFactory,
+        pool: Option<&Arc<ConnectionPool>>,
         targets: Vec<QueryTarget>,
         cancel_token: CancellationToken,
     ) -> Vec<ExecutionOutcome> {
         let mut tasks = Vec::new();
 
         for target in targets {
-            let driver_result = factory.get_driver(target.kind);
             let token = cancel_token.clone();
+            let factory = factory.clone();
+            let pool = pool.cloned();
 
             tasks.push(tokio::spawn(async move {
-                let outcome = match driver_result {
-                    Ok(driver) => match driver.connect(&target.connection_url).await {
-                        Ok(mut conn) => {
-                            let res = match run_pre(conn.as_mut(), &target.pre, &token).await {
-                                Ok(()) => conn.execute_query(&target.sql, &target.params, token).await,
-                                Err(e) => Err(e),
-                            };
-                            ExecutionOutcome {
-                                target_id: target.id,
-                                result: res,
-                            }
-                        }
-                        Err(e) => ExecutionOutcome {
-                            target_id: target.id,
-                            result: Err(e),
-                        },
-                    },
-                    Err(e) => ExecutionOutcome {
-                        target_id: target.id,
-                        result: Err(e),
-                    },
-                };
-                outcome
+                let result = run_one(&factory, pool.as_ref(), &target, token).await;
+                ExecutionOutcome { target_id: target.id, result }
             }));
         }
 
@@ -118,7 +185,33 @@ impl ParallelQueryExecutor {
     }
 }
 
-/// 커서를 열어 첫 `fetch_size` 행만 가져온다.
+/// 대상 하나 실행: 연결 확보 → 선행 문장 → 본 문장. 시간은 전체/DB/연결로 나눠 채운다.
+async fn run_one(
+    factory: &DriverFactory,
+    pool: Option<&Arc<ConnectionPool>>,
+    target: &QueryTarget,
+    token: CancellationToken,
+) -> Result<QueryResult, DbError> {
+    let start = Instant::now();
+    let (mut c, connect_time) = checkout(factory, pool, target).await?;
+    let result = async {
+        run_pre(c.conn(), &target.pre, &token).await?;
+        let db_start = Instant::now();
+        let mut r = c.conn().execute_query(&target.sql, &target.params, token.clone()).await?;
+        r.db_time_ms = db_start.elapsed().as_millis() as u64;
+        Ok::<_, DbError>(r)
+    }
+    .await;
+    let sqls: Vec<&str> = target.pre.iter().map(String::as_str).chain(std::iter::once(target.sql.as_str())).collect();
+    settle(c, target.kind, &sqls, token.is_cancelled(), result.is_err()).await;
+    result.map(|mut r| {
+        r.connect_time_ms = connect_time.as_millis() as u64;
+        r.execution_time_ms = start.elapsed().as_millis() as u64;
+        r
+    })
+}
+
+/// 커서를 열어 첫 `fetch_size` 행만 가져온다 (풀 없이 새로 연결).
 /// 남은 행이 있으면 열려 있는 커서를 함께 돌려주고, 모두 읽었으면 `None` 이다.
 pub async fn execute_first_chunk(
     factory: &DriverFactory,
@@ -126,21 +219,69 @@ pub async fn execute_first_chunk(
     fetch_size: usize,
     cancel_token: CancellationToken,
 ) -> Result<(QueryResult, Option<Box<dyn RowCursor>>), DbError> {
+    execute_first_chunk_pooled(factory, None, target, fetch_size, cancel_token).await
+}
+
+/// 커서를 열어 첫 `fetch_size` 행만 가져온다. 풀이 있으면 연결을 빌리고,
+/// 커서가 남으면(행이 더 있음) 그 연결은 커서가 계속 쓰므로 풀에서 떼어 낸다.
+pub async fn execute_first_chunk_pooled(
+    factory: &DriverFactory,
+    pool: Option<&Arc<ConnectionPool>>,
+    target: &QueryTarget,
+    fetch_size: usize,
+    cancel_token: CancellationToken,
+) -> Result<(QueryResult, Option<Box<dyn RowCursor>>), DbError> {
     let start = Instant::now();
-    let driver = factory.get_driver(target.kind)?;
-    let mut conn = driver.connect(&target.connection_url).await?;
-    run_pre(conn.as_mut(), &target.pre, &cancel_token).await?;
-    let mut cursor = conn.open_cursor(&target.sql, &target.params, cancel_token).await?;
-    let (rows, done) = cursor.fetch(fetch_size).await?;
+    let (mut c, connect_time) = checkout(factory, pool, target).await?;
+    let opened = async {
+        run_pre(c.conn(), &target.pre, &cancel_token).await?;
+        let db_start = Instant::now();
+        let mut cursor = c.conn().open_cursor(&target.sql, &target.params, cancel_token.clone()).await?;
+        let (rows, done) = cursor.fetch(fetch_size).await?;
+        Ok::<_, DbError>((cursor, rows, done, db_start.elapsed()))
+    }
+    .await;
+
+    let sqls: Vec<&str> = target.pre.iter().map(String::as_str).chain(std::iter::once(target.sql.as_str())).collect();
+    let (cursor, rows, done, db_time) = match opened {
+        Ok(v) => v,
+        Err(e) => {
+            settle(c, target.kind, &sqls, cancel_token.is_cancelled(), true).await;
+            return Err(e);
+        }
+    };
+    let columns = cursor.columns().to_vec();
+    if done {
+        // 끝난 커서를 먼저 닫고 연결을 돌려준다
+        drop(cursor);
+        settle(c, target.kind, &sqls, cancel_token.is_cancelled(), false).await;
+        let result = QueryResult {
+            columns,
+            total_rows: rows.len(),
+            rows,
+            affected_rows: 0,
+            execution_time_ms: start.elapsed().as_millis() as u64,
+            db_time_ms: db_time.as_millis() as u64,
+            connect_time_ms: connect_time.as_millis() as u64,
+        };
+        return Ok((result, None));
+    }
+    // 커서가 연결(세션)을 계속 쓴다: 풀에서 떼어 내 다른 실행과 섞이지 않게 (커서가 닫히면 연결도 닫힘)
+    match c {
+        Checkout::Pooled(p) => drop(p.detach()),
+        Checkout::Fresh(conn) => drop(conn),
+    }
 
     let result = QueryResult {
-        columns: cursor.columns().to_vec(),
+        columns,
         total_rows: rows.len(),
         rows,
         affected_rows: 0,
         execution_time_ms: start.elapsed().as_millis() as u64,
+        db_time_ms: db_time.as_millis() as u64,
+        connect_time_ms: connect_time.as_millis() as u64,
     };
-    Ok((result, if done { None } else { Some(cursor) }))
+    Ok((result, Some(cursor)))
 }
 
 /// 선행 문장들을 같은 연결에서 순서대로 실행한다.
@@ -153,4 +294,34 @@ async fn run_pre(
         conn.execute_statement(stmt, &[], cancel.clone()).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_altering_statements_are_not_returned_to_the_pool() {
+        use DatabaseKind::*;
+        for (kind, sql) in [
+            (Postgres, "BEGIN"),
+            (Mysql, "START TRANSACTION"),
+            (Postgres, "SET search_path TO hr"),
+            (Mysql, "use shop"),
+            (Oracle, "ALTER SESSION SET CURRENT_SCHEMA = HR"),
+            (Sqlite, "PRAGMA foreign_keys = ON"),
+            (Postgres, "  lock table t in exclusive mode"),
+        ] {
+            assert!(alters_session(kind, sql), "{kind:?}: {sql}");
+        }
+        for (kind, sql) in [
+            (Oracle, "BEGIN NULL; END;"), // PL/SQL 블록 (자동 커밋)
+            (Postgres, "SELECT * FROM settings"),
+            (Postgres, "UPDATE users SET a = 1"),
+            (Mysql, "SELECT user_settings FROM t"),
+            (Oracle, "beginning_balance"), // 단어 일부는 아님
+        ] {
+            assert!(!alters_session(kind, sql), "{kind:?}: {sql}");
+        }
+    }
 }

@@ -2,10 +2,15 @@ pub mod factory;
 pub mod mssql;
 pub mod mysql;
 pub mod oracle;
+pub mod pool;
 pub mod postgres;
 pub mod sqlite;
 
-pub use factory::{execute_first_chunk, DriverFactory, ExecutionOutcome, ParallelQueryExecutor, QueryTarget};
+pub use factory::{
+    alters_session, execute_first_chunk, execute_first_chunk_pooled, DriverFactory, ExecutionOutcome, ParallelQueryExecutor,
+    QueryTarget,
+};
+pub use pool::{ConnectionPool, PoolConfig, PoolStats, PooledConnection};
 pub use mssql::MssqlDriver;
 pub use mysql::MysqlDriver;
 pub use oracle::OracleDriver;

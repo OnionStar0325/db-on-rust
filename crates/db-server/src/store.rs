@@ -169,6 +169,10 @@ struct PersistedProfile {
     /// 공용 캐시 이름
     #[serde(default)]
     shared_cache: Option<String>,
+    #[serde(default)]
+    pool_max: Option<u32>,
+    #[serde(default)]
+    pool_idle_secs: Option<u64>,
     /// 비밀번호가 자격 증명 저장소에 있는지
     #[serde(default)]
     has_secret: bool,
@@ -344,6 +348,8 @@ impl Store {
                     secret_missing: missing,
                     group: p.group,
                     shared_cache: p.shared_cache,
+                    pool_max: p.pool_max,
+                    pool_idle_secs: p.pool_idle_secs,
                 }
             })
             .collect())
@@ -377,6 +383,8 @@ impl Store {
                 cache_schemas: p.cache_schemas.clone(),
                 group: p.group.clone(),
                 shared_cache: p.shared_cache.clone(),
+                pool_max: p.pool_max,
+                pool_idle_secs: p.pool_idle_secs,
                 has_secret,
             });
         }
@@ -530,6 +538,8 @@ mod tests {
             read_only: true,
             cache_schemas: vec!["HR".into()],
             shared_cache: None,
+            pool_max: Some(3),
+            pool_idle_secs: None,
             secret_missing: false,
             group: Some("Prod".into()),
         }

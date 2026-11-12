@@ -96,13 +96,20 @@ pub struct RowData {
 }
 
 /// 쿼리 실행 결과
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct QueryResult {
     pub columns: Vec<ColumnMeta>,
     pub rows: Vec<RowData>,
     pub total_rows: usize,
     pub affected_rows: u64,
+    /// 전체 실행 시간: 연결 확보 + 선행 문장 + 쿼리 실행 + 첫 결과 가져오기
     pub execution_time_ms: u64,
+    /// 순수 쿼리 수행 시간 (DB 동작 시간): 본 문장 실행 + 결과(첫 청크) 가져오기. 연결 확보 시간은 빠진다
+    #[serde(default)]
+    pub db_time_ms: u64,
+    /// 연결을 얻는 데 걸린 시간 (풀에서 재사용하면 거의 0, 새로 연결하면 접속 시간)
+    #[serde(default)]
+    pub connect_time_ms: u64,
 }
 
 /// 테이블 메타데이터

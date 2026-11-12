@@ -18,7 +18,7 @@ import { comboFromEvent } from './settings/keymap';
 import { isMutating, isUnboundedWrite, splitStatements, statementAtOffset } from './utils/sqlStatements';
 import { dbKindFromUrl } from './utils/dbKind';
 import { LayoutItem } from './utils/groups';
-import { ConnectionProfile, QueryResult, DataValue, DatabaseKind, RowDiff, CellDiff, GridContext, ConsoleEntry, RecordField, SelectedCell, MultiDbRun, MultiDbResult } from './types';
+import { ConnectionProfile, QueryResult, DataValue, DatabaseKind, RowDiff, CellDiff, GridContext, ConsoleEntry, RecordField, SelectedCell, MultiDbRun, MultiDbResult, PoolStatus, dbTimeOf } from './types';
 import { valuesEqual } from './utils/dataValue';
 import { TabBar, TabItem } from './components/TabBar';
 import { TabSwitcher } from './components/TabSwitcher';
@@ -87,6 +87,7 @@ export default function App() {
   // 스키마 캐시 관리 창 / 캐시 변경 알림 (사이드바 트리 갱신용)
   const [cacheModalOpen, setCacheModalOpen] = useState(false);
   const [cacheVersion, setCacheVersion] = useState(0);
+  const [poolStatus, setPoolStatus] = useState<PoolStatus | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [gridContext, setGridContext] = useState<GridContext | null>(null);
   // 서버 커서 상태 (결과에 더 가져올 행이 있을 때)
@@ -267,6 +268,8 @@ export default function App() {
         cache_schemas: list,
         group: currentConnection.group ?? '',
         shared_cache: currentConnection.shared_cache ?? '',
+        pool_max: currentConnection.pool_max ?? null,
+        pool_idle_secs: currentConnection.pool_idle_secs ?? null,
       },
       currentConnection.id,
     );
@@ -292,7 +295,8 @@ export default function App() {
       const res = await fetch('/api/query/execute', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ targets: [{ id: 'test', kind, connection_url: url, sql }] }),
+        // 접속 테스트는 커넥션 풀을 거치지 않고 실제로 새로 연결해 본다
+        body: JSON.stringify({ targets: [{ id: 'test', kind, connection_url: url, sql }], no_pool: true }),
       });
       if (!res.ok) return t('ds.errServer', { status: res.status });
       const data = await res.json();
@@ -531,7 +535,8 @@ export default function App() {
             log({
               kind: 'query',
               sql: executedSql,
-              ms: first.data.execution_time_ms,
+              // Console Output 에는 순수 쿼리 수행 시간 (DB 동작 시간)
+              ms: dbTimeOf(first.data),
               rows: first.data.total_rows,
               affected: first.data.affected_rows,
             });
@@ -846,6 +851,23 @@ export default function App() {
     const timer = setTimeout(() => persistNowRef.current(), 300);
     return () => clearTimeout(timer);
   }, [tabs, activeTabId, sql, currentConnection]);
+  // 커넥션 풀 상태 (상태 표시줄): 접속이 바뀌거나 실행이 끝날 때 갱신
+  useEffect(() => {
+    if (!currentConnection || isRunning) return;
+    let alive = true;
+    fetch('/api/pool/status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ connection_url: currentConnection.connection_url }),
+    })
+      .then((r) => (r.ok ? (r.json() as Promise<PoolStatus>) : null))
+      .then((p) => alive && setPoolStatus(p))
+      .catch(() => alive && setPoolStatus(null));
+    return () => {
+      alive = false;
+    };
+  }, [currentConnection?.connection_url, isRunning, queryResult]);
+
   // 입력 디바운스 중에 창을 닫아도 마지막 입력을 잃지 않도록
   // (데스크톱 앱 종료 시 서버로 보내기 직전에도 최신 탭 상태를 반영)
   useEffect(() => onBeforeFlush(() => persistNowRef.current()), []);
@@ -936,7 +958,7 @@ export default function App() {
       results.forEach((r) => {
         const executed = outcomes.find((x) => x.target_id === r.connectionId)?.executed_sql ?? text;
         if (r.success && r.data) {
-          log({ kind: 'query', sql: `-- [${r.connectionName}]\n${executed}`, ms: r.data.execution_time_ms, rows: r.data.total_rows, affected: r.data.affected_rows });
+          log({ kind: 'query', sql: `-- [${r.connectionName}]\n${executed}`, ms: dbTimeOf(r.data), rows: r.data.total_rows, affected: r.data.affected_rows });
         } else {
           log({ kind: 'error', sql: `-- [${r.connectionName}]\n${executed}`, error: r.error ?? '' });
         }
@@ -1368,6 +1390,7 @@ export default function App() {
         dirtyCount={dirtyCount}
         eol={sql.includes('\r\n') ? 'CRLF' : 'LF'}
         hasMore={fetchInfo.hasMore}
+        pool={poolStatus}
       />
 
       {/* 팝업 모달들 */}

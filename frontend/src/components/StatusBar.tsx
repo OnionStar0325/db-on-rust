@@ -1,6 +1,6 @@
 import React from 'react';
 import { Database, ShieldCheck, Clock, Layers } from 'lucide-react';
-import { ConnectionProfile, QueryResult } from '../types';
+import { ConnectionProfile, PoolStatus, QueryResult, dbTimeOf } from '../types';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { useI18n } from '../i18n';
 
@@ -12,6 +12,8 @@ interface StatusBarProps {
   hasMore?: boolean;
   /** 에디터 내용의 줄바꿈 방식 */
   eol: 'LF' | 'CRLF';
+  /** 현재 접속의 커넥션 풀 상태 */
+  pool?: PoolStatus | null;
 }
 
 export const StatusBar: React.FC<StatusBarProps> = ({
@@ -20,6 +22,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   dirtyCount,
   hasMore = false,
   eol,
+  pool = null,
 }) => {
   const { t } = useI18n();
   const primaryColor = currentConnection?.environment.primary_color || '#3574f0';
@@ -65,9 +68,20 @@ export const StatusBar: React.FC<StatusBarProps> = ({
         {queryResult && (
           <div className="flex items-center space-x-1 text-jb-text">
             <Clock className="w-3 h-3 text-jb-muted" />
-            <span>{queryResult.execution_time_ms} ms</span>
+            <span title={t('bottom.timeTitle', { total: queryResult.execution_time_ms, db: dbTimeOf(queryResult), connect: queryResult.connect_time_ms ?? 0 })}>
+              {queryResult.execution_time_ms} ms · {t('bottom.dbTime')} {dbTimeOf(queryResult)} ms
+            </span>
             <span>{t(hasMore ? 'status.rowsMore' : 'status.rows', { n: queryResult.total_rows })}</span>
           </div>
+        )}
+
+        {pool && (
+          <span
+            className="text-jb-muted"
+            title={t('status.poolTitle', { inUse: pool.in_use, idle: pool.idle, max: pool.max_size, opened: pool.opened, reused: pool.reused, idleMin: Math.round(pool.idle_timeout_secs / 60) })}
+          >
+            {t('status.pool', { open: pool.in_use + pool.idle, max: pool.max_size })}
+          </span>
         )}
 
         <LanguageSwitcher />

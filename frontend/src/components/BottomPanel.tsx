@@ -11,7 +11,7 @@ import {
   Layers,
   AlertCircle
 } from 'lucide-react';
-import { QueryResult, DataValue, ConsoleEntry, RecordField, MultiDbRun } from '../types';
+import { QueryResult, DataValue, ConsoleEntry, RecordField, MultiDbRun, dbTimeOf } from '../types';
 import { ResultGrid } from './ResultGrid';
 import { useI18n } from '../i18n';
 import { useMessage } from './MessageDialog';
@@ -182,7 +182,13 @@ export const BottomPanel = React.memo(function BottomPanel({
           <div className="flex items-center space-x-3 text-[11px] text-jb-muted font-mono">
             <span>{t('bottom.rows')}: <strong className="text-jb-text">{shownData.total_rows}{shownHasMore ? '+' : ''}</strong></span>
             <span>|</span>
-            <span>{t('bottom.time')}: <strong className="text-jb-success">{shownData.execution_time_ms}ms</strong></span>
+            <span title={t('bottom.timeTitle', { total: shownData.execution_time_ms, db: dbTimeOf(shownData), connect: shownData.connect_time_ms ?? 0 })}>
+              {t('bottom.time')}: <strong className="text-jb-success">{shownData.execution_time_ms}ms</strong>
+            </span>
+            <span>|</span>
+            <span title={t('bottom.dbTimeTitle')}>
+              {t('bottom.dbTime')}: <strong className="text-jb-accent">{dbTimeOf(shownData)}ms</strong>
+            </span>
           </div>
         )}
       </div>

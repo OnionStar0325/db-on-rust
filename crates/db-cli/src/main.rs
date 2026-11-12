@@ -120,6 +120,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             sql: "SELECT version()".to_string(),
             params: vec![],
             pre: vec![],
+            pool: None,
         },
         QueryTarget {
             id: "conn-mysql".to_string(),
@@ -128,6 +129,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             sql: "SELECT version()".to_string(),
             params: vec![],
             pre: vec![],
+            pool: None,
         },
         QueryTarget {
             id: "conn-oracle".to_string(),
@@ -136,6 +138,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             sql: "SELECT banner FROM v$version".to_string(),
             params: vec![],
             pre: vec![],
+            pool: None,
         },
     ];
 

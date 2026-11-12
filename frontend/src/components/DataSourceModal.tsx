@@ -19,6 +19,10 @@ export interface DataSourceInput {
   cache_schemas: string[];
   /** 공용 캐시 이름 (빈 문자열이면 로컬 캐시) */
   shared_cache: string;
+  /** 커넥션 풀 최대 연결 수 (null = 기본) */
+  pool_max: number | null;
+  /** 커넥션 풀 유휴 시간(초) (null = 기본) */
+  pool_idle_secs: number | null;
   /** 그룹 이름 (빈 문자열이면 미분류) */
   group: string;
 }
@@ -58,6 +62,10 @@ interface FormState {
   cacheSchemas: string;
   /** 공용 캐시 이름 (비우면 로컬 캐시) */
   sharedCache: string;
+  /** 커넥션 풀 최대 연결 수 (빈 문자열 = 기본) */
+  poolMax: string;
+  /** 커넥션 풀 유휴 시간(분) (빈 문자열 = 기본) */
+  poolIdleMin: string;
   group: string;
   /** Oracle 접속 정보 입력 방법: Connection String(호스트/포트/서비스) 또는 TNS(tnsnames.ora 위치 + 별칭) */
   oracleMethod: 'connstr' | 'tns';
@@ -82,6 +90,8 @@ const emptyForm = (type: DbType = 'postgres'): FormState => ({
   readOnly: false,
   cacheSchemas: '',
   sharedCache: '',
+  poolMax: '',
+  poolIdleMin: '',
   group: '',
   oracleMethod: 'connstr',
   tnsAdmin: '',
@@ -150,6 +160,8 @@ const formFromProfile = (p: ConnectionProfile): FormState => {
     readOnly: p.read_only,
     cacheSchemas: (p.cache_schemas ?? []).join(', '),
     sharedCache: p.shared_cache ?? '',
+    poolMax: p.pool_max ? String(p.pool_max) : '',
+    poolIdleMin: p.pool_idle_secs ? String(Math.round(p.pool_idle_secs / 60)) : '',
     group: p.group ?? '',
   };
 };
@@ -247,6 +259,8 @@ export const DataSourceModal: React.FC<Props> = ({
     read_only: form.readOnly,
     cache_schemas: form.cacheSchemas.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean),
     shared_cache: form.sharedCache.trim(),
+    pool_max: parseInt(form.poolMax, 10) > 0 ? Math.min(parseInt(form.poolMax, 10), 50) : null,
+    pool_idle_secs: parseFloat(form.poolIdleMin) > 0 ? Math.round(parseFloat(form.poolIdleMin) * 60) : null,
     group: form.group.trim(),
   });
 
@@ -289,7 +303,7 @@ export const DataSourceModal: React.FC<Props> = ({
 
   const handleDuplicate = async (p: ConnectionProfile) => {
     const res = await onSave(
-      { name: `${p.name} ${t('ds.copySuffix')}`, level: typeof p.environment.level === 'string' ? p.environment.level : p.environment.level.custom, connection_url: p.connection_url, read_only: p.read_only, cache_schemas: p.cache_schemas ?? [], group: p.group ?? '', shared_cache: p.shared_cache ?? '' },
+      { name: `${p.name} ${t('ds.copySuffix')}`, level: typeof p.environment.level === 'string' ? p.environment.level : p.environment.level.custom, connection_url: p.connection_url, read_only: p.read_only, cache_schemas: p.cache_schemas ?? [], group: p.group ?? '', shared_cache: p.shared_cache ?? '', pool_max: p.pool_max ?? null, pool_idle_secs: p.pool_idle_secs ?? null },
       null,
     );
     if (typeof res !== 'string') select(res);
@@ -661,6 +675,36 @@ export const DataSourceModal: React.FC<Props> = ({
                     ))}
                   </datalist>
                   <p className="mt-1 text-[10px] text-jb-muted leading-relaxed">{t('ds.sharedCacheHint')}</p>
+                </div>
+                <div>
+                  <label className={labelCls}>{t('ds.pool')}</label>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="flex items-center space-x-1.5">
+                      <input
+                        type="number"
+                        min={1}
+                        max={50}
+                        value={form.poolMax}
+                        onChange={(e) => set('poolMax', e.target.value)}
+                        className={inputCls}
+                        placeholder="5"
+                      />
+                      <span className="shrink-0 text-[10px] text-jb-muted">{t('ds.poolMax')}</span>
+                    </div>
+                    <div className="flex items-center space-x-1.5">
+                      <input
+                        type="number"
+                        min={1}
+                        max={1440}
+                        value={form.poolIdleMin}
+                        onChange={(e) => set('poolIdleMin', e.target.value)}
+                        className={inputCls}
+                        placeholder="10"
+                      />
+                      <span className="shrink-0 text-[10px] text-jb-muted">{t('ds.poolIdle')}</span>
+                    </div>
+                  </div>
+                  <p className="mt-1 text-[10px] text-jb-muted leading-relaxed">{t('ds.poolHint')}</p>
                 </div>
                 <div className="flex items-center justify-between">
                   <div className="flex items-center space-x-1.5">

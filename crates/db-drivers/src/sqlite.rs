@@ -199,6 +199,7 @@ impl DbConnection for SqliteConnection {
                 total_rows,
                 affected_rows: 0,
                 execution_time_ms: elapsed,
+                ..Default::default()
             })
         })
         .await
@@ -349,7 +350,8 @@ impl DbConnection for SqliteConnection {
         let conn_arc = Arc::clone(&self.conn);
         task::spawn_blocking(move || {
             let conn = conn_arc.lock().map_err(|e| DbError::Other(e.to_string()))?;
-            conn.execute("SELECT 1;", [])
+            // 결과 행이 있는 문장은 execute 가 아니라 query_row 로 (execute 는 "Execute returned results" 오류)
+            conn.query_row("SELECT 1", [], |_| Ok(()))
                 .map_err(|e| DbError::ConnectionError(e.to_string()))?;
             Ok(())
         })

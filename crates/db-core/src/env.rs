@@ -89,4 +89,10 @@ pub struct ConnectionProfile {
     /// 그 안에서 스키마 이름이 같은 캐시 정보를 함께 참조한다.
     #[serde(default)]
     pub shared_cache: Option<String>,
+    /// 커넥션 풀 최대 연결 수 (None = 기본 5)
+    #[serde(default)]
+    pub pool_max: Option<u32>,
+    /// 유휴 연결을 닫기까지의 시간(초) (None = 기본 600)
+    #[serde(default)]
+    pub pool_idle_secs: Option<u64>,
 }
