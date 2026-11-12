@@ -3,9 +3,12 @@
 //! - 키는 접속 URL(비밀번호 포함) 하나. 접속 정보마다 최대 개수/유휴 시간을 따로 줄 수 있다 ([`PoolConfig`]).
 //! - 빌린 연결([`PooledConnection`])은 drop 될 때 풀로 돌아간다. 상태가 의심스러운 연결은 `discard()` 로 버린다.
 //! - 오래 쉬던 연결은 빌려줄 때 `ping` 으로 확인하고, 유휴 시간을 넘긴 연결은 닫는다(`prune_idle`).
-//! - 남은 커서가 연결을 계속 쓰는 경우에는 `detach()` 로 풀에서 떼어 낸다 (커서가 끝나면 닫힘).
+//! - 행이 남은 커서가 연결을 계속 쓰는 경우 `into_cursor()` 로 커서에 연결을 맡긴다. 커서가 닫히면(다 읽었거나,
+//!   다음 실행으로 버려지거나) 연결은 풀로 돌아온다. 커서가 쥔 연결은 풀 자리(최대 개수)를 차지하지 않으므로
+//!   가져오는 중인 결과가 있어도 다른 실행은 계속 풀을 쓴다.
 
-use db_core::{DatabaseKind, DbConnection, DbError};
+use async_trait::async_trait;
+use db_core::{ColumnMeta, DatabaseKind, DbConnection, DbError, RowCursor, RowData};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -48,6 +51,8 @@ struct Slot {
     max: usize,
     idle_timeout: Duration,
     in_use: usize,
+    /// 열린 커서가 쥐고 있는 연결 수 (풀 자리는 차지하지 않음)
+    fetching: usize,
     /// 지금까지 새로 연 연결 수 (재사용 효과 확인용)
     opened: u64,
     /// 풀에서 꺼내 재사용한 횟수
@@ -62,6 +67,7 @@ impl Slot {
             max: cfg.max_size.max(1),
             idle_timeout: cfg.idle_timeout,
             in_use: 0,
+            fetching: 0,
             opened: 0,
             reused: 0,
         }
@@ -74,6 +80,8 @@ pub struct PoolStats {
     pub max_size: usize,
     pub in_use: usize,
     pub idle: usize,
+    /// 열린 커서(가져오는 중인 결과)가 쥐고 있는 연결
+    pub fetching: usize,
     pub opened: u64,
     pub reused: u64,
 }
@@ -90,6 +98,8 @@ pub struct PooledConnection {
     pool: Arc<ConnectionPool>,
     _permit: Option<OwnedSemaphorePermit>,
     keep: bool,
+    /// into_cursor 로 연결을 커서에 넘겼는지
+    handed_over: bool,
     /// 유휴 연결을 재사용했는지 (false 면 새로 연결)
     pub reused: bool,
     /// 연결을 얻는 데 걸린 시간 (대기 + 확인 + 새 연결)
@@ -111,11 +121,99 @@ impl PooledConnection {
         self.keep = false;
         self.conn.take().expect("connection present until drop")
     }
+
+    /// 행이 남은 커서에 이 연결을 맡긴다. 풀 자리(permit)는 바로 돌려주고, 커서가 닫힐 때 연결이 풀로 돌아온다.
+    /// `clean_if_partial`: 끝까지 읽지 않고 닫아도 세션이 깨끗한 드라이버인지 (아니면 다 읽었을 때만 재사용)
+    pub fn into_cursor(mut self, cursor: Box<dyn RowCursor>, clean_if_partial: bool) -> Box<dyn RowCursor> {
+        let conn = self.conn.take().expect("connection present until drop");
+        let keep = self.keep;
+        {
+            let mut slots = self.pool.slots.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(slot) = slots.get_mut(&self.key) {
+                slot.in_use = slot.in_use.saturating_sub(1);
+                slot.fetching += 1;
+            }
+        }
+        // 이 뒤의 drop 은 permit 만 반납한다 (집계는 위에서 fetching 으로 옮김)
+        self.handed_over = true;
+        let key = self.key.clone();
+        let pool = Arc::clone(&self.pool);
+        drop(self);
+        Box::new(PooledCursor {
+            cursor: Some(cursor),
+            conn: Some(conn),
+            key,
+            pool,
+            keep,
+            finished: false,
+            clean_if_partial,
+        })
+    }
+}
+
+/// 연결을 쥐고 있는 커서. 닫히면(drop) 커서를 먼저 닫고 연결을 풀로 돌려준다.
+struct PooledCursor {
+    cursor: Option<Box<dyn RowCursor>>,
+    conn: Option<Box<dyn DbConnection>>,
+    key: String,
+    pool: Arc<ConnectionPool>,
+    keep: bool,
+    finished: bool,
+    clean_if_partial: bool,
+}
+
+#[async_trait]
+impl RowCursor for PooledCursor {
+    fn columns(&self) -> &[ColumnMeta] {
+        self.cursor.as_ref().map(|c| c.columns()).unwrap_or(&[])
+    }
+
+    async fn fetch(&mut self, n: usize) -> Result<(Vec<RowData>, bool), DbError> {
+        let cursor = self.cursor.as_mut().ok_or_else(|| DbError::Other("cursor closed".into()))?;
+        match cursor.fetch(n).await {
+            Ok((rows, done)) => {
+                self.finished |= done;
+                Ok((rows, done))
+            }
+            Err(e) => {
+                self.keep = false; // 가져오다 실패한 세션은 재사용하지 않는다
+                Err(e)
+            }
+        }
+    }
+}
+
+impl Drop for PooledCursor {
+    fn drop(&mut self) {
+        // 커서(문장/스트림)를 먼저 닫아야 연결을 다른 실행에 줄 수 있다
+        drop(self.cursor.take());
+        let conn = self.conn.take();
+        let keep = self.keep && (self.finished || self.clean_if_partial);
+        let mut closing = None;
+        {
+            let mut slots = self.pool.slots.lock().unwrap_or_else(|e| e.into_inner());
+            match slots.get_mut(&self.key) {
+                Some(slot) => {
+                    slot.fetching = slot.fetching.saturating_sub(1);
+                    match conn {
+                        // 유휴 연결은 최대 개수까지만 보관
+                        Some(c) if keep && slot.idle.len() < slot.max => slot.idle.push(Idle { conn: c, since: Instant::now() }),
+                        other => closing = other,
+                    }
+                }
+                None => closing = conn,
+            }
+        }
+        drop(closing);
+    }
 }
 
 impl Drop for PooledConnection {
     fn drop(&mut self) {
         let conn = self.conn.take();
+        if conn.is_none() && self.handed_over {
+            return; // into_cursor 로 커서에 넘김: 집계는 이미 옮겼다 (permit 만 반납됨)
+        }
         let mut closing = None;
         {
             let mut slots = self.pool.slots.lock().unwrap_or_else(|e| e.into_inner());
@@ -207,6 +305,7 @@ impl ConnectionPool {
             pool: Arc::clone(self),
             _permit: Some(permit),
             keep: true,
+            handed_over: false,
             reused,
             acquire_time: start.elapsed(),
         }
@@ -255,6 +354,7 @@ impl ConnectionPool {
             max_size: s.max,
             in_use: s.in_use,
             idle: s.idle.len(),
+            fetching: s.fetching,
             opened: s.opened,
             reused: s.reused,
         })
@@ -266,7 +366,7 @@ impl ConnectionPool {
         slots
             .iter()
             .map(|(k, s)| {
-                (k.clone(), PoolStats { max_size: s.max, in_use: s.in_use, idle: s.idle.len(), opened: s.opened, reused: s.reused })
+                (k.clone(), PoolStats { max_size: s.max, in_use: s.in_use, idle: s.idle.len(), fetching: s.fetching, opened: s.opened, reused: s.reused })
             })
             .collect()
     }
@@ -348,6 +448,65 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         drop(a);
         assert!(waiter.await.unwrap().unwrap(), "waiter gets the returned connection");
+    }
+
+    struct Rows(usize, Vec<ColumnMeta>);
+
+    #[async_trait]
+    impl RowCursor for Rows {
+        fn columns(&self) -> &[ColumnMeta] {
+            &self.1
+        }
+        async fn fetch(&mut self, n: usize) -> Result<(Vec<RowData>, bool), DbError> {
+            let take = n.min(self.0);
+            self.0 -= take;
+            Ok(((0..take).map(|_| RowData { values: vec![] }).collect(), self.0 == 0))
+        }
+    }
+
+    #[tokio::test]
+    async fn cursor_holds_connection_without_a_slot_and_returns_it_on_close() {
+        let pool = ConnectionPool::new();
+        let factory = DriverFactory::new();
+        let url = sqlite_url("cursor");
+        let c = pool.acquire(&factory, DatabaseKind::Sqlite, &url, &cfg(1)).await.unwrap();
+        let cursor = c.into_cursor(Box::new(Rows(10, vec![])), true);
+        let s = pool.stats(&url).unwrap();
+        assert_eq!((s.in_use, s.fetching, s.idle), (0, 1, 0));
+        // 가져오는 중인 결과가 있어도 (max 1) 다른 실행이 풀을 쓴다
+        let other = pool.acquire(&factory, DatabaseKind::Sqlite, &url, &cfg(1)).await.unwrap();
+        assert!(!other.reused);
+        drop(other);
+        // 커서를 닫으면 연결이 돌아오지만, 유휴 최대(1)를 넘으면 닫는다
+        drop(cursor);
+        let s = pool.stats(&url).unwrap();
+        assert_eq!((s.in_use, s.fetching, s.idle), (0, 0, 1));
+    }
+
+    #[tokio::test]
+    async fn partially_read_cursor_is_reused_only_when_the_driver_is_clean() {
+        let pool = ConnectionPool::new();
+        let factory = DriverFactory::new();
+        let url = sqlite_url("partial");
+        // 끝까지 읽지 않음 + 깨끗하지 않은 드라이버(예: Postgres 트랜잭션 커서) → 닫음
+        let c = pool.acquire(&factory, DatabaseKind::Sqlite, &url, &cfg(3)).await.unwrap();
+        let mut cur = c.into_cursor(Box::new(Rows(10, vec![])), false);
+        cur.fetch(3).await.unwrap();
+        drop(cur);
+        assert_eq!(pool.stats(&url).unwrap().idle, 0);
+        // 끝까지 읽으면 재사용
+        let c = pool.acquire(&factory, DatabaseKind::Sqlite, &url, &cfg(3)).await.unwrap();
+        let mut cur = c.into_cursor(Box::new(Rows(5, vec![])), false);
+        assert!(cur.fetch(10).await.unwrap().1);
+        drop(cur);
+        assert_eq!(pool.stats(&url).unwrap().idle, 1);
+        // 깨끗한 드라이버(Oracle/SQLite)는 중간에 닫아도 재사용
+        let c = pool.acquire(&factory, DatabaseKind::Sqlite, &url, &cfg(3)).await.unwrap();
+        assert!(c.reused);
+        let mut cur = c.into_cursor(Box::new(Rows(10, vec![])), true);
+        cur.fetch(3).await.unwrap();
+        drop(cur);
+        assert_eq!(pool.stats(&url).unwrap().idle, 1);
     }
 
     #[tokio::test]

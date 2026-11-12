@@ -42,7 +42,7 @@ export const ko = {
   'bottom.dbTimeTitle': '순수 쿼리 수행 시간 (DB 동작 시간): 문장 실행 + 결과 가져오기. 연결 확보 시간은 제외',
   'bottom.timeTitle': '전체 {total}ms = 연결 {connect}ms + DB {db}ms + 기타(선행 문장/변환)',
   'status.pool': '풀 {open}/{max}',
-  'status.poolTitle': '커넥션 풀: 사용 중 {inUse} · 유휴 {idle} · 최대 {max}\n새로 연 연결 {opened} · 재사용 {reused}\n유휴 연결은 {idleMin}분 뒤 닫힘',
+  'status.poolTitle': '커넥션 풀: 사용 중 {inUse} · 유휴 {idle} · 결과 가져오는 중 {fetching} · 최대 {max}\n새로 연 연결 {opened} · 재사용 {reused}\n유휴 연결은 {idleMin}분 뒤 닫힘',
   'bottom.addRow': '행 추가',
   'bottom.deleteRow': '선택 행 삭제',
   'bottom.revert': '변경사항 취소 (Revert)',

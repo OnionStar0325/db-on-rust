@@ -78,9 +78,9 @@ export const StatusBar: React.FC<StatusBarProps> = ({
         {pool && (
           <span
             className="text-jb-muted"
-            title={t('status.poolTitle', { inUse: pool.in_use, idle: pool.idle, max: pool.max_size, opened: pool.opened, reused: pool.reused, idleMin: Math.round(pool.idle_timeout_secs / 60) })}
+            title={t('status.poolTitle', { inUse: pool.in_use, idle: pool.idle, fetching: pool.fetching ?? 0, max: pool.max_size, opened: pool.opened, reused: pool.reused, idleMin: Math.round(pool.idle_timeout_secs / 60) })}
           >
-            {t('status.pool', { open: pool.in_use + pool.idle, max: pool.max_size })}
+            {t('status.pool', { open: pool.in_use + pool.idle + (pool.fetching ?? 0), max: pool.max_size })}
           </span>
         )}
 

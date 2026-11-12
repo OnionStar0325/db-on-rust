@@ -64,6 +64,8 @@ export interface PoolStatus {
   max_size: number;
   in_use: number;
   idle: number;
+  /** 열린 커서(가져오는 중인 결과)가 쥐고 있는 연결 */
+  fetching?: number;
   opened: number;
   reused: number;
   idle_timeout_secs: number;

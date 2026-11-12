@@ -35,7 +35,7 @@ export const en: Record<MessageKey, string> = {
   'bottom.dbTimeTitle': 'Pure query time (database time): statement execution + fetching results, excluding getting a connection',
   'bottom.timeTitle': 'Total {total}ms = connect {connect}ms + DB {db}ms + other (pre-statements/conversion)',
   'status.pool': 'Pool {open}/{max}',
-  'status.poolTitle': 'Connection pool: in use {inUse} · idle {idle} · max {max}\nOpened {opened} · reused {reused}\nIdle connections close after {idleMin} min',
+  'status.poolTitle': 'Connection pool: in use {inUse} · idle {idle} · fetching {fetching} · max {max}\nOpened {opened} · reused {reused}\nIdle connections close after {idleMin} min',
   'bottom.addRow': 'Add row',
   'bottom.deleteRow': 'Delete selected row',
   'bottom.revert': 'Revert changes',

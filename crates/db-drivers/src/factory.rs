@@ -125,6 +125,14 @@ pub fn alters_session(kind: DatabaseKind, sql: &str) -> bool {
         || head.starts_with("declare global temporary")
 }
 
+/// 커서를 끝까지 읽지 않고 닫아도 세션이 깨끗한 드라이버인지.
+/// - Oracle/SQLite: 커서를 닫으면 문장이 정리된다.
+/// - Postgres: 커서를 `BEGIN` + `DECLARE` 로 열고 끝까지 읽어야 `COMMIT` 하므로, 중간에 닫으면 트랜잭션이 남는다.
+/// - MySQL/MSSQL: 남은 결과 스트림을 버리는 동작이 드라이버마다 달라 확실하지 않다.
+fn clean_if_partial(kind: DatabaseKind) -> bool {
+    matches!(kind, DatabaseKind::Oracle | DatabaseKind::Sqlite)
+}
+
 /// 실행이 끝난 연결 정리: 세션을 바꿨거나 취소됐거나 오류 후 응답이 없으면 풀에서 버린다
 async fn settle(mut c: Checkout, kind: DatabaseKind, sqls: &[&str], cancelled: bool, failed: bool) {
     if let Checkout::Pooled(p) = &mut c {
@@ -266,11 +274,20 @@ pub async fn execute_first_chunk_pooled(
         };
         return Ok((result, None));
     }
-    // 커서가 연결(세션)을 계속 쓴다: 풀에서 떼어 내 다른 실행과 섞이지 않게 (커서가 닫히면 연결도 닫힘)
-    match c {
-        Checkout::Pooled(p) => drop(p.detach()),
-        Checkout::Fresh(conn) => drop(conn),
-    }
+    // 커서가 연결(세션)을 계속 쓴다: 커서에 연결을 맡기고(풀 자리는 반납), 커서가 닫히면 풀로 돌아온다.
+    // 세션을 바꾼 문장이면 재사용하지 않는다.
+    let cursor = match c {
+        Checkout::Pooled(mut p) => {
+            if sqls.iter().any(|s| alters_session(target.kind, s)) {
+                p.discard();
+            }
+            p.into_cursor(cursor, clean_if_partial(target.kind))
+        }
+        Checkout::Fresh(conn) => {
+            drop(conn);
+            cursor
+        }
+    };
 
     let result = QueryResult {
         columns,

@@ -708,6 +708,8 @@ struct PoolStatusResponse {
     max_size: usize,
     in_use: usize,
     idle: usize,
+    /// 열린 커서(가져오는 중인 결과)가 쥐고 있는 연결
+    fetching: usize,
     /// 지금까지 새로 연 연결 수 / 풀에서 재사용한 횟수
     opened: u64,
     reused: u64,
@@ -722,6 +724,7 @@ async fn pool_status(axum::extract::State(state): axum::extract::State<AppState>
         max_size: s.as_ref().map_or(cfg.max_size, |s| s.max_size),
         in_use: s.as_ref().map_or(0, |s| s.in_use),
         idle: s.as_ref().map_or(0, |s| s.idle),
+        fetching: s.as_ref().map_or(0, |s| s.fetching),
         opened: s.as_ref().map_or(0, |s| s.opened),
         reused: s.as_ref().map_or(0, |s| s.reused),
         idle_timeout_secs: cfg.idle_timeout.as_secs(),
