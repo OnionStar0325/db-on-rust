@@ -341,7 +341,12 @@ impl<'a> Context<'a> {
                 if r.is_function { "FUNCTION" } else { "PROCEDURE" },
                 if r.valid { "" } else { " · INVALID" }
             )),
-            insert_text: Some(format!("{}({})", snippet_escape(&name), required.join(", "))),
+            // MSSQL 프로시저는 괄호 없이 인자를 나열한다 (`EXEC dbo.p @a, @b`)
+            insert_text: Some(if self.kind == DatabaseKind::Mssql && !r.is_function {
+                if required.is_empty() { snippet_escape(&name) } else { format!("{} {}", snippet_escape(&name), required.join(", ")) }
+            } else {
+                format!("{}({})", snippet_escape(&name), required.join(", "))
+            }),
             sort: format!("{rank}{}", r.name.to_lowercase()),
         }
     }

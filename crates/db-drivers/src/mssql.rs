@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use db_core::{
     BoundValue, ColumnMeta, ColumnType, DataValue, DatabaseKind, DbConnection, DbDriver, DbError,
-    QueryResult, RowCursor, RowData, SchemaProvider, TableMeta,
+    QueryResult, RoutineMeta, RoutineParam, RowCursor, RowData, SchemaProvider, TableMeta,
 };
 use futures::TryStreamExt;
 use std::sync::Arc;
@@ -217,11 +217,15 @@ fn mssql_type_of(raw: &str) -> ColumnType {
     }
 }
 
-/// 결과 집합이 없는 문장(INSERT/UPDATE/DELETE/MERGE/DDL, OUTPUT 절 없는 것)
-fn is_non_query(sql: &str) -> bool {
+/// 영향 행 수를 알려 줘야 하는 DML (INSERT/UPDATE/DELETE/MERGE, OUTPUT 절 없는 것).
+/// 행 수는 RPC(`execute`) 결과로만 얻을 수 있어서 이 문장들만 RPC 로 보낸다. DML 은 sp_executesql 안에서
+/// 실행해도 바깥 트랜잭션(수동 커밋 모드 포함)에 그대로 묶인다.
+/// 나머지(조회, DDL, SET, USE, BEGIN/COMMIT, #임시 테이블 생성, EXEC 등)는 SQL 배치로 보낸다:
+/// RPC 로 보내면 그 효과가 프로시저 범위에 갇힌다 (#임시 테이블 삭제, SET 원복, BEGIN TRAN 은 오류 266).
+fn is_counted_dml(sql: &str) -> bool {
     let lower = sql.trim_start().to_ascii_lowercase();
     let first = lower.split_whitespace().next().unwrap_or("");
-    let writes = matches!(first, "insert" | "update" | "delete" | "merge" | "create" | "alter" | "drop" | "truncate" | "grant" | "revoke");
+    let writes = matches!(first, "insert" | "update" | "delete" | "merge");
     writes && !lower.contains(" output ") && !lower.contains("\noutput ")
 }
 
@@ -252,6 +256,18 @@ impl RowCursor for MssqlCursor {
     }
 }
 
+impl MssqlConnection {
+    /// SQL 배치로 실행한다 (결과는 버림). `execute`/`query` 는 sp_executesql(RPC) 로 실행되어
+    /// 그 안에서 연 트랜잭션이나 SET 옵션이 프로시저 범위에 갇히므로(오류 266, 설정 원복),
+    /// 트랜잭션 제어와 세션 설정은 배치로 보낸다.
+    async fn batch(&mut self, sql: &str) -> Result<(), DbError> {
+        let mut client = self.client.lock().await;
+        let stream = client.simple_query(sql).await.map_err(|e| DbError::TransactionError(e.to_string()))?;
+        stream.into_results().await.map_err(|e| DbError::TransactionError(e.to_string()))?;
+        Ok(())
+    }
+}
+
 #[async_trait]
 impl DbConnection for MssqlConnection {
     async fn execute_query(
@@ -263,8 +279,8 @@ impl DbConnection for MssqlConnection {
         let start = Instant::now();
         let mut client = self.client.lock().await;
 
-        // 결과 집합이 없는 DML/DDL 은 execute 로 실행해야 영향 행 수를 알 수 있다
-        if is_non_query(sql) {
+        // 결과 집합이 없는 DML 은 execute 로 실행해야 영향 행 수를 알 수 있다
+        if is_counted_dml(sql) {
             let res = client
                 .execute(sql, &[])
                 .await
@@ -279,8 +295,9 @@ impl DbConnection for MssqlConnection {
             });
         }
 
+        // 나머지는 SQL 배치로 (세션 효과가 유지되도록)
         let mut stream = client
-            .query(sql, &[])
+            .simple_query(sql)
             .await
             .map_err(|e| DbError::QueryError(format!("MSSQL query error: {}", e)))?;
 
@@ -332,7 +349,8 @@ impl DbConnection for MssqlConnection {
 
         tokio::spawn(async move {
             let mut guard = client.lock_owned().await;
-            let mut stream = match guard.query(sql.as_str(), &[]).await {
+            // SQL 배치로 (세션 효과가 유지되도록, is_counted_dml 참고)
+            let mut stream = match guard.simple_query(sql.as_str()).await {
                 Ok(s) => s,
                 Err(e) => {
                     let _ = init_tx.send(Err(DbError::QueryError(format!("MSSQL query error: {}", e))));
@@ -406,6 +424,18 @@ impl DbConnection for MssqlConnection {
         _cancel_token: CancellationToken,
     ) -> Result<u64, DbError> {
         let mut client = self.client.lock().await;
+        if !is_counted_dml(sql) {
+            // 행 수가 필요 없는 문장은 SQL 배치로 (세션 효과가 유지되도록)
+            let stream = client
+                .simple_query(sql)
+                .await
+                .map_err(|e| DbError::QueryError(format!("MSSQL execute statement error: {}", e)))?;
+            stream
+                .into_results()
+                .await
+                .map_err(|e| DbError::QueryError(format!("MSSQL execute statement error: {}", e)))?;
+            return Ok(0);
+        }
         let res = client
             .execute(sql, &[])
             .await
@@ -416,31 +446,21 @@ impl DbConnection for MssqlConnection {
     }
 
     async fn begin_transaction(&mut self) -> Result<(), DbError> {
-        self.execute_statement("BEGIN TRANSACTION;", &[], CancellationToken::new())
-            .await?;
-        Ok(())
+        self.batch("BEGIN TRANSACTION;").await
     }
 
     async fn commit(&mut self) -> Result<(), DbError> {
         // 수동 커밋 모드에서는 열린 트랜잭션이 없을 수 있다
-        self.execute_statement("IF @@TRANCOUNT > 0 COMMIT TRANSACTION;", &[], CancellationToken::new())
-            .await?;
-        Ok(())
+        self.batch("IF @@TRANCOUNT > 0 COMMIT TRANSACTION;").await
     }
 
     async fn rollback(&mut self) -> Result<(), DbError> {
-        self.execute_statement("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;", &[], CancellationToken::new())
-            .await?;
-        Ok(())
+        self.batch("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;").await
     }
 
     async fn set_auto_commit(&mut self, on: bool) -> Result<(), DbError> {
         // IMPLICIT_TRANSACTIONS ON: 첫 문장에서 트랜잭션이 자동으로 열리고 COMMIT/ROLLBACK 전까지 유지된다
-        let sql = if on { "SET IMPLICIT_TRANSACTIONS OFF;" } else { "SET IMPLICIT_TRANSACTIONS ON;" };
-        self.execute_statement(sql, &[], CancellationToken::new())
-            .await
-            .map_err(|e| DbError::TransactionError(e.to_string()))?;
-        Ok(())
+        self.batch(if on { "SET IMPLICIT_TRANSACTIONS OFF;" } else { "SET IMPLICIT_TRANSACTIONS ON;" }).await
     }
 
     async fn ping(&mut self) -> Result<(), DbError> {
@@ -614,6 +634,43 @@ fn column_from(row: &Row) -> Option<(String, ColumnMeta)> {
     ))
 }
 
+/// 프로시저/함수 오브젝트 유형: P/PC = 프로시저(T-SQL/CLR), FN/FS = 스칼라 함수, IF/TF/FT = 테이블 함수
+const ROUTINE_TYPES: &str = "'P', 'PC', 'FN', 'FS', 'IF', 'TF', 'FT'";
+
+fn is_function_type(t: &str) -> bool {
+    matches!(t.trim(), "FN" | "FS" | "IF" | "TF" | "FT")
+}
+
+/// 저장된 정의(`CREATE PROCEDURE ...`)를 다시 실행할 수 있는 `CREATE OR ALTER ...` 로 바꾼다.
+/// 앞쪽 주석/공백은 그대로 두고 첫 `CREATE` 만 바꾼다. 끝에는 배치 구분자 `GO` 줄을 붙인다 (스크립트 실행 시 문장 경계).
+fn to_create_or_alter(definition: &str) -> String {
+    let def = definition.trim_end();
+    // 앞쪽 공백/주석 건너뛰기
+    let mut i = 0;
+    let b = def.as_bytes();
+    loop {
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if def[i..].starts_with("--") {
+            i = def[i..].find('\n').map_or(def.len(), |k| i + k + 1);
+        } else if def[i..].starts_with("/*") {
+            i = def[i + 2..].find("*/").map_or(def.len(), |k| i + 2 + k + 2);
+        } else {
+            break;
+        }
+    }
+    let rest = &def[i..];
+    let head: String = rest.chars().take(32).collect::<String>().to_ascii_lowercase();
+    let words: Vec<&str> = head.split_whitespace().collect();
+    let body = if words.first() == Some(&"create") && words.get(1) != Some(&"or") {
+        format!("{}CREATE OR ALTER{}", &def[..i], &rest["create".len()..])
+    } else {
+        def.to_string()
+    };
+    format!("{body}\nGO\n")
+}
+
 #[async_trait]
 impl SchemaProvider for MssqlSchemaProvider {
     /// 연결된 데이터베이스 (MSSQL 은 연결 단위로 하나의 데이터베이스를 쓴다)
@@ -629,15 +686,15 @@ impl SchemaProvider for MssqlSchemaProvider {
         Ok(rows.iter().filter_map(|r| r.get::<&str, _>(0).map(|s| s.to_string())).collect())
     }
 
-    /// 사용자 스키마 (시스템 스키마/내장 역할 스키마 제외, 오브젝트가 있는 것만, 기본 스키마 우선)
+    /// 사용자 스키마 (시스템 스키마/내장 역할 스키마 제외, 테이블/뷰/루틴이 있는 것만, 기본 스키마 우선)
     async fn get_schemas(&mut self, _database: &str) -> Result<Vec<String>, DbError> {
         let rows = self
             .client
             .query(
-                "SELECT s.name FROM sys.schemas s \
+                format!("SELECT s.name FROM sys.schemas s \
                   WHERE s.schema_id < 16384 AND s.name NOT IN ('sys', 'INFORMATION_SCHEMA', 'guest') \
-                    AND EXISTS (SELECT 1 FROM sys.objects o WHERE o.schema_id = s.schema_id AND o.type IN ('U', 'V') AND o.is_ms_shipped = 0) \
-                  ORDER BY CASE WHEN s.name = SCHEMA_NAME() THEN 0 ELSE 1 END, s.name",
+                    AND EXISTS (SELECT 1 FROM sys.objects o WHERE o.schema_id = s.schema_id AND o.type IN ('U', 'V', {ROUTINE_TYPES}) AND o.is_ms_shipped = 0) \
+                  ORDER BY CASE WHEN s.name = SCHEMA_NAME() THEN 0 ELSE 1 END, s.name"),
                 &[],
             )
             .await
@@ -717,11 +774,138 @@ impl SchemaProvider for MssqlSchemaProvider {
     async fn get_primary_keys(&mut self, schema: &str, table: &str) -> Result<Vec<String>, DbError> {
         Ok(self.get_columns(schema, table).await?.into_iter().filter(|c| c.is_primary_key).map(|c| c.name).collect())
     }
+
+    /// 프로시저/함수와 파라미터. 마지막 DDL 시각은 sys.objects.modify_date.
+    /// T-SQL 파라미터의 기본값은 카탈로그에 남지 않아(has_default_value 는 CLR 만) 기본값 여부는 알 수 없다.
+    async fn get_routines(&mut self, schema: &str) -> Result<Vec<RoutineMeta>, DbError> {
+        let rows = self
+            .client
+            .query(
+                format!(
+                    "SELECT o.name, o.type, CONVERT(VARCHAR(19), o.modify_date, 126) FROM sys.objects o \
+                       JOIN sys.schemas s ON s.schema_id = o.schema_id \
+                      WHERE s.name = @P1 AND o.type IN ({ROUTINE_TYPES}) AND o.is_ms_shipped = 0 ORDER BY o.name"
+                ),
+                &[&schema],
+            )
+            .await
+            .map_err(serr)?
+            .into_first_result()
+            .await
+            .map_err(serr)?;
+        let mut routines: Vec<(RoutineMeta, String)> = rows
+            .iter()
+            .filter_map(|r| {
+                let ty = r.get::<&str, _>(1)?.trim().to_string();
+                Some((
+                    RoutineMeta {
+                        schema: schema.to_string(),
+                        name: r.get::<&str, _>(0)?.to_string(),
+                        is_function: is_function_type(&ty),
+                        valid: true,
+                        params: Some(Vec::new()),
+                        last_ddl: r.get::<&str, _>(2).map(|s| s.to_string()),
+                    },
+                    ty,
+                ))
+            })
+            .collect();
+
+        // 파라미터는 한 번에 읽는다. parameter_id 0 은 스칼라 함수의 반환값
+        let params = self
+            .client
+            .query(
+                format!(
+                    "SELECT o.name, p.name, CAST(p.parameter_id AS INT), ty.name, CAST(p.max_length AS INT), CAST(p.precision AS INT), \
+                            CAST(p.scale AS INT), CAST(p.is_output AS INT), CAST(p.has_default_value AS INT) \
+                       FROM sys.parameters p \
+                       JOIN sys.objects o ON o.object_id = p.object_id \
+                       JOIN sys.schemas s ON s.schema_id = o.schema_id \
+                       JOIN sys.types ty ON ty.user_type_id = p.user_type_id \
+                      WHERE s.name = @P1 AND o.type IN ({ROUTINE_TYPES}) AND o.is_ms_shipped = 0 \
+                      ORDER BY o.name, p.parameter_id"
+                ),
+                &[&schema],
+            )
+            .await
+            .map_err(serr)?
+            .into_first_result()
+            .await
+            .map_err(serr)?;
+        for r in &params {
+            let (Some(object), Some(id), Some(ty)) = (r.get::<&str, _>(0), r.get::<i32, _>(2), r.get::<&str, _>(3)) else { continue };
+            let data_type = describe_mssql_type(ty, r.get::<i32, _>(4).unwrap_or(0), r.get::<i32, _>(5).unwrap_or(0), r.get::<i32, _>(6).unwrap_or(0));
+            let Some((meta, _)) = routines.iter_mut().find(|(m, _)| m.name == object) else { continue };
+            meta.params.get_or_insert_with(Vec::new).push(RoutineParam {
+                name: if id == 0 { String::new() } else { r.get::<&str, _>(1).unwrap_or_default().to_string() },
+                data_type,
+                mode: if id == 0 {
+                    "RETURN".to_string()
+                } else if r.get::<i32, _>(7).unwrap_or(0) != 0 {
+                    // OUTPUT 파라미터는 값을 넘겨받기도 한다
+                    "IN/OUT".to_string()
+                } else {
+                    "IN".to_string()
+                },
+                has_default: r.get::<i32, _>(8).unwrap_or(0) != 0,
+            });
+        }
+        // 테이블 함수의 반환값
+        for (meta, ty) in &mut routines {
+            if matches!(ty.as_str(), "IF" | "TF" | "FT") {
+                meta.params.get_or_insert_with(Vec::new).insert(
+                    0,
+                    RoutineParam { name: String::new(), data_type: "TABLE".into(), mode: "RETURN".into(), has_default: false },
+                );
+            }
+        }
+        Ok(routines.into_iter().map(|(m, _)| m).collect())
+    }
+
+    /// 저장된 정의(OBJECT_DEFINITION)를 `CREATE OR ALTER ...` 로 돌려준다. 암호화되었거나 권한이 없으면 오류.
+    async fn get_routine_source(&mut self, schema: &str, name: &str, is_function: bool) -> Result<String, DbError> {
+        let rows = self
+            .client
+            .query(
+                "SELECT OBJECT_DEFINITION(o.object_id), o.type FROM sys.objects o \
+                   JOIN sys.schemas s ON s.schema_id = o.schema_id \
+                  WHERE s.name = @P1 AND o.name = @P2",
+                &[&schema, &name],
+            )
+            .await
+            .map_err(serr)?
+            .into_first_result()
+            .await
+            .map_err(serr)?;
+        let kind = if is_function { "FUNCTION" } else { "PROCEDURE" };
+        let row = rows
+            .iter()
+            .find(|r| r.get::<&str, _>(1).is_some_and(|t| is_function_type(t) == is_function))
+            .ok_or_else(|| DbError::SchemaError(format!("{kind} {schema}.{name} does not exist")))?;
+        match row.get::<&str, _>(0).filter(|d| !d.trim().is_empty()) {
+            Some(def) => Ok(to_create_or_alter(def)),
+            None => Err(DbError::SchemaError(format!(
+                "source of {kind} {schema}.{name} is not available (encrypted or no VIEW DEFINITION permission)"
+            ))),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn routine_definition_becomes_create_or_alter() {
+        assert_eq!(to_create_or_alter("CREATE PROCEDURE app.p AS SELECT 1;"), "CREATE OR ALTER PROCEDURE app.p AS SELECT 1;\nGO\n");
+        // 앞쪽 주석/공백과 소문자 유지
+        assert_eq!(
+            to_create_or_alter("-- note\n/* c */\n  create   function f() returns int as begin return 1 end\n"),
+            "-- note\n/* c */\n  CREATE OR ALTER   function f() returns int as begin return 1 end\nGO\n"
+        );
+        // 이미 CREATE OR ALTER
+        assert_eq!(to_create_or_alter("CREATE OR ALTER PROC p AS SELECT 1"), "CREATE OR ALTER PROC p AS SELECT 1\nGO\n");
+    }
 
     #[test]
     fn parses_url_with_options() {
@@ -752,12 +936,13 @@ mod tests {
 
     #[test]
     fn detects_statements_without_result_set() {
-        assert!(is_non_query("UPDATE t SET a = 1"));
-        assert!(is_non_query("  delete from t where id = 1"));
-        assert!(is_non_query("CREATE TABLE t (a int)"));
-        assert!(!is_non_query("SELECT 1"));
-        assert!(!is_non_query("INSERT INTO t OUTPUT inserted.id VALUES (1)"));
-        assert!(!is_non_query("EXEC sp_who"));
+        assert!(is_counted_dml("UPDATE t SET a = 1"));
+        assert!(is_counted_dml("  delete from t where id = 1"));
+        assert!(!is_counted_dml("CREATE TABLE t (a int)"), "DDL goes as a batch");
+        assert!(!is_counted_dml("SELECT 1"));
+        assert!(!is_counted_dml("INSERT INTO t OUTPUT inserted.id VALUES (1)"));
+        assert!(!is_counted_dml("EXEC sp_who"));
+        assert!(!is_counted_dml("BEGIN TRAN"));
     }
 
     #[test]

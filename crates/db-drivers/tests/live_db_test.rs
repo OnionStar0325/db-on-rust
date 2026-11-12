@@ -132,11 +132,10 @@ async fn live_database() {
     // 5) 트랜잭션
     conn.begin_transaction().await.unwrap();
     exec(&mut conn, &format!("INSERT INTO {t} (id, name) VALUES (100, 'tx')")).await;
-    let r = other.execute_query(&format!("SELECT COUNT(*) FROM {t} WHERE id = 100"), &[], tok()).await;
-    // MSSQL 은 기본 격리 수준에서 커밋 전 행을 읽으려 하면 블로킹되므로 가시성 검사는 나머지 DB 에서만 한다
-    if kind != "mssql" {
-        assert_eq!(first_int(&r.unwrap().rows), 0, "uncommitted row must be invisible");
-    }
+    // MSSQL 은 기본 격리 수준에서 커밋 전 행을 읽으려 하면 블로킹되므로 잠긴 행을 건너뛰는 READPAST 로 읽는다
+    let hint = if kind == "mssql" { " WITH (READPAST)" } else { "" };
+    let r = other.execute_query(&format!("SELECT COUNT(*) FROM {t}{hint} WHERE id = 100"), &[], tok()).await;
+    assert_eq!(first_int(&r.unwrap().rows), 0, "uncommitted row must be invisible");
     conn.rollback().await.unwrap();
     let r = conn.execute_query(&format!("SELECT COUNT(*) FROM {t} WHERE id = 100"), &[], tok()).await.unwrap();
     assert_eq!(first_int(&r.rows), 0, "rollback");
@@ -203,4 +202,58 @@ async fn live_database() {
     // 정리
     exec(&mut conn, &format!("DROP TABLE {t}")).await;
     let _ = DriverFactory::new(); // 팩토리 생성이 가능한지(등록된 드라이버 초기화)도 함께 확인
+}
+
+/// MSSQL 프로시저/함수: 목록, 파라미터, 정의(CREATE OR ALTER 로 다시 실행 가능), 스키마 목록
+#[tokio::test]
+async fn mssql_routines() {
+    let (Ok(kind), Ok(url)) = (std::env::var("DB_TEST_KIND"), std::env::var("DB_TEST_URL")) else {
+        eprintln!("DB_TEST_KIND/DB_TEST_URL not set; skipping");
+        return;
+    };
+    if kind != "mssql" {
+        return;
+    }
+    let drv = driver(&kind);
+    let mut conn = drv.connect(&url).await.unwrap();
+    let s = format!("rt_{}", unique_table());
+    exec(&mut conn, &format!("CREATE SCHEMA {s}")).await;
+    exec(&mut conn, &format!("CREATE PROCEDURE {s}.p_sum @a INT, @b DECIMAL(10,2), @out NVARCHAR(20) OUTPUT AS BEGIN SET @out = N'x'; SELECT @a + @b AS total; END")).await;
+    exec(&mut conn, &format!("-- 앞 주석\nCREATE FUNCTION {s}.f_twice (@x INT) RETURNS INT AS BEGIN RETURN @x * 2; END")).await;
+    exec(&mut conn, &format!("CREATE FUNCTION {s}.f_rows (@n INT) RETURNS TABLE AS RETURN (SELECT TOP (@n) name FROM sys.objects)")).await;
+
+    let mut sp = drv.schema_provider(&url).await.unwrap();
+    let schemas = sp.get_schemas("").await.unwrap();
+    assert!(schemas.contains(&s), "a schema with only routines is listed: {schemas:?}");
+
+    let rs = sp.get_routines(&s).await.unwrap();
+    let names: Vec<(&str, bool)> = rs.iter().map(|r| (r.name.as_str(), r.is_function)).collect();
+    assert_eq!(names, vec![("f_rows", true), ("f_twice", true), ("p_sum", false)]);
+    let p = |name: &str| rs.iter().find(|r| r.name == name).unwrap();
+    let sig = |name: &str| {
+        p(name).params.as_ref().unwrap().iter().map(|x| format!("{}:{}:{}", x.mode, x.name, x.data_type)).collect::<Vec<_>>()
+    };
+    assert_eq!(sig("p_sum"), vec!["IN:@a:int", "IN:@b:decimal(10,2)", "IN/OUT:@out:nvarchar(20)"]);
+    assert_eq!(sig("f_twice"), vec!["RETURN::int", "IN:@x:int"]);
+    assert_eq!(sig("f_rows"), vec!["RETURN::TABLE", "IN:@n:int"]);
+    assert!(p("p_sum").last_ddl.as_deref().is_some_and(|d| d.len() == 19 && d.contains('T')), "{:?}", p("p_sum").last_ddl);
+    println!("routines: {:?}", rs.iter().map(|r| (&r.name, sig(&r.name))).collect::<Vec<_>>());
+
+    let src = sp.get_routine_source(&s, "f_twice", true).await.unwrap();
+    assert!(src.starts_with("-- 앞 주석\nCREATE OR ALTER FUNCTION"), "{src}");
+    assert!(src.ends_with("\nGO\n"), "{src}");
+    // 정의를 고쳐 다시 실행 (GO 줄 제외)
+    let changed = src.trim_end().trim_end_matches("GO").replace("@x * 2", "@x * 3");
+    exec(&mut conn, &changed).await;
+    let r = conn.execute_query(&format!("SELECT {s}.f_twice(5)"), &[], tok()).await.unwrap();
+    assert_eq!(first_int(&r.rows), 15);
+    assert!(sp.get_routine_source(&s, "p_sum", false).await.unwrap().contains("CREATE OR ALTER PROCEDURE"));
+    assert!(sp.get_routine_source(&s, "p_sum", true).await.is_err(), "a procedure is not a function");
+    assert!(sp.get_routine_source(&s, "nope", false).await.is_err());
+
+    for o in ["PROCEDURE p_sum", "FUNCTION f_twice", "FUNCTION f_rows"] {
+        let (k, n) = o.split_once(' ').unwrap();
+        exec(&mut conn, &format!("DROP {k} {s}.{n}")).await;
+    }
+    exec(&mut conn, &format!("DROP SCHEMA {s}")).await;
 }

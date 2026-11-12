@@ -12,7 +12,15 @@ export interface SplitOptions {
    * 시작하는 문장은 안의 `;` 로 나누지 않고 `/` 만 있는 줄(SQL*Plus 방식)이나 스크립트 끝에서 끝난다.
    */
   plsql?: boolean;
+  /**
+   * T-SQL(MSSQL) 모드: `GO` 만 있는 줄은 배치 구분자다. `CREATE [OR ALTER] PROCEDURE|FUNCTION|TRIGGER|VIEW` 로
+   * 시작하는 문장은 안의 `;` 로 나누지 않고 `GO` 줄이나 스크립트 끝에서 끝난다.
+   */
+  tsql?: boolean;
 }
+
+const TSQL_HEAD = /^(create\s+(or\s+alter\s+)?(procedure|proc|function|trigger|view)\b|alter\s+(procedure|proc|function|trigger|view)\b)/i;
+const GO_LINE = /^[ \t]*go[ \t]*(\r?\n|$)/i;
 
 const PLSQL_HEAD = /^(create\s+(or\s+replace\s+)?((non)?editionable\s+)?(procedure|function|package|trigger|type|library)\b|declare\b|begin\b)/i;
 
@@ -31,6 +39,7 @@ export const splitStatements = (sql: string, opts: SplitOptions = {}): SqlStatem
   const atLineStart = (k: number) => k === 0 || sql[k - 1] === '\n';
   const markCode = (k: number) => {
     if (!hasCode && opts.plsql) inBlock = PLSQL_HEAD.test(sql.slice(k, k + 80));
+    if (!hasCode && opts.tsql) inBlock = TSQL_HEAD.test(sql.slice(k, k + 80));
     hasCode = true;
   };
 
@@ -46,7 +55,13 @@ export const splitStatements = (sql: string, opts: SplitOptions = {}): SqlStatem
   while (i < sql.length) {
     const c = sql[i];
     const n = sql[i + 1];
-    if (c === '-' && n === '-') {
+    const goLine = opts.tsql && atLineStart(i) ? GO_LINE.exec(sql.slice(i, i + 16)) : null;
+    if (goLine) {
+      // T-SQL 배치 구분자 줄 (줄 자체는 문장에 넣지 않음)
+      push(i);
+      i += goLine[0].length;
+      segStart = i;
+    } else if (c === '-' && n === '-') {
       while (i < sql.length && sql[i] !== '\n') i++;
     } else if (c === '/' && n === '*') {
       const close = sql.indexOf('*/', i + 2);

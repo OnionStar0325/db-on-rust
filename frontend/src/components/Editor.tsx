@@ -255,7 +255,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
         const full: string = model.getValue();
         const cursor: number = model.getOffsetAt(position);
         const kindNow = connectionUrlRef.current ? dbKindFromUrl(connectionUrlRef.current) : 'custom';
-        const stmt = statementAtOffset(full, cursor, { plsql: kindNow === 'oracle' });
+        const stmt = statementAtOffset(full, cursor, { plsql: kindNow === 'oracle', tsql: kindNow === 'mssql' });
         const inside = stmt && cursor >= stmt.start && cursor <= stmt.end + 1;
         const sql = inside ? stmt!.text : full;
         const relative = inside ? cursor - stmt!.start : cursor;

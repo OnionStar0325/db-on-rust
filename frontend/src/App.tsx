@@ -453,8 +453,8 @@ export default function App() {
     const sql = sqlRef.current;
     if (selectedText.trim()) return selectedText;
     if (mode === 'script') return sql;
-    const plsql = !!currentConnection && dbKindFromUrl(currentConnection.connection_url) === 'oracle';
-    return statementAtOffset(sql, offset, { plsql })?.text ?? '';
+    const kind = currentConnection ? dbKindFromUrl(currentConnection.connection_url) : null;
+    return statementAtOffset(sql, offset, { plsql: kind === 'oracle', tsql: kind === 'mssql' })?.text ?? '';
   };
 
   const handleRun = async (mode: RunMode = 'statement') => {
@@ -498,7 +498,7 @@ export default function App() {
 
     const statements =
       mode === 'script'
-        ? splitStatements(text, { plsql: kind === 'oracle' }).map((s) => s.text)
+        ? splitStatements(text, { plsql: kind === 'oracle', tsql: kind === 'mssql' }).map((s) => s.text)
         : mode === 'explain'
         ? [explainPlan(kind, text)?.main ?? text]
         : [text];
