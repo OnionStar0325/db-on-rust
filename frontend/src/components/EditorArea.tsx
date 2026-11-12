@@ -12,14 +12,14 @@ import {
   ScrollText,
   Settings as SettingsIcon
 } from 'lucide-react';
-import { SqlEditor, SelectionInfo } from './Editor';
+import { SqlEditor, SelectionInfo, EditorDoc } from './Editor';
 import { ActionId, useSettings } from '../settings';
 import { ConnectionProfile } from '../types';
 import { useI18n } from '../i18n';
 
 interface EditorAreaProps {
   /** 바깥에서 에디터 내용을 교체할 때만 rev 가 바뀐다 (입력 중에는 그대로) */
-  doc: { text: string; rev: number };
+  doc: EditorDoc;
   onSqlChange: (sql: string) => void;
   currentConnection: ConnectionProfile | null;
   /** 콘솔 탭 바 (App 이 탭 상태를 소유) */

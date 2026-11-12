@@ -280,6 +280,11 @@ export const ko = {
   'keymap.action.closeTab': '현재 탭 닫기',
 
   'editor.tabScope': '탭 구성',
+  'editor.formatMode': 'SQL 포맷팅 방식',
+  'editor.formatModeLayout': '원문 유지',
+  'editor.formatModeLayoutDesc': '입력한 토큰과 주석을 그대로 두고 줄 배치와 대소문자만 정리합니다.',
+  'editor.formatModeAst': '구문 분석 후 정규화',
+  'editor.formatModeAstDesc': '문장을 구문 분석해 키워드·연산자·공백 표기를 정규화한 뒤 줄을 배치합니다. 블록 주석은 원래 자리에 다시 넣습니다. 구문 분석에 실패하거나 줄 주석(--)이 있는 문장은 원문 유지 방식으로 포맷팅합니다.',
   'editor.tabScopeConnection': '접속별 세트',
   'editor.tabScopeConnectionDesc': '접속(Data Source)마다 탭 세트를 따로 관리합니다. 접속을 바꾸면 그 접속의 탭만 표시되고, 새 탭은 현재 접속에 속합니다. 탭 전환 목록(Ctrl+E)에는 모든 접속의 탭이 나옵니다.',
   'editor.tabScopePerTab': '탭별 접속',

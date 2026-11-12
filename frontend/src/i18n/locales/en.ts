@@ -265,6 +265,11 @@ export const en: Record<MessageKey, string> = {
   'keymap.action.closeTab': 'Close current tab',
 
   'editor.tabScope': 'Tab layout',
+  'editor.formatMode': 'SQL formatting',
+  'editor.formatModeLayout': 'Keep source tokens',
+  'editor.formatModeLayoutDesc': 'Keeps your tokens and comments; only line layout and letter case change.',
+  'editor.formatModeAst': 'Parse and normalize',
+  'editor.formatModeAstDesc': 'Parses each statement and normalizes keywords, operators and spacing before laying out lines. Block comments are put back in place. Statements that fail to parse or contain line comments (--) use Keep source tokens.',
   'editor.tabScopeConnection': 'Tab set per connection',
   'editor.tabScopeConnectionDesc': 'Each connection (data source) has its own set of tabs. Switching connection shows only that connection\'s tabs, and new tabs belong to the current connection. The tab switcher (Ctrl+E) lists tabs of all connections.',
   'editor.tabScopePerTab': 'Connection per tab',

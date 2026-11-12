@@ -6,4 +6,5 @@ license.workspace = true
 
 [dependencies]
 regex = { workspace = true }
+sqlparser = { workspace = true }
 thiserror = { workspace = true }

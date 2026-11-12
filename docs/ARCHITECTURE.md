@@ -26,7 +26,7 @@
 |  - AutocompleteIndex: Prefix Trie & Fuzzy 색인기                  |
 |  - SqlReverseGenerator: Grid Diff -> 낙관적 락 UPDATE/INSERT/DEL  |
 |  - EnvironmentTheme & Safety Lock (운영환경 DML 강제 확인)        |
-|  - SqlFormatter: AST/정규식 기반 쿼리 포맷터                      |
+|  - SqlFormatter: sqlparser 토크나이저·AST 기반 쿼리 포맷터        |
 +-------------------------------------------------------------------+
                                  │
                                  ▼

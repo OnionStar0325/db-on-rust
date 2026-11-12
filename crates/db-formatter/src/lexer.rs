@@ -1,8 +1,16 @@
-//! SQL 토크나이저. 포맷팅에 필요한 만큼만 구분하며, 원문 공백(`ws`)을 보존해
-//! 구조 분석이 불가능한 문장은 공백 그대로 되살릴 수 있게 한다.
+//! SQL 토크나이저. sqlparser 의 방언별 `Tokenizer`로 토큰을 나눈 뒤, 포맷팅에 필요한 만큼만
+//! 종류를 구분한다. 토큰 원문과 앞 공백(`ws`)은 원본 SQL 에서 그대로 잘라 보존하므로,
+//! 구조 분석이 불가능한 문장은 공백 그대로 되살릴 수 있다.
+//!
+//! sqlparser 가 하나의 토큰으로 보지 않는 바인드 변수(`#{x}`, `${x}`, `:name`, `&var`, `@p`)와
+//! 식별자(`#temp`, `v$version`)는 붙어 있는 토큰을 합쳐 한 토큰으로 만든다.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+use sqlparser::dialect::Dialect;
+use sqlparser::tokenizer::{Token as SqlToken, Tokenizer, Whitespace};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Kind {
+    #[default]
     Word,
     /// `"x"`, `` `x` ``, `[x]` — 내용은 절대 바꾸지 않는다.
     Quoted,
@@ -20,227 +28,193 @@ pub(crate) enum Kind {
     BlockComment,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Token {
     pub kind: Kind,
     pub text: String,
     /// 토큰 앞의 원문 공백.
     pub ws: String,
+    /// 이 토큰 앞에 붙은 블록 주석 (원문 앞 공백, 주석). 포맷팅 뒤 토큰 앞에 다시 쓴다.
+    pub lead: Vec<(String, String)>,
+    /// `lead` 주석이 원문에서 독립된 줄에 있었는지.
+    pub own_line: bool,
+    /// 이 토큰 뒤(같은 줄)에 붙은 블록 주석 (원문 앞 공백, 주석).
+    pub trail: Vec<(String, String)>,
 }
 
-const MULTI_OPS: &[&str] = &[
-    "->>", "#>>", "!~*", "->", "#>", "<>", "!=", "<=", ">=", "||", "::", ":=", "=>", "@>", "<@", "&&", "<<",
-    ">>", "**", "!~", "~*", "^=",
-];
-
-fn is_word_start(c: char) -> bool {
+fn is_name_start(c: char) -> bool {
     c.is_alphabetic() || c == '_'
-}
-
-fn is_word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || c == '$' || c == '#'
 }
 
 fn is_name_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// `q`로 시작한 인용 구간의 끝(닫는 따옴표 다음 위치)을 찾는다. 같은 문자 두 번은 이스케이프.
-fn scan_quoted(c: &[char], i: usize, q: char) -> usize {
-    let mut k = i + 1;
-    while k < c.len() {
-        if c[k] == q {
-            if c.get(k + 1) == Some(&q) {
-                k += 2;
-                continue;
+fn kind_of(t: &SqlToken) -> Option<Kind> {
+    Some(match t {
+        SqlToken::EOF => return None,
+        SqlToken::Whitespace(Whitespace::SingleLineComment { .. }) => Kind::LineComment,
+        SqlToken::Whitespace(Whitespace::MultiLineComment(_)) => Kind::BlockComment,
+        SqlToken::Whitespace(_) => return None,
+        SqlToken::Word(w) if w.quote_style.is_some() => Kind::Quoted,
+        SqlToken::Word(w) if w.value.starts_with('@') => Kind::Bind,
+        SqlToken::Word(_) => Kind::Word,
+        SqlToken::Number(..) => Kind::Num,
+        SqlToken::SingleQuotedString(_)
+        | SqlToken::DoubleQuotedString(_)
+        | SqlToken::TripleSingleQuotedString(_)
+        | SqlToken::TripleDoubleQuotedString(_)
+        | SqlToken::DollarQuotedString(_)
+        | SqlToken::SingleQuotedByteStringLiteral(_)
+        | SqlToken::DoubleQuotedByteStringLiteral(_)
+        | SqlToken::TripleSingleQuotedByteStringLiteral(_)
+        | SqlToken::TripleDoubleQuotedByteStringLiteral(_)
+        | SqlToken::SingleQuotedRawStringLiteral(_)
+        | SqlToken::DoubleQuotedRawStringLiteral(_)
+        | SqlToken::TripleSingleQuotedRawStringLiteral(_)
+        | SqlToken::TripleDoubleQuotedRawStringLiteral(_)
+        | SqlToken::NationalStringLiteral(_)
+        | SqlToken::EscapedStringLiteral(_)
+        | SqlToken::UnicodeStringLiteral(_)
+        | SqlToken::HexStringLiteral(_) => Kind::Str,
+        SqlToken::Placeholder(_) => Kind::Bind,
+        SqlToken::Comma => Kind::Comma,
+        SqlToken::SemiColon => Kind::Semi,
+        SqlToken::LParen => Kind::LParen,
+        SqlToken::RParen => Kind::RParen,
+        SqlToken::Period => Kind::Dot,
+        _ => Kind::Op,
+    })
+}
+
+/// (line, column) → 문자 단위 오프셋. sqlparser 위치는 1부터 시작하며 열은 문자 수로 센다.
+struct Offsets {
+    line_starts: Vec<usize>,
+}
+
+impl Offsets {
+    fn new(chars: &[char]) -> Self {
+        let mut line_starts = vec![0];
+        for (i, c) in chars.iter().enumerate() {
+            if *c == '\n' {
+                line_starts.push(i + 1);
             }
-            return k + 1;
         }
-        k += 1;
+        Self { line_starts }
     }
-    c.len()
+
+    fn at(&self, line: u64, column: u64) -> Option<usize> {
+        let start = *self.line_starts.get((line as usize).checked_sub(1)?)?;
+        Some(start + (column as usize).checked_sub(1)?)
+    }
 }
 
-fn scan_until(c: &[char], from: usize, end: char) -> usize {
-    let mut k = from;
-    while k < c.len() {
-        if c[k] == end {
-            return k + 1;
-        }
-        k += 1;
-    }
-    c.len()
-}
-
-fn scan_while(c: &[char], from: usize, f: impl Fn(char) -> bool) -> usize {
-    let mut k = from;
-    while k < c.len() && f(c[k]) {
-        k += 1;
-    }
-    k
-}
-
-pub(crate) fn tokenize(src: &str) -> Vec<Token> {
-    let c: Vec<char> = src.chars().collect();
-    let n = c.len();
-    let mut i = 0;
+/// sqlparser 로 토큰화한다. 토큰화에 실패하면(닫히지 않은 문자열 등) `None`.
+pub(crate) fn tokenize(src: &str, dialect: &dyn Dialect) -> Option<Vec<Token>> {
+    let spans = Tokenizer::new(dialect, src).tokenize_with_location().ok()?;
+    let chars: Vec<char> = src.chars().collect();
+    let offsets = Offsets::new(&chars);
     let mut out: Vec<Token> = Vec::new();
+    let mut prev_end = 0usize;
 
-    while i < n {
-        let ws_start = i;
-        i = scan_while(&c, i, char::is_whitespace);
-        if i >= n {
-            break;
+    for t in spans {
+        let Some(kind) = kind_of(&t.token) else { continue };
+        let start = offsets.at(t.span.start.line, t.span.start.column)?;
+        let end = offsets.at(t.span.end.line, t.span.end.column)?.min(chars.len());
+        if start < prev_end || end < start {
+            return None;
         }
-        let ws: String = c[ws_start..i].iter().collect();
-        let start = i;
-        let ch = c[i];
-        let nx = c.get(i + 1).copied();
-        let nx_is = |f: fn(char) -> bool| nx.map_or(false, f);
+        let mut text: String = chars[start..end].iter().collect();
+        if kind == Kind::LineComment {
+            // sqlparser 는 줄 주석에 줄바꿈을 포함하므로 떼어 내 다음 토큰의 공백으로 돌린다
+            text.truncate(text.trim_end_matches(['\r', '\n']).len());
+        }
+        let ws: String = chars[prev_end..start].iter().collect();
+        prev_end = start + text.chars().count();
+        out.push(Token { kind, text, ws, ..Default::default() });
+    }
+    Some(merge(out))
+}
 
-        let kind = if ch == '-' && nx == Some('-') {
-            i = scan_while(&c, i, |x| x != '\n');
-            Kind::LineComment
-        } else if ch == '/' && nx == Some('*') {
-            i += 2;
-            while i < n && !(c[i] == '*' && c.get(i + 1) == Some(&'/')) {
-                i += 1;
+/// sqlparser 가 여러 토큰으로 나누는 바인드 변수·식별자·대괄호 인용을 합친다.
+fn merge(tokens: Vec<Token>) -> Vec<Token> {
+    let mut out: Vec<Token> = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    let glued = |k: usize| tokens.get(k).map_or(false, |t| t.ws.is_empty());
+    let first_char = |k: usize| tokens.get(k).and_then(|t| t.text.chars().next());
+
+    while i < tokens.len() {
+        let t = &tokens[i];
+        let take = |kind: Kind, from: usize, to: usize| Token {
+            kind,
+            text: tokens[from..=to].iter().enumerate().fold(String::new(), |mut s, (n, x)| {
+                if n > 0 {
+                    s.push_str(&x.ws);
+                }
+                s.push_str(&x.text);
+                s
+            }),
+            ws: tokens[from].ws.clone(),
+            ..Default::default()
+        };
+        let closing = |open: &str, close: &str| -> Option<usize> {
+            if !(glued(i + 1) && tokens[i + 1].text == open) {
+                return None;
             }
-            i = (i + 2).min(n);
-            Kind::BlockComment
-        } else if ch == '\'' {
-            i = scan_quoted(&c, i, '\'');
-            Kind::Str
-        } else if ch == '"' || ch == '`' {
-            i = scan_quoted(&c, i, ch);
-            Kind::Quoted
-        } else if ch == '[' {
-            i = scan_until(&c, i + 1, ']');
-            Kind::Quoted
-        } else if ch == '$' {
-            if nx == Some('{') {
-                i = scan_until(&c, i + 2, '}');
-                Kind::Bind
-            } else {
-                let j = scan_while(&c, i + 1, is_name_char);
-                let numeric = j > i + 1 && c[i + 1].is_ascii_digit();
-                if j < n && c[j] == '$' && !numeric {
-                    // PostgreSQL 달러 인용 문자열: $$...$$, $tag$...$tag$
-                    let tag = &c[i..=j];
-                    let mut k = j + 1;
-                    loop {
-                        if k + tag.len() > n {
-                            k = n;
-                            break;
-                        }
-                        if &c[k..k + tag.len()] == tag {
-                            k += tag.len();
-                            break;
-                        }
-                        k += 1;
-                    }
-                    i = k;
-                    Kind::Str
-                } else if j > i + 1 {
-                    i = j;
-                    Kind::Bind
-                } else {
-                    i += 1;
-                    Kind::Op
-                }
-            }
-        } else if ch == '#' && nx == Some('{') {
-            i = scan_until(&c, i + 2, '}');
-            Kind::Bind
-        } else if ch == '#' && nx_is(is_name_char) {
-            // MSSQL 임시 테이블 #temp
-            i = scan_while(&c, i + 1, is_word_char);
-            Kind::Word
-        } else if ch == ':' && nx_is(is_name_char) {
-            i = scan_while(&c, i + 1, is_name_char);
-            Kind::Bind
-        } else if ch == '?' {
-            i += 1;
-            Kind::Bind
-        } else if ch == '@' && (nx_is(is_name_char) || nx == Some('@')) {
-            i = scan_while(&c, i + 1, |x| x == '@');
-            i = scan_while(&c, i, is_name_char);
-            Kind::Bind
-        } else if ch == '&' && (nx_is(is_word_start) || (nx == Some('&') && c.get(i + 2).map_or(false, |x| is_word_start(*x)))) {
-            // Oracle 치환 변수 &var, &&var
-            i = scan_while(&c, i + 1, |x| x == '&');
-            i = scan_while(&c, i, is_name_char);
-            Kind::Bind
-        } else if ch.is_ascii_digit()
-            || (ch == '.'
-                && nx_is(|x| x.is_ascii_digit())
-                && !(ws.is_empty()
-                    && matches!(out.last(), Some(t) if matches!(t.kind, Kind::Word | Kind::Quoted | Kind::RParen))))
-        {
-            i += 1;
-            while i < n {
-                let d = c[i];
-                if (d == 'e' || d == 'E')
-                    && matches!(c.get(i + 1), Some('+' | '-'))
-                    && c.get(i + 2).map_or(false, |x| x.is_ascii_digit())
-                {
-                    i += 3;
-                } else if d.is_alphanumeric() || d == '.' || d == '_' {
-                    i += 1;
-                } else {
-                    break;
-                }
-            }
-            Kind::Num
-        } else if is_word_start(ch) {
-            i = scan_while(&c, i, is_word_char);
-            let w: String = c[start..i].iter().collect::<String>().to_uppercase();
-            if c.get(i) == Some(&'\'') && matches!(w.as_str(), "N" | "E" | "B" | "X") {
-                // N'..', E'..', B'..', X'..' 접두 문자열
-                i = scan_quoted(&c, i, '\'');
-                Kind::Str
-            } else {
-                Kind::Word
-            }
-        } else {
-            match ch {
-                '(' => {
-                    i += 1;
-                    Kind::LParen
-                }
-                ')' => {
-                    i += 1;
-                    Kind::RParen
-                }
-                ',' => {
-                    i += 1;
-                    Kind::Comma
-                }
-                ';' => {
-                    i += 1;
-                    Kind::Semi
-                }
-                '.' => {
-                    i += 1;
-                    Kind::Dot
-                }
-                _ => {
-                    let rest: String = c[i..(i + 3).min(n)].iter().collect();
-                    let len = MULTI_OPS
-                        .iter()
-                        .find(|op| rest.starts_with(*op))
-                        .map_or(1, |op| op.chars().count());
-                    i += len;
-                    Kind::Op
-                }
-            }
+            (i + 2..tokens.len()).find(|&k| tokens[k].text == close)
         };
 
-        let mut text: String = c[start..i].iter().collect();
-        if kind == Kind::LineComment {
-            text = text.trim_end_matches('\r').to_string();
+        // MyBatis `#{x}`, `${x}` — 방언에 따라 `#` `{` … 또는 `#{x` `}` 로 나뉜다
+        if matches!(t.text.as_str(), "#" | "$") {
+            if let Some(end) = closing("{", "}") {
+                out.push(take(Kind::Bind, i, end));
+                i = end + 1;
+                continue;
+            }
         }
-        out.push(Token { kind, text, ws });
+        if (t.text.starts_with("#{") || t.text.starts_with("${")) && !t.text.contains('}') {
+            if let Some(end) = (i + 1..tokens.len()).find(|&k| tokens[k].text == "}") {
+                out.push(take(Kind::Bind, i, end));
+                i = end + 1;
+                continue;
+            }
+        }
+        // MSSQL `[name]` (대괄호 인용을 따로 처리하지 않는 방언) 은 원문 그대로 한 토큰
+        if t.text == "[" && !matches!(out.last(), Some(p) if p.ws.is_empty() && t.ws.is_empty() && matches!(p.kind, Kind::Word | Kind::Quoted | Kind::RParen))
+        {
+            if let Some(end) = (i + 1..tokens.len()).find(|&k| tokens[k].text == "]") {
+                if tokens[i + 1..end].iter().all(|x| matches!(x.kind, Kind::Word | Kind::Num | Kind::Op | Kind::Dot)) {
+                    out.push(take(Kind::Quoted, i, end));
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+        // `:name`, `:1`, `&var`, `&&var`, `@p`, `@@version`
+        let name_next = glued(i + 1) && first_char(i + 1).map_or(false, is_name_char);
+        let word_next = glued(i + 1) && first_char(i + 1).map_or(false, is_name_start);
+        if (t.text == ":" && name_next)
+            || (matches!(t.text.as_str(), "&" | "&&") && word_next)
+            || (matches!(t.text.as_str(), "@" | "@@") && name_next)
+        {
+            out.push(take(Kind::Bind, i, i + 1));
+            i += 2;
+            continue;
+        }
+        // MSSQL 임시 테이블 `#temp`
+        if t.text == "#" && word_next {
+            out.push(take(Kind::Word, i, i + 1));
+            i += 2;
+            continue;
+        }
+        // Oracle `v$version` — 방언에 따라 `v` + `$version` 으로 나뉜다
+        if t.kind == Kind::Word && glued(i + 1) && tokens[i + 1].kind == Kind::Bind && first_char(i + 1) == Some('$') {
+            out.push(take(Kind::Word, i, i + 1));
+            i += 2;
+            continue;
+        }
+        out.push(t.clone());
+        i += 1;
     }
     out
 }
@@ -248,17 +222,31 @@ pub(crate) fn tokenize(src: &str) -> Vec<Token> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sqlparser::dialect::{GenericDialect, MsSqlDialect, PostgreSqlDialect};
+
+    fn kinds_with(sql: &str, d: &dyn Dialect) -> Vec<(Kind, String)> {
+        tokenize(sql, d).expect("tokenize").into_iter().map(|t| (t.kind, t.text)).collect()
+    }
 
     fn kinds(sql: &str) -> Vec<(Kind, String)> {
-        tokenize(sql).into_iter().map(|t| (t.kind, t.text)).collect()
+        kinds_with(sql, &GenericDialect {})
     }
 
     #[test]
     fn bind_variables_are_single_tokens() {
-        let toks = kinds("a = :userId and b = #{status} and c = ${code} and d = ? and e = $1 and f = @p and g::int");
+        let toks = kinds("a = :userId and b = #{status} and c = ${code} and d = ? and e = $1 and f = @p and g::int and h = &v");
         let binds: Vec<String> = toks.iter().filter(|(k, _)| *k == Kind::Bind).map(|(_, t)| t.clone()).collect();
-        assert_eq!(binds, [":userId", "#{status}", "${code}", "?", "$1", "@p"]);
+        assert_eq!(binds, [":userId", "#{status}", "${code}", "?", "$1", "@p", "&v"]);
         assert!(toks.iter().any(|(k, t)| *k == Kind::Op && t == "::"));
+    }
+
+    #[test]
+    fn postgres_binds_and_operators() {
+        let toks = kinds_with("x = :id and j ->> 'k' = $1 and a @> b", &PostgreSqlDialect {});
+        let binds: Vec<String> = toks.iter().filter(|(k, _)| *k == Kind::Bind).map(|(_, t)| t.clone()).collect();
+        assert_eq!(binds, [":id", "$1"]);
+        assert!(toks.iter().any(|(k, t)| *k == Kind::Op && t == "->>"));
+        assert!(toks.iter().any(|(k, t)| *k == Kind::Op && t == "@>"));
     }
 
     #[test]
@@ -272,5 +260,24 @@ mod tests {
         assert_eq!(toks[5], (Kind::LineComment, "-- c".into()));
         assert_eq!(toks[6], (Kind::BlockComment, "/* b */".into()));
         assert_eq!(toks[7], (Kind::Word, "v$version".into()));
+    }
+
+    #[test]
+    fn mssql_brackets_and_temp_tables() {
+        let toks = kinds_with("select [Order Id] from #tmp", &MsSqlDialect {});
+        assert_eq!(toks[1], (Kind::Quoted, "[Order Id]".into()));
+        assert_eq!(toks[3], (Kind::Word, "#tmp".into()));
+    }
+
+    #[test]
+    fn whitespace_is_kept_and_multibyte_offsets_line_up() {
+        let toks = tokenize("select '한글'\n  , b -- 주석\nfrom t", &GenericDialect {}).unwrap();
+        let rebuilt: String = toks.iter().map(|t| format!("{}{}", t.ws, t.text)).collect();
+        assert_eq!(rebuilt, "select '한글'\n  , b -- 주석\nfrom t");
+    }
+
+    #[test]
+    fn unterminated_string_fails() {
+        assert!(tokenize("select 'abc", &GenericDialect {}).is_none());
     }
 }

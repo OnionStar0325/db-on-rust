@@ -12,6 +12,19 @@ export interface SelectionInfo {
   offset: number;
   /** 선택된 텍스트 (선택 없으면 빈 문자열) */
   selectedText: string;
+  /** 선택 영역의 문서 오프셋 [start, end). 저장된 탭에서 복원한 값에는 없을 수 있다 */
+  start?: number;
+  end?: number;
+}
+
+/**
+ * 바깥에서 교체할 에디터 내용.
+ * edit 가 있으면 전체가 아니라 그 범위만 바꾼다 (선택 영역 포맷팅). 나머지 내용·스크롤·실행 취소 기록이 유지된다.
+ */
+export interface EditorDoc {
+  text: string;
+  rev: number;
+  edit?: { start: number; end: number; text: string };
 }
 
 interface SqlEditorProps {
@@ -19,7 +32,7 @@ interface SqlEditorProps {
    * 바깥에서 내용을 교체할 때만 rev 가 바뀐다 (탭 전환, 포맷 등).
    * 입력 내용은 에디터(Monaco 모델)가 직접 보관하고 onChange 로만 알린다 — 키 입력마다 상위가 리렌더되지 않도록.
    */
-  doc: { text: string; rev: number };
+  doc: EditorDoc;
   onChange: (value: string) => void;
   primaryColor?: string;
   /** 구문/스키마 검사에 사용할 접속 URL */
@@ -128,8 +141,22 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
     if (!model || model.getValue() === doc.text) return;
     applyingExternal.current = true;
     try {
-      editor.executeEdits('external', [{ range: model.getFullModelRange(), text: doc.text, forceMoveMarkers: true }]);
-      editor.pushUndoStop();
+      const { edit } = doc;
+      if (edit && edit.end <= model.getValueLength()) {
+        const from = model.getPositionAt(edit.start);
+        const until = model.getPositionAt(edit.end);
+        const range = new monacoRef.current.Range(from.lineNumber, from.column, until.lineNumber, until.column);
+        editor.pushUndoStop();
+        editor.executeEdits('external', [{ range, text: edit.text, forceMoveMarkers: true }]);
+        editor.pushUndoStop();
+        // 바뀐 영역을 다시 선택해 두어 연속 포맷/실행이 같은 범위에 적용되게 한다
+        const to = model.getPositionAt(edit.start + edit.text.length);
+        editor.setSelection(new monacoRef.current.Range(from.lineNumber, from.column, to.lineNumber, to.column));
+      }
+      if (model.getValue() !== doc.text) {
+        editor.executeEdits('external', [{ range: model.getFullModelRange(), text: doc.text, forceMoveMarkers: true }]);
+        editor.pushUndoStop();
+      }
     } finally {
       applyingExternal.current = false;
     }
@@ -289,6 +316,8 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
       onSelectionRef.current({
         offset: model.getOffsetAt(e.selection.getPosition()),
         selectedText: e.selection.isEmpty() ? '' : model.getValueInRange(e.selection),
+        start: model.getOffsetAt(e.selection.getStartPosition()),
+        end: model.getOffsetAt(e.selection.getEndPosition()),
       });
     });
 

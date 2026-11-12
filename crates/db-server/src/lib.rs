@@ -20,7 +20,7 @@ use db_core::{
     EnvironmentLevel, EnvironmentTheme, RowCursor, RowData, RowDiff, SqlReverseGenerator, VariableBinder,
 };
 use db_drivers::{execute_first_chunk_pooled, DriverFactory, ParallelQueryExecutor, PoolConfig, QueryTarget};
-use db_formatter::{FormatterConfig, SqlFormatter};
+use db_formatter::{FormatMode, FormatterConfig, SqlFormatter};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -606,6 +606,12 @@ async fn delete_connection(
 #[derive(Deserialize)]
 struct FormatRequest {
     sql: String,
+    /// 토큰화·구문 분석 방언. 없으면 범용 방언.
+    #[serde(default)]
+    kind: Option<DatabaseKind>,
+    /// "layout"(기본) | "ast"
+    #[serde(default)]
+    mode: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -617,7 +623,14 @@ async fn format_sql(
     axum::extract::State(state): axum::extract::State<AppState>,
     Json(payload): Json<FormatRequest>,
 ) -> Json<FormatResponse> {
-    let formatted = state.formatter.format(&payload.sql);
+    let mode = match payload.mode.as_deref() {
+        Some("ast") => FormatMode::Ast,
+        _ => FormatMode::Layout,
+    };
+    let formatted = match payload.kind {
+        Some(kind) => state.formatter.format_with(&payload.sql, validate::dialect_for(kind).as_ref(), mode),
+        None => state.formatter.format_with(&payload.sql, &sqlparser::dialect::GenericDialect {}, mode),
+    };
     Json(FormatResponse { formatted })
 }
 

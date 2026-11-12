@@ -43,6 +43,12 @@ export interface EditorOptions {
    *  perTab: 탭마다 접속을 따로 가짐. 모든 탭이 한 줄에 보임
    */
   tabScope: 'perConnection' | 'perTab';
+  /**
+   * SQL 포맷팅 방식
+   *  layout: 원문 토큰과 주석을 유지한 채 줄 배치만 바꿈
+   *  ast: sqlparser 로 구문 분석해 정규화한 뒤 줄 배치 (분석 실패·줄 주석 있는 문장은 layout 으로 처리)
+   */
+  formatMode: 'layout' | 'ast';
 }
 
 export interface Settings {

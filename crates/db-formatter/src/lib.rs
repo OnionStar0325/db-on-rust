@@ -7,11 +7,30 @@
 //! - 테이블 별칭의 AS는 생략, 결과 컬럼 별칭에는 AS를 붙임.
 //! - JOIN 조건은 `ON` 다음 `AND`, WHERE 조건은 첫 줄 다음 `AND`로 오른쪽 정렬.
 //! - 긴 함수식·조건·CASE·`||` 연결은 의미 단위로 줄을 나눔.
+//! - 절 키워드는 첫 단어의 오른쪽 끝을 맞춘다(river). `SELECT` / `  FROM` / ` WHERE` / `   AND` / ` GROUP BY`.
+//! - 블록 주석(`/* … */`)은 이웃 토큰에 붙였다가 포맷팅 뒤 그 토큰 옆에 다시 쓴다.
 //! - SELECT/INSERT/UPDATE/DELETE/WITH 이외의 문장은 공백을 그대로 두고 대소문자만 정리.
+//!
+//! 토큰화는 sqlparser 의 방언별 `Tokenizer`가 맡는다. [`FormatMode::Ast`]는 각 문장을
+//! sqlparser 로 구문 분석해 AST 로 다시 출력(정규화)한 뒤 같은 레이아웃 규칙으로 줄을 나눈다.
 
+mod comments;
 mod lexer;
 
 use lexer::{Kind, Token};
+use sqlparser::dialect::{Dialect, GenericDialect};
+use sqlparser::parser::Parser;
+
+/// 포맷팅 방식.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FormatMode {
+    /// 원문 토큰(주석 포함)을 유지한 채 줄 배치만 바꾼다.
+    #[default]
+    Layout,
+    /// 문장을 구문 분석해 AST 로 다시 출력한 뒤 줄을 나눈다. 키워드·공백·연산자 표기가 정규화된다.
+    /// 블록 주석은 원래 이웃 토큰 옆에 다시 넣는다. 구문 분석에 실패하거나 줄 주석이 있는 문장은 `Layout`으로 처리한다.
+    Ast,
+}
 
 #[derive(Debug, Clone)]
 pub struct FormatterConfig {
@@ -21,6 +40,7 @@ pub struct FormatterConfig {
     pub lines_between_queries: usize,
     /// 이 폭을 넘는 식은 의미 단위로 줄을 나눈다.
     pub max_line_width: usize,
+    pub mode: FormatMode,
 }
 
 impl Default for FormatterConfig {
@@ -30,6 +50,7 @@ impl Default for FormatterConfig {
             indent_spaces: 4,
             lines_between_queries: 2,
             max_line_width: 80,
+            mode: FormatMode::Layout,
         }
     }
 }
@@ -43,9 +64,18 @@ impl SqlFormatter {
         Self { config }
     }
 
+    /// 범용 방언과 설정의 모드로 포맷팅한다.
     pub fn format(&self, sql: &str) -> String {
+        self.format_with(sql, &GenericDialect {}, self.config.mode)
+    }
+
+    /// 지정한 방언·모드로 포맷팅한다. 토큰화할 수 없는 SQL(닫히지 않은 문자열 등)은 그대로 돌려준다.
+    pub fn format_with(&self, sql: &str, dialect: &dyn Dialect, mode: FormatMode) -> String {
         let f = Fmt { cfg: &self.config };
-        let nodes = build_tree(lexer::tokenize(sql));
+        let Some(tokens) = lexer::tokenize(sql, dialect) else {
+            return sql.to_string();
+        };
+        let nodes = build_tree(comments::attach(tokens));
         let mut parts: Vec<String> = Vec::new();
 
         for (stmt, semi) in split_statements(nodes) {
@@ -59,7 +89,15 @@ impl SqlFormatter {
                 .collect();
             let body = &stmt[body_start..];
             if !body.is_empty() {
-                let mut b = f.statement(body);
+                let canonical = match mode {
+                    FormatMode::Ast => canonical_body(body, dialect),
+                    FormatMode::Layout => None,
+                };
+                let mut b = match &canonical {
+                    Some(c) => f.statement(c),
+                    None => f.statement(body),
+                };
+                let body = canonical.as_deref().unwrap_or(body);
                 if semi {
                     if matches!(body.last(), Some(Node::Tok(t)) if t.kind == Kind::LineComment) {
                         b.push(";".into());
@@ -73,10 +111,97 @@ impl SqlFormatter {
                 continue;
             }
             let text: Vec<String> = lines.iter().map(|l| l.trim_end().to_string()).collect();
-            parts.push(text.join("\n"));
+            parts.push(text.join("
+"));
         }
 
-        parts.join(&"\n".repeat(self.config.lines_between_queries.max(1)))
+        parts.join(&"
+".repeat(self.config.lines_between_queries.max(1)))
+    }
+}
+
+// ───────────────────────────── AST 정규화 ─────────────────────────────
+
+/// 문장 하나를 sqlparser 로 구문 분석해 AST 출력으로 바꾼 토큰 트리.
+/// 주석이 있거나, 문장이 하나로 분석되지 않거나, 다시 토큰화할 수 없으면 `None`.
+fn canonical_body(body: &[Node], dialect: &dyn Dialect) -> Option<Vec<Node>> {
+    if contains_comment(body) {
+        return None;
+    }
+    // sqlparser 가 모르는 바인드 변수는 자리표시자로 바꿔 분석하고 출력 뒤 되돌린다
+    let mut binds: Vec<String> = Vec::new();
+    let mut src = String::new();
+    write_nodes(body, &mut src, &mut binds);
+    let statements = Parser::parse_sql(dialect, &src).ok()?;
+    let [stmt] = statements.as_slice() else { return None };
+    let printed = stmt.to_string();
+    let mut tokens = lexer::tokenize(&printed, dialect)?;
+    for t in &mut tokens {
+        if let Some(n) = t.text.strip_prefix(BIND_MARK).and_then(|n| n.parse::<usize>().ok()) {
+            t.text = binds.get(n)?.clone();
+            t.kind = Kind::Bind;
+        }
+    }
+    if tokens.iter().any(|t| t.text.starts_with(BIND_MARK)) {
+        return None;
+    }
+    // 원문 토큰에 붙어 있던 블록 주석을 다시 출력한 토큰으로 옮긴다
+    let mut orig: Vec<&Token> = Vec::new();
+    flatten(body, &mut orig);
+    comments::transfer(&orig, &mut tokens)?;
+    Some(build_tree(tokens))
+}
+
+fn flatten<'a>(nodes: &'a [Node], out: &mut Vec<&'a Token>) {
+    for n in nodes {
+        match n {
+            Node::Tok(t) => out.push(t),
+            Node::Group(g) => {
+                out.push(&g.open);
+                flatten(&g.children, out);
+                if let Some(c) = &g.close {
+                    out.push(c);
+                }
+            }
+        }
+    }
+}
+
+const BIND_MARK: &str = ":__omd_bind_";
+
+fn contains_comment(nodes: &[Node]) -> bool {
+    nodes.iter().any(|n| match n {
+        Node::Tok(_) => is_comment(n),
+        Node::Group(g) => contains_comment(&g.children),
+    })
+}
+
+fn write_nodes(nodes: &[Node], out: &mut String, binds: &mut Vec<String>) {
+    for n in nodes {
+        match n {
+            Node::Tok(t) => write_tok(t, out, binds),
+            Node::Group(g) => {
+                write_tok(&g.open, out, binds);
+                write_nodes(&g.children, out, binds);
+                if let Some(c) = &g.close {
+                    write_tok(c, out, binds);
+                }
+            }
+        }
+    }
+}
+
+fn write_tok(t: &Token, out: &mut String, binds: &mut Vec<String>) {
+    out.push_str(if t.ws.is_empty() { "" } else { " " });
+    // `?`·`$1`·`:name` 은 sqlparser 가 자리표시자로 이해하지만, 나머지 형태는 바꿔 넣는다
+    let plain = t.text == "?"
+        || t.text.strip_prefix('$').map_or(false, |r| r.chars().all(|c| c.is_ascii_digit()))
+        || t.text.strip_prefix(':').map_or(false, |r| r.chars().all(|c| c.is_alphanumeric() || c == '_'));
+    if t.kind == Kind::Bind && !plain {
+        out.push_str(&format!("{BIND_MARK}{}", binds.len()));
+        binds.push(t.text.clone());
+    } else {
+        out.push_str(&t.text);
     }
 }
 
@@ -248,7 +373,8 @@ fn strip_as(nodes: &[Node]) -> Vec<Node> {
             Some(Node::Tok(t)) => (t.kind == Kind::Word && !t.text.eq_ignore_ascii_case("OF")) || t.kind == Kind::Quoted,
             _ => false,
         };
-        if alias_next {
+        let commented = matches!(&v[k], Node::Tok(t) if comments::has_comments(t));
+        if alias_next && !commented {
             v.remove(k);
         }
     }
@@ -283,7 +409,7 @@ fn add_as(item: &[Node]) -> Vec<Node> {
     };
     let mut v = item.to_vec();
     if last_ok && prev_ok {
-        v.insert(n - 1, Node::Tok(Token { kind: Kind::Word, text: "AS".into(), ws: " ".into() }));
+        v.insert(n - 1, Node::Tok(Token { kind: Kind::Word, text: "AS".into(), ws: " ".into(), ..Default::default() }));
     }
     v
 }
@@ -381,6 +507,17 @@ fn pad(n: usize) -> String {
     " ".repeat(n)
 }
 
+/// 블록 주석을 뺀 머리글 폭 — 목록 항목 정렬 기준. 앞 공백은 센다.
+fn keyword_width(header: &str) -> usize {
+    let lead = header.chars().take_while(|c| *c == ' ').count();
+    let mut rest = header.trim_start().to_string();
+    while let Some(a) = rest.find("/*") {
+        let b = rest[a..].find("*/").map_or(rest.len(), |b| a + b + 2);
+        rest.replace_range(a..b, "");
+    }
+    lead + width(&rest.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
 /// `prefix`를 붙인 첫 줄 뒤로, 나머지 줄을 prefix 폭만큼 들여 붙인다.
 fn push_block(lines: &mut Vec<String>, prefix: &str, block: Vec<String>) {
     let w = width(prefix);
@@ -457,7 +594,12 @@ impl Out {
 
 struct Clause {
     key: String,
+    /// 절 키워드 (첫 토큰 앞 주석은 `above`로 뺐다).
     header: String,
+    /// 첫 키워드 단어 폭 — 오른쪽 정렬 기준.
+    first_w: usize,
+    /// 절 앞에 따로 줄로 쓸 주석.
+    above: Vec<String>,
     start: usize,
     end: usize,
 }
@@ -475,11 +617,40 @@ impl Fmt<'_> {
         self.cfg.max_line_width
     }
 
-    fn text(&self, t: &Token) -> String {
+    /// 토큰 본문 (붙은 주석 제외).
+    fn core(&self, t: &Token) -> String {
         if t.kind == Kind::Word && self.cfg.uppercase_keywords {
             t.text.to_uppercase()
         } else {
             t.text.clone()
+        }
+    }
+
+    /// 토큰 본문과 붙은 블록 주석.
+    fn text(&self, t: &Token) -> String {
+        let mut s = String::new();
+        for (_, c) in &t.lead {
+            s.push_str(c);
+            s.push(' ');
+        }
+        s.push_str(&self.core(t));
+        self.push_trail(t, &mut s);
+        s
+    }
+
+    /// 닫는 괄호와 그 뒤에 붙은 블록 주석. 닫히지 않은 괄호면 빈 문자열.
+    fn close_text(&self, g: &Group) -> String {
+        g.close.as_ref().map_or(String::new(), |c| {
+            let mut s = ")".to_string();
+            self.push_trail(c, &mut s);
+            s
+        })
+    }
+
+    fn push_trail(&self, t: &Token, s: &mut String) {
+        for (_, c) in &t.trail {
+            s.push(' ');
+            s.push_str(c);
         }
     }
 
@@ -501,8 +672,16 @@ impl Fmt<'_> {
         for n in nodes {
             match n {
                 Node::Tok(t) => {
+                    for (ws, c) in &t.lead {
+                        out.push_str(ws);
+                        out.push_str(c);
+                    }
                     out.push_str(&t.ws);
-                    out.push_str(&self.text(t));
+                    out.push_str(&self.core(t));
+                    for (ws, c) in &t.trail {
+                        out.push_str(ws);
+                        out.push_str(c);
+                    }
                 }
                 Node::Group(g) => {
                     out.push_str(&g.open.ws);
@@ -511,6 +690,10 @@ impl Fmt<'_> {
                     if let Some(c) = &g.close {
                         out.push_str(&c.ws);
                         out.push(')');
+                        for (ws, cm) in &c.trail {
+                            out.push_str(ws);
+                            out.push_str(cm);
+                        }
                     }
                 }
             }
@@ -537,15 +720,25 @@ impl Fmt<'_> {
                 if let Some(last) = out.last_mut() {
                     last.end = i;
                 }
+                let mut above = Vec::new();
+                let mut first_w = 0;
                 let header = nodes[i..i + len]
                     .iter()
-                    .filter_map(|n| match n {
+                    .enumerate()
+                    .filter_map(|(k, n)| match n {
+                        Node::Tok(t) if k == 0 => {
+                            above.extend(t.lead.iter().map(|(_, c)| c.clone()));
+                            let mut s = self.core(t);
+                            first_w = width(&s);
+                            self.push_trail(t, &mut s);
+                            Some(s)
+                        }
                         Node::Tok(t) => Some(self.text(t)),
                         Node::Group(_) => None,
                     })
                     .collect::<Vec<_>>()
                     .join(" ");
-                out.push(Clause { key, header, start: i + len, end: nodes.len() });
+                out.push(Clause { key, header, first_w, above, start: i + len, end: nodes.len() });
                 i += len;
             } else {
                 if out.is_empty() {
@@ -558,10 +751,20 @@ impl Fmt<'_> {
     }
 
     fn render(&self, nodes: &[Node], cs: &[Clause], base: usize) -> Vec<String> {
+        // 절 키워드 첫 단어의 오른쪽 끝을 맞출 열. WITH 와 집합 연산자(INTERSECT 등)는 기준에서 뺀다.
+        let river = cs
+            .iter()
+            .filter(|c| !matches!(c.key.as_str(), "WITH" | "SETOP"))
+            .map(|c| c.first_w)
+            .max()
+            .unwrap_or(0);
         let mut lines = Vec::new();
         for c in cs {
             let body = &nodes[c.start..c.end];
-            let h = c.header.as_str();
+            let indent = if c.key == "WITH" { 0 } else { river.saturating_sub(c.first_w) };
+            lines.extend(c.above.iter().map(|a| format!("{}{a}", pad(indent))));
+            let padded = format!("{}{}", pad(indent), c.header);
+            let h = padded.as_str();
             let new = match c.key.as_str() {
                 "WITH" => self.with_clause(h, body, base),
                 "SELECT" => self.select_clause(h, body, base),
@@ -569,8 +772,8 @@ impl Fmt<'_> {
                     let items: Vec<Vec<Node>> = split_commas(body).iter().map(|i| strip_as(i)).collect();
                     self.list(h, &items, base)
                 }
-                "JOIN" => self.join_clause(h, body, base),
-                "WHERE" | "HAVING" | "START WITH" | "CONNECT BY" => self.conditions(h, width(h), body, base),
+                "JOIN" => self.join_clause(h, body, base, river),
+                "WHERE" | "HAVING" | "START WITH" | "CONNECT BY" => self.conditions(h, river, body, base),
                 "GROUP BY" | "ORDER BY" | "SET" | "RETURNING" | "ON DUPLICATE KEY UPDATE" => {
                     self.list(h, &split_commas(body), base)
                 }
@@ -599,7 +802,7 @@ impl Fmt<'_> {
         if items.is_empty() {
             return vec![header.to_string()];
         }
-        let col = width(header) + 1;
+        let col = keyword_width(header) + 1;
         let mut lines = Vec::new();
         for (k, item) in items.iter().enumerate() {
             let prefix = if k == 0 { format!("{header} ") } else { format!("{}, ", pad(col.saturating_sub(2))) };
@@ -608,23 +811,32 @@ impl Fmt<'_> {
         lines
     }
 
-    /// 첫 조건은 `kw` 줄에, 이후는 AND/OR를 `end` 열에 오른쪽 정렬.
-    fn conditions(&self, kw: &str, end: usize, nodes: &[Node], base: usize) -> Vec<String> {
+    /// 첫 조건은 이미 정렬된 `head` 줄에, 이후는 AND/OR의 끝을 `end` 열에 맞춘다.
+    /// AND/OR 앞에 붙은 블록 주석은 그 위 줄에 쓴다.
+    fn conditions(&self, head: &str, end: usize, nodes: &[Node], base: usize) -> Vec<String> {
         if nodes.is_empty() {
-            return vec![format!("{}{kw}", pad(end.saturating_sub(width(kw))))];
+            return vec![head.to_string()];
         }
         let mut lines = Vec::new();
-        for (k, (conn, seg)) in self.split_conditions(nodes).into_iter().enumerate() {
-            let word = if k == 0 { kw.to_string() } else { conn };
-            let prefix = format!("{}{word} ", pad(end.saturating_sub(width(&word))));
+        for (conn, seg) in self.split_conditions(nodes) {
+            let prefix = match conn {
+                None => format!("{head} "),
+                Some(t) => {
+                    let mut word = self.core(&t);
+                    let indent = pad(end.saturating_sub(width(&word)));
+                    lines.extend(t.lead.iter().map(|(_, c)| format!("{indent}{c}")));
+                    self.push_trail(&t, &mut word);
+                    format!("{indent}{word} ")
+                }
+            };
             push_block(&mut lines, &prefix, self.expr(&seg, base + width(&prefix)));
         }
         lines
     }
 
     /// 최상위 AND/OR로 나눈다. BETWEEN … AND 와 CASE 내부는 나누지 않는다.
-    fn split_conditions(&self, nodes: &[Node]) -> Vec<(String, Vec<Node>)> {
-        let mut out: Vec<(String, Vec<Node>)> = vec![(String::new(), Vec::new())];
+    fn split_conditions(&self, nodes: &[Node]) -> Vec<(Option<Token>, Vec<Node>)> {
+        let mut out: Vec<(Option<Token>, Vec<Node>)> = vec![(None, Vec::new())];
         let mut case_depth = 0usize;
         let mut between = false;
         for n in nodes {
@@ -635,7 +847,7 @@ impl Fmt<'_> {
                     "BETWEEN" if case_depth == 0 => between = true,
                     "AND" if case_depth == 0 && between => between = false,
                     "AND" | "OR" if case_depth == 0 => {
-                        out.push((self.text(t), Vec::new()));
+                        out.push((Some(t.clone()), Vec::new()));
                         continue;
                     }
                     _ => {}
@@ -680,18 +892,19 @@ impl Fmt<'_> {
         self.list(&head, &items, base)
     }
 
-    fn join_clause(&self, header: &str, body: &[Node], base: usize) -> Vec<String> {
+    fn join_clause(&self, header: &str, body: &[Node], base: usize, river: usize) -> Vec<String> {
         let split = body.iter().position(|n| is_word(n, "ON") || is_word(n, "USING"));
         let table = &body[..split.unwrap_or(body.len())];
         let mut lines = self.simple(header, &strip_as(table), base);
         if let Some(k) = split {
             let rest = &body[k + 1..];
             let Node::Tok(kw) = &body[k] else { unreachable!() };
-            let kw = self.text(kw);
+            let indent = pad(river.saturating_sub(width(&self.core(kw))));
+            let head = format!("{indent}{}", self.text(kw));
             if is_word(&body[k], "ON") {
-                lines.extend(self.conditions(&kw, 4, rest, base));
+                lines.extend(self.conditions(&head, river, rest, base));
             } else {
-                lines.extend(self.simple(&format!("  {kw}"), rest, base));
+                lines.extend(self.simple(&head, rest, base));
             }
         }
         lines
@@ -718,7 +931,7 @@ impl Fmt<'_> {
                         lines.push(format!("{}{l}", pad(ind)));
                     }
                     let tail = &cte[g + 1..];
-                    let close = if grp.close.is_some() { ")" } else { "" };
+                    let close = self.close_text(grp);
                     lines.push(if tail.is_empty() { close.to_string() } else { format!("{close} {}", self.inline(tail)) });
                 }
                 _ => lines.push(format!("{lead}{}", self.inline(cte))),
@@ -731,7 +944,7 @@ impl Fmt<'_> {
         if let Some(Node::Group(g)) = body.last() {
             if body.len() >= 2 && !is_query(&g.children) {
                 let head = format!("{header} {}", self.inline(&body[..body.len() - 1]));
-                return self.paren_list(&head, &split_commas(&g.children), g.close.is_some(), base);
+                return self.paren_list(&head, &split_commas(&g.children), &self.close_text(g), base);
             }
         }
         self.simple(header, body, base)
@@ -742,7 +955,7 @@ impl Fmt<'_> {
         for (k, row) in split_commas(body).iter().enumerate() {
             let lead = if k == 0 { header.to_string() } else { ",".to_string() };
             match row.as_slice() {
-                [Node::Group(g)] => lines.extend(self.paren_list(&lead, &split_commas(&g.children), g.close.is_some(), base)),
+                [Node::Group(g)] => lines.extend(self.paren_list(&lead, &split_commas(&g.children), &self.close_text(g), base)),
                 _ => lines.extend(self.simple(&lead, row, base)),
             }
         }
@@ -753,8 +966,7 @@ impl Fmt<'_> {
     }
 
     /// `head (` / 한 줄에 한 항목 / `)` — INSERT 컬럼과 VALUES 값을 줄 단위로 대응시킨다.
-    fn paren_list(&self, head: &str, items: &[Vec<Node>], closed: bool, base: usize) -> Vec<String> {
-        let close = if closed { ")" } else { "" };
+    fn paren_list(&self, head: &str, items: &[Vec<Node>], close: &str, base: usize) -> Vec<String> {
         if items.is_empty() {
             return vec![format!("{head} ({close}")];
         }
@@ -848,15 +1060,14 @@ impl Fmt<'_> {
         out.put("(", space_group(&out.prev));
         out.prev = P::Open;
         self.walk(out, &g.children, false);
-        if g.close.is_some() {
-            out.put(")", false);
-        }
+        out.put(&self.close_text(g), false);
         out.prev = P::Close;
     }
 
     fn group_brk(&self, out: &mut Out, g: &Group) {
         let sp = space_group(&out.prev);
-        let close = if g.close.is_some() { ")" } else { "" };
+        let close = self.close_text(g);
+        let close = close.as_str();
 
         if is_query(&g.children) {
             out.put("(", sp);
@@ -902,9 +1113,9 @@ impl Fmt<'_> {
             // 괄호 조건식: AND/OR를 괄호 안쪽 열에 맞춘다.
             let start = out.abs() - out.col;
             for (k, (conn, seg)) in self.split_conditions(&g.children).into_iter().enumerate() {
-                if k > 0 {
+                if let Some(t) = conn.filter(|_| k > 0) {
                     out.newline(start);
-                    out.put(&conn, false);
+                    out.put(&self.text(&t), false);
                 }
                 let sp2 = k > 0;
                 let b = self.expr(&seg, out.start_col(sp2));
@@ -1073,8 +1284,8 @@ mod tests {
 WITH ACTIVE AS (
     SELECT ID
          , NAME
-    FROM USERS
-    WHERE STATUS = :status
+      FROM USERS
+     WHERE STATUS = :status
 )
 SELECT U.ID
      , U.NAME AS USER_NAME
@@ -1084,16 +1295,16 @@ SELECT U.ID
            WHEN SUM(O.AMOUNT) > 100 THEN 'GOLD'
            ELSE 'NORMAL'
        END AS GRADE
-FROM ACTIVE U
-LEFT JOIN ORDERS O
-  ON O.USER_ID = U.ID
- AND O.DELETED = 0
-WHERE U.ID > :minId
-  AND U.NAME LIKE 'A%'
-GROUP BY U.ID
-       , U.NAME
-ORDER BY ORDER_CNT DESC
-FETCH FIRST 1 ROWS ONLY";
+  FROM ACTIVE U
+  LEFT JOIN ORDERS O
+    ON O.USER_ID = U.ID
+   AND O.DELETED = 0
+ WHERE U.ID > :minId
+   AND U.NAME LIKE 'A%'
+ GROUP BY U.ID
+        , U.NAME
+ ORDER BY ORDER_CNT DESC
+ FETCH FIRST 1 ROWS ONLY";
         assert_eq!(fmt(sql), expected);
     }
 
@@ -1118,7 +1329,7 @@ VALUES (
     fn union_all_on_own_line() {
         assert_eq!(
             fmt("select a from t1 union all select a from t2"),
-            "SELECT A\nFROM T1\nUNION ALL\nSELECT A\nFROM T2"
+            "SELECT A\n  FROM T1\n UNION ALL\nSELECT A\n  FROM T2"
         );
     }
 
@@ -1134,7 +1345,7 @@ SELECT U.FIRST_NAME
            || ' <'
            || U.EMAIL_ADDRESS
            || '>' AS FULL_LABEL
-FROM USERS U";
+  FROM USERS U";
         assert_eq!(fmt(sql), expected);
     }
 
@@ -1147,7 +1358,7 @@ SELECT COALESCE(
            CUSTOMER_SECONDARY_EMAIL_ADDRESS,
            'none'
        ) AS EMAIL
-FROM CUSTOMERS";
+  FROM CUSTOMERS";
         assert_eq!(fmt(sql), expected);
     }
 
@@ -1156,12 +1367,12 @@ FROM CUSTOMERS";
         let sql = "select * from (select id from t where a = 1) x where x.id in (select id from u) and (x.a = 1 or x.b between 1 and 2)";
         let expected = "\
 SELECT *
-FROM (SELECT ID
-      FROM T
-      WHERE A = 1) X
-WHERE X.ID IN (SELECT ID
-               FROM U)
-  AND (X.A = 1 OR X.B BETWEEN 1 AND 2)";
+  FROM (SELECT ID
+          FROM T
+         WHERE A = 1) X
+ WHERE X.ID IN (SELECT ID
+                  FROM U)
+   AND (X.A = 1 OR X.B BETWEEN 1 AND 2)";
         assert_eq!(fmt(sql), expected);
     }
 
@@ -1169,9 +1380,9 @@ WHERE X.ID IN (SELECT ID
     fn update_and_delete() {
         assert_eq!(
             fmt("update users u set name = ?, age = $1 where id = @id"),
-            "UPDATE USERS U\nSET NAME = ?\n  , AGE = $1\nWHERE ID = @id"
+            "UPDATE USERS U\n   SET NAME = ?\n     , AGE = $1\n WHERE ID = @id"
         );
-        assert_eq!(fmt("delete from users where id = :id"), "DELETE FROM USERS\nWHERE ID = :id");
+        assert_eq!(fmt("delete from users where id = :id"), "DELETE FROM USERS\n WHERE ID = :id");
     }
 
     #[test]
@@ -1182,7 +1393,7 @@ WHERE X.ID IN (SELECT ID
 SELECT \"MixedCase\"
      , 'abc''d' AS TXT
      , X::INT
-FROM DUAL;
+  FROM DUAL;
 
 SELECT 1";
         assert_eq!(fmt(sql), expected);
@@ -1197,7 +1408,7 @@ SELECT 1";
     fn short_case_stays_inline() {
         assert_eq!(
             fmt("select case when a > 0 then 1 else 0 end flag from t"),
-            "SELECT CASE WHEN A > 0 THEN 1 ELSE 0 END AS FLAG\nFROM T"
+            "SELECT CASE WHEN A > 0 THEN 1 ELSE 0 END AS FLAG\n  FROM T"
         );
     }
 
@@ -1205,6 +1416,117 @@ SELECT 1";
     fn line_comment_inside_query_keeps_following_tokens_on_new_line() {
         let out = fmt("select a -- first\n, b from t");
         assert!(out.contains("-- first\n"), "{out}");
-        assert!(out.ends_with("FROM T"), "{out}");
+        assert!(out.ends_with("  FROM T"), "{out}");
+    }
+}
+#[cfg(test)]
+mod ast_tests {
+    use super::*;
+    use sqlparser::dialect::{MsSqlDialect, PostgreSqlDialect};
+
+    fn ast(sql: &str) -> String {
+        SqlFormatter::new(FormatterConfig::default()).format_with(sql, &GenericDialect {}, FormatMode::Ast)
+    }
+
+    #[test]
+    fn normalizes_operators_and_restores_binds() {
+        assert_eq!(
+            ast("select a,b c from t where x != 1 and y = #{name} and z = :id and w = ${v}"),
+            "SELECT A\n     , B AS C\n  FROM T\n WHERE X <> 1\n   AND Y = #{name}\n   AND Z = :id\n   AND W = ${v}"
+        );
+    }
+
+    #[test]
+    fn multiple_statements_and_ddl() {
+        assert_eq!(
+            ast("update t set a=1 where b<>2; create table x (id int primary key,name varchar(10))"),
+            "UPDATE T\n   SET A = 1\n WHERE B <> 2;\n\nCREATE TABLE X (ID INT PRIMARY KEY, NAME VARCHAR(10))"
+        );
+    }
+
+    #[test]
+    fn line_comments_and_unparsable_statements_fall_back_to_layout() {
+        let layout = SqlFormatter::new(FormatterConfig::default());
+        for sql in ["select a -- keep\nfrom t", "-- head\nselect a from t, u where t.id = u.id(+)"] {
+            assert_eq!(ast(sql), layout.format(sql));
+        }
+    }
+
+    #[test]
+    fn block_comments_return_to_their_tokens_after_normalizing() {
+        assert_eq!(
+            ast("select /*+ index(t ix) */ a, /* c1 */ b from t where x != 1 /* c3 */ and y = 2"),
+            "SELECT /*+ index(t ix) */ A\n     , /* c1 */ B\n  FROM T\n WHERE X <> 1 /* c3 */\n   AND Y = 2"
+        );
+    }
+
+    #[test]
+    fn dialect_specific_syntax() {
+        let f = SqlFormatter::new(FormatterConfig::default());
+        let pg = f.format_with("select data->>'k' from t where id = $1", &PostgreSqlDialect {}, FormatMode::Ast);
+        assert_eq!(pg, "SELECT DATA ->> 'k'\n  FROM T\n WHERE ID = $1");
+        let ms = f.format_with("select top 10 [Order Id] from #tmp", &MsSqlDialect {}, FormatMode::Layout);
+        assert_eq!(ms, "SELECT TOP 10 [Order Id]\n  FROM #TMP");
+    }
+
+    #[test]
+    fn untokenizable_input_is_returned_unchanged() {
+        assert_eq!(ast("select 'open"), "select 'open");
+    }
+}
+
+#[cfg(test)]
+mod comment_tests {
+    use super::*;
+
+    fn fmt(sql: &str) -> String {
+        SqlFormatter::new(FormatterConfig::default()).format(sql)
+    }
+
+    #[test]
+    fn hint_stays_after_select_and_list_keeps_river() {
+        assert_eq!(fmt("select /*+ index(t ix) */ a, b from t"), "SELECT /*+ index(t ix) */ A\n     , B\n  FROM T");
+    }
+
+    #[test]
+    fn inline_comments_follow_their_neighbor_tokens() {
+        assert_eq!(
+            fmt("select a, /* c1 */ b from t /* c2 */ where x = 1 /* c3 */ and y = 2 group /* g */ by a"),
+            "SELECT A\n     , /* c1 */ B\n  FROM T /* c2 */\n WHERE X = 1 /* c3 */\n   AND Y = 2\n GROUP /* g */ BY A"
+        );
+    }
+
+    #[test]
+    fn own_line_comments_before_clauses_and_conditions_stay_on_their_line() {
+        assert_eq!(
+            fmt("select a from t\n/* filter */\nwhere x = 1\n/* second */\nand y = 2"),
+            "SELECT A\n  FROM T\n /* filter */\n WHERE X = 1\n   /* second */\n   AND Y = 2"
+        );
+    }
+
+    #[test]
+    fn comments_after_closing_parens_and_inside_lists() {
+        assert_eq!(
+            fmt("select count(/* empty */) from t join u using (id) /* j */ where a in (1 /* one */, 2)"),
+            "SELECT COUNT(/* empty */)\n  FROM T\n  JOIN U\n USING (ID) /* j */\n WHERE A IN (1 /* one */, 2)"
+        );
+        assert_eq!(
+            fmt("insert into t (a /* x */, b) /* cols */ values (1, /* y */ 2)"),
+            "INSERT INTO T (\n    A /* x */\n  , B\n) /* cols */\nVALUES (\n    1\n  , /* y */ 2\n)"
+        );
+    }
+
+    #[test]
+    fn statement_leading_and_unknown_statement_comments_are_kept() {
+        assert_eq!(fmt("/* head */\nselect 1 from dual"), "/* head */\nSELECT 1\n  FROM DUAL");
+        assert_eq!(fmt("create table t (\n  id int /* pk */\n)"), "CREATE TABLE T (\n  ID INT /* pk */\n)");
+    }
+
+    #[test]
+    fn river_aligns_to_longest_clause_keyword() {
+        assert_eq!(
+            fmt("select a from t start with p is null connect by prior id = p order by a nulls last"),
+            " SELECT A\n   FROM T\n  START WITH P IS NULL\nCONNECT BY PRIOR ID = P\n  ORDER BY A NULLS LAST"
+        );
     }
 }

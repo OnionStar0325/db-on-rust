@@ -25,7 +25,7 @@ tower-http = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-sqlparser = { version = "0.55", features = ["visitor"] }
+sqlparser = { workspace = true }
 regex = { workspace = true }
 chrono = { workspace = true }
 rust-embed = "8"

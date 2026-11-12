@@ -11,6 +11,7 @@ use sqlparser::ast::{
 use sqlparser::dialect::{
     Dialect, GenericDialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect,
 };
+use sqlparser::keywords::ALL_KEYWORDS;
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::{Token, Tokenizer};
 use std::collections::{HashMap, HashSet};
@@ -147,7 +148,9 @@ fn keyword_typos(sql: &str, dialect: &dyn Dialect, schema: Option<&Schema>) -> V
             if w.quote_style.is_none() && !prev_is_dot && w.value.len() >= 3 {
                 let upper = w.value.to_uppercase();
                 let lower = w.value.to_lowercase();
-                if !KEYWORDS.contains(&upper.as_str()) && !known.contains(&lower) {
+                // NULLS, ROWS 처럼 sqlparser 가 아는 SQL 키워드는 오타가 아니다
+                let is_sql_keyword = ALL_KEYWORDS.binary_search(&upper.as_str()).is_ok();
+                if !KEYWORDS.contains(&upper.as_str()) && !is_sql_keyword && !known.contains(&lower) {
                     let max_dist = if w.value.len() <= 4 { 1 } else { 2 };
                     let best = KEYWORDS
                         .iter()
@@ -430,6 +433,17 @@ mod tests {
     fn keyword_typo() {
         let m = msgs("SELECT id FORM users");
         assert!(m[0].contains("FROM"), "{m:?}");
+    }
+
+    #[test]
+    fn real_keywords_are_not_typos() {
+        // Oracle 외부 조인 (+) 때문에 구문 분석이 실패해도 NULLS 를 NULL 오타로 보지 않는다
+        let m = validate(
+            "select a from t, u where t.id = u.id(+) order by a desc nulls last",
+            DatabaseKind::Oracle,
+            None,
+        );
+        assert!(m.iter().all(|m| !m.message.contains("nulls")), "{m:?}");
     }
 
     #[test]

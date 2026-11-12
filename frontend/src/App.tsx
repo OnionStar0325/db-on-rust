@@ -11,12 +11,13 @@ import { DataSourceModal, DataSourceInput } from './components/DataSourceModal';
 import { ResizeHandle } from './components/ResizeHandle';
 import { useI18n } from './i18n';
 import { SettingsModal } from './components/SettingsModal';
-import type { SelectionInfo } from './components/Editor';
+import type { EditorDoc, SelectionInfo } from './components/Editor';
 import { ActionId, useSettings } from './settings';
 import { useMessage } from './components/MessageDialog';
 import { comboFromEvent } from './settings/keymap';
 import { isMutating, isUnboundedWrite, splitStatements, statementAtOffset } from './utils/sqlStatements';
 import { dbKindFromUrl } from './utils/dbKind';
+import { fitSelection } from './utils/formatSelection';
 import { LayoutItem } from './utils/groups';
 import { ConnectionProfile, QueryResult, DataValue, DatabaseKind, RowDiff, CellDiff, GridContext, ConsoleEntry, RecordField, SelectedCell, MultiDbRun, MultiDbResult, PoolStatus, dbTimeOf } from './types';
 import { valuesEqual } from './utils/dataValue';
@@ -121,7 +122,7 @@ export default function App() {
   const initialSql = initialTabs.tabs.find((x) => x.id === initialTabs.activeId)?.sql ?? DEFAULT_SQL;
   const sqlRef = useRef<string>(initialSql);
   const [sql, setSql] = useState<string>(initialSql);
-  const [editorDoc, setEditorDoc] = useState<{ text: string; rev: number }>({ text: initialSql, rev: 0 });
+  const [editorDoc, setEditorDoc] = useState<EditorDoc>({ text: initialSql, rev: 0 });
   const sqlTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const cancelSqlCommit = () => {
@@ -151,6 +152,15 @@ export default function App() {
     sqlRef.current = text;
     setSql(text);
     setEditorDoc((d) => ({ text, rev: d.rev + 1 }));
+  };
+
+  // 에디터 내용의 [start, end) 범위만 바깥에서 교체 (선택 영역 포맷팅)
+  const replaceSqlRange = (start: number, end: number, text: string) => {
+    cancelSqlCommit();
+    const full = sqlRef.current.slice(0, start) + text + sqlRef.current.slice(end);
+    sqlRef.current = full;
+    setSql(full);
+    setEditorDoc((d) => ({ text: full, rev: d.rev + 1, edit: { start, end, text } }));
   };
 
   useEffect(() => cancelSqlCommit, []);
@@ -374,16 +384,29 @@ export default function App() {
     replaceSql(`-- Quick Query: ${tableName}\n${topRowsQuery(kind, tableName)};`);
   };
 
-  // SQL 포맷팅
+  // SQL 포맷팅. 선택 영역이 있으면 그 영역만 포맷팅한다
   const handleFormat = async () => {
+    const full = sqlRef.current;
+    const { selectedText, start, end } = selectionRef.current;
+    const ranged =
+      !!selectedText.trim() && start !== undefined && end !== undefined && full.slice(start, end) === selectedText;
     try {
       const res = await fetch('/api/query/format', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sql: sqlRef.current }),
+        body: JSON.stringify({
+          sql: ranged ? selectedText : full,
+          kind: currentConnection ? dbKindFromUrl(currentConnection.connection_url) : undefined,
+          mode: settings.editor.formatMode,
+        }),
       });
-      if (res.ok) {
-        const data = await res.json();
+      if (!res.ok) return;
+      const data = await res.json();
+      // 응답을 기다리는 동안 내용이 바뀌었으면 엉뚱한 곳을 덮어쓰지 않도록 버린다
+      if (sqlRef.current !== full) return;
+      if (ranged) {
+        replaceSqlRange(start!, end!, fitSelection(full, start!, selectedText, data.formatted));
+      } else {
         replaceSql(data.formatted);
       }
     } catch (err) {

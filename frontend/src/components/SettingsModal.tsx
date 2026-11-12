@@ -332,6 +332,10 @@ const EditorTab: React.FC = () => {
     { value: 'perConnection', label: 'editor.tabScopeConnection', desc: 'editor.tabScopeConnectionDesc' },
     { value: 'perTab', label: 'editor.tabScopePerTab', desc: 'editor.tabScopePerTabDesc' },
   ];
+  const formatModes: { value: 'layout' | 'ast'; label: 'editor.formatModeLayout' | 'editor.formatModeAst'; desc: 'editor.formatModeLayoutDesc' | 'editor.formatModeAstDesc' }[] = [
+    { value: 'layout', label: 'editor.formatModeLayout', desc: 'editor.formatModeLayoutDesc' },
+    { value: 'ast', label: 'editor.formatModeAst', desc: 'editor.formatModeAstDesc' },
+  ];
 
   return (
     <div className="h-full overflow-y-auto p-4 space-y-5">
@@ -349,6 +353,25 @@ const EditorTab: React.FC = () => {
             <span>
               <span className="block font-semibold">{t(s.label)}</span>
               <span className="block text-[11px] text-jb-muted leading-relaxed">{t(s.desc)}</span>
+            </span>
+          </label>
+        ))}
+      </div>
+
+      <div className="space-y-2">
+        <div className="text-[10px] text-jb-muted font-semibold uppercase tracking-wider">{t('editor.formatMode')}</div>
+        {formatModes.map((m) => (
+          <label key={m.value} className="flex items-start space-x-2 cursor-pointer">
+            <input
+              type="radio"
+              name="formatMode"
+              className="mt-0.5"
+              checked={settings.editor.formatMode === m.value}
+              onChange={() => setEditor({ ...settings.editor, formatMode: m.value })}
+            />
+            <span>
+              <span className="block font-semibold">{t(m.label)}</span>
+              <span className="block text-[11px] text-jb-muted leading-relaxed">{t(m.desc)}</span>
             </span>
           </label>
         ))}
