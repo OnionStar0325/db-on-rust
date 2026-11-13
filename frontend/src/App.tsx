@@ -27,6 +27,7 @@ import { SchemaCacheModal } from './components/SchemaCacheModal';
 import { TabState, createTab, loadInitialTabs, nextTabName, persistTabs } from './tabs/tabs';
 import { useStableCallback } from './utils/useStableCallback';
 import { onBeforeFlush } from './utils/clientState';
+import { useBlockBrowserContextMenu } from './components/ContextMenu';
 
 const DEFAULT_SQL = '-- Query Console\n';
 
@@ -83,6 +84,7 @@ const NO_KEYS: string[] = [];
 
 export default function App() {
   const { t } = useI18n();
+  useBlockBrowserContextMenu();
   const { settings } = useSettings();
   const message = useMessage();
   const initialTabs = useRef(loadInitialTabs(DEFAULT_SQL)).current;
@@ -968,35 +970,61 @@ export default function App() {
     activate(target, sameSet.length > 0 ? base : [...base, target], conn);
   };
 
-  const closeTab = (id: string) => {
-    const target = tabs.find((x) => x.id === id);
-    if (!target) return;
-    const isActive = id === activeTabId;
-    const hasPending = isActive
-      ? pendingCount > 0
-      : Object.keys(target.dirtyCells).length + target.newRows.length + target.deletedRows.length > 0;
-    if (hasPending && !window.confirm(t('tab.confirmClose', { name: target.name }))) return;
-    if (target.txPending && !window.confirm(t('tx.confirmCloseTab', { name: target.name }))) return;
-    closeCursor(isActive ? fetchInfo.cursorId : target.cursorId);
-    // 수동 커밋 세션이 있으면 닫는다 (커밋하지 않은 변경은 롤백). 세션이 없으면 서버에서 아무 일도 없다
-    void txRequest('close', { session_id: id });
+  /**
+   * 탭 여러 개를 한 번에 닫는다 (탭 우클릭 메뉴의 다른 탭/오른쪽 탭/모두 닫기).
+   * 탭마다 적용 전 변경·커밋하지 않은 트랜잭션을 확인하고, 거절한 탭은 남긴다.
+   */
+  const closeTabs = (ids: string[]) => {
+    const closing: TabState[] = [];
+    for (const id of ids) {
+      const target = tabs.find((x) => x.id === id);
+      if (!target) continue;
+      const isActive = id === activeTabId;
+      const hasPending = isActive
+        ? pendingCount > 0
+        : Object.keys(target.dirtyCells).length + target.newRows.length + target.deletedRows.length > 0;
+      if (hasPending && !window.confirm(t('tab.confirmClose', { name: target.name }))) continue;
+      if (target.txPending && !window.confirm(t('tx.confirmCloseTab', { name: target.name }))) continue;
+      closing.push(target);
+    }
+    if (closing.length === 0) return;
 
+    for (const target of closing) {
+      closeCursor(target.id === activeTabId ? fetchInfo.cursorId : target.cursorId);
+      // 수동 커밋 세션이 있으면 닫는다 (커밋하지 않은 변경은 롤백). 세션이 없으면 서버에서 아무 일도 없다
+      void txRequest('close', { session_id: target.id });
+    }
+
+    const closed = new Set(closing.map((x) => x.id));
     const base = syncedTabs();
-    const rest = base.filter((x) => x.id !== id);
-    const scopeConn = isActive ? currentConnection?.id ?? null : target.connectionId;
+    let rest = base.filter((x) => !closed.has(x.id));
+    const activeClosed = closed.has(activeTabId);
+    const scopeOf = (target: TabState) => (target.id === activeTabId ? currentConnection?.id ?? null : target.connectionId);
     // 접속별 세트 모드에서는 같은 접속의 탭만 "남은 탭"으로 본다
-    const scoped = perConnection && scopeConn ? rest.filter((x) => x.connectionId === scopeConn) : rest;
+    const inScope = (conn: string | null) => (perConnection && conn ? rest.filter((x) => x.connectionId === conn) : rest);
 
-    if (scoped.length === 0) {
-      // 마지막 탭을 닫으면 빈 콘솔 하나를 유지
-      const fresh = createTab(nextTabName(rest), '', scopeConn);
-      if (isActive) activate(fresh, [...rest, fresh]);
-      else setTabs([...rest, fresh]);
+    // 마지막 탭을 닫으면 빈 콘솔 하나를 유지 (접속별 세트 모드는 접속마다)
+    let fresh: TabState | null = null;
+    for (const conn of new Set(closing.map(scopeOf))) {
+      if (inScope(conn).length > 0) continue;
+      const tab = createTab(nextTabName(rest), '', conn);
+      rest = [...rest, tab];
+      if (activeClosed && conn === scopeOf(closing.find((x) => x.id === activeTabId)!)) fresh = tab;
+    }
+
+    if (!activeClosed) {
+      setTabs(rest);
       return;
     }
-    if (isActive) activate(mru(scoped), rest);
-    else setTabs(rest);
+    if (fresh) {
+      activate(fresh, rest);
+      return;
+    }
+    const activeTarget = closing.find((x) => x.id === activeTabId)!;
+    activate(mru(inScope(scopeOf(activeTarget))), rest);
   };
+
+  const closeTab = (id: string) => closeTabs([id]);
 
   const renameTab = (id: string, name: string) =>
     setTabs((prev) => prev.map((x) => (x.id === id ? { ...x, name } : x)));
@@ -1490,6 +1518,7 @@ export default function App() {
                   switchKey={settings.keymap.switchTab}
                   onSelect={switchTab}
                   onClose={closeTab}
+                  onCloseMany={closeTabs}
                   onAdd={addTab}
                   onRename={renameTab}
                   onOpenSwitcher={() => setSwitcherOpen(true)}

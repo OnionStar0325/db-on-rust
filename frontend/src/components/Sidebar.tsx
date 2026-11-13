@@ -19,7 +19,11 @@ import {
   CornerDownLeft,
   Search,
   X,
+  Copy,
+  Play,
+  FileCode,
 } from 'lucide-react';
+import { ContextMenu, ContextMenuState, MenuItem } from './ContextMenu';
 import { ConnectionProfile } from '../types';
 import { useI18n } from '../i18n';
 import { dbKindFromUrl } from '../utils/dbKind';
@@ -257,6 +261,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const hit = (name: string) => !q || name.toLowerCase().includes(q);
   const [refreshing, setRefreshing] = useState(false);
   const lastToken = useRef(reloadToken);
+  /** 트리 노드 우클릭 메뉴 */
+  const [treeMenu, setTreeMenu] = useState<ContextMenuState | null>(null);
 
   const conn = currentConnection;
   const key = conn ? cacheKeyOf(conn) : null;
@@ -344,6 +350,42 @@ export const Sidebar: React.FC<SidebarProps> = ({
       .catch((err) => setColumns((prev) => ({ ...prev, [colKey]: { status: 'error', error: String(err) } })));
   };
 
+  /* ---- 우클릭 메뉴 */
+  const copyText = (s: string) => navigator.clipboard?.writeText(s);
+  const refreshItem = (): MenuItem => ({ label: t('sidebar.refresh'), icon: RefreshCw, disabled: !conn || refreshing, onSelect: refresh });
+  const openMenu = (e: React.MouseEvent, title: string, items: MenuItem[]) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setTreeMenu({ x: e.clientX, y: e.clientY, title, items });
+  };
+  const copyNameItems = (schema: string, name: string): MenuItem[] => [
+    { label: t('ctx.copyName'), icon: Copy, onSelect: () => copyText(name) },
+    { label: t('ctx.copyQualifiedName'), onSelect: () => copyText(`${schema}.${name}`) },
+  ];
+  const tableMenu = (e: React.MouseEvent, tbl: TreeTable) =>
+    openMenu(e, `${tbl.is_view ? 'VIEW' : 'TABLE'} ${tbl.schema}.${tbl.name}`, [
+      { label: t('ctx.quickQuery'), icon: Play, shortcut: t('ctx.doubleClick'), onSelect: () => onTableDoubleClick(tbl.name) },
+      'separator',
+      ...copyNameItems(tbl.schema, tbl.name),
+      'separator',
+      refreshItem(),
+    ]);
+  const routineMenu = (e: React.MouseEvent, r: TreeRoutine) =>
+    openMenu(e, `${r.is_function ? 'FUNCTION' : 'PROCEDURE'} ${r.schema}.${r.name}`, [
+      {
+        label: t('ctx.openDefinition'),
+        icon: FileCode,
+        shortcut: t('ctx.doubleClick'),
+        onSelect: () => onRoutineOpen({ schema: r.schema, name: r.name, is_function: r.is_function }),
+      },
+      'separator',
+      ...copyNameItems(r.schema, r.name),
+      'separator',
+      refreshItem(),
+    ]);
+  const plainMenu = (e: React.MouseEvent, title: string, name?: string) =>
+    openMenu(e, title, [...(name ? [{ label: t('ctx.copyName'), icon: Copy, onSelect: () => copyText(name) }, 'separator' as const] : []), refreshItem()]);
+
   // 루트만 기본 펼침. 검색 중에는 일치 항목이 있는 스키마/폴더를 펼쳐 보여 준다(forced)
   const isOpen = (nodeId: string, forced = false) => (q && forced) || (expanded[nodeId] ?? defaultOpen(nodeId));
 
@@ -371,6 +413,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div
           onClick={() => toggleTable(tbl)}
           onDoubleClick={() => onTableDoubleClick(tbl.name)}
+          onContextMenu={(e) => tableMenu(e, tbl)}
           className="flex items-center justify-between px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer group"
         >
           <div className="flex items-center space-x-1.5 min-w-0">
@@ -392,7 +435,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <div className="px-1 text-[10px] text-red-400 break-words">{colState.error}</div>
             ) : (
               colState.columns.map((col) => (
-                <div key={col.name} className="flex items-center justify-between px-1 py-0.5 hover:bg-jb-hover rounded text-[10px]">
+                <div
+                  key={col.name}
+                  onContextMenu={(e) =>
+                    openMenu(e, `COLUMN ${tbl.name}.${col.name}`, [
+                      { label: t('ctx.copyName'), icon: Copy, onSelect: () => copyText(col.name) },
+                      { label: t('ctx.copyQualifiedName'), onSelect: () => copyText(`${tbl.name}.${col.name}`) },
+                    ])
+                  }
+                  className="flex items-center justify-between px-1 py-0.5 hover:bg-jb-hover rounded text-[10px]"
+                >
                   <div className="flex items-center space-x-1 min-w-0 text-jb-text">
                     {col.is_pk ? (
                       <Key className="w-3 h-3 text-amber-400 shrink-0" />
@@ -418,6 +470,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div>
         <div
           onClick={() => toggle(folderId)}
+          onContextMenu={(e) => plainMenu(e, label)}
           className="flex items-center space-x-1 px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer text-jb-muted hover:text-jb-text"
         >
           {isOpen(folderId, true) ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
@@ -438,6 +491,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div>
         <div
           onClick={() => toggle(folderId)}
+          onContextMenu={(e) => plainMenu(e, t('tree.routines'))}
           className="flex items-center space-x-1 px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer text-jb-muted hover:text-jb-text"
         >
           {isOpen(folderId, true) ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
@@ -460,6 +514,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <div
                     onClick={() => toggle(nodeId)}
                     onDoubleClick={() => onRoutineOpen({ schema: r.schema, name: r.name, is_function: r.is_function })}
+                    onContextMenu={(e) => routineMenu(e, r)}
                     title={`${r.is_function ? 'FUNCTION' : 'PROCEDURE'} ${r.schema}.${r.name}${r.valid ? '' : ` (${t('tree.invalid')})`}\n${t('tree.routineOpenHint')}`}
                     className="flex items-center justify-between px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer group"
                   >
@@ -521,6 +576,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div>
         <div
           onClick={() => toggle(folderId)}
+          onContextMenu={(e) => plainMenu(e, t('tree.synonyms'))}
           className="flex items-center space-x-1 px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer text-jb-muted hover:text-jb-text"
         >
           {isOpen(folderId, true) ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
@@ -534,6 +590,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {synonyms.map((s) => (
               <div
                 key={`${s.owner}.${s.name}`}
+                onContextMenu={(e) =>
+                  openMenu(e, `SYNONYM ${s.owner}.${s.name}`, [
+                    ...copyNameItems(s.owner, s.name),
+                    { label: t('ctx.copyTarget'), onSelect: () => copyText(`${s.target_owner}.${s.target_name}`) },
+                    'separator',
+                    refreshItem(),
+                  ])
+                }
                 title={`${s.owner === 'PUBLIC' ? 'PUBLIC SYNONYM' : 'SYNONYM'} ${s.owner}.${s.name} → ${s.target_owner}.${s.target_name}`}
                 className="flex items-center justify-between pl-[18px] pr-1.5 py-0.5 hover:bg-jb-hover rounded cursor-default"
               >
@@ -652,6 +716,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div>
             <div
               onClick={() => toggle(rootId)}
+              onContextMenu={(e) => plainMenu(e, conn.name, conn.name)}
               className="flex items-center space-x-1 px-1.5 py-1 hover:bg-jb-hover rounded cursor-pointer text-jb-text font-semibold"
             >
               {isOpen(rootId, true) ? <ChevronDown className="w-3.5 h-3.5 shrink-0 text-jb-muted" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0 text-jb-muted" />}
@@ -686,6 +751,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       <div key={sch.name}>
                         <div
                           onClick={() => toggle(schemaId)}
+                          onContextMenu={(e) => plainMenu(e, `SCHEMA ${sch.name}`, sch.name)}
                           className="flex items-center space-x-1 px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer text-jb-muted hover:text-jb-text"
                         >
                           {isOpen(schemaId, true) ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
@@ -721,6 +787,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         )}
       </div>
+
+      {treeMenu && <ContextMenu {...treeMenu} onClose={() => setTreeMenu(null)} />}
     </aside>
   );
 };

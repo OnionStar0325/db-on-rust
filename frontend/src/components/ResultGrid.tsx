@@ -1,11 +1,12 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, ArrowDown, ArrowUp, ChevronDown, Filter, GitCompareArrows, X } from 'lucide-react';
+import { AlertCircle, ArrowDown, ArrowUp, ChevronDown, Copy, Filter, GitCompareArrows, Pencil, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import { DataValue, QueryResult, RecordField } from '../types';
 import { MessageKey, useI18n } from '../i18n';
 import { parseEdited, rawOf, textOf, valuesEqual } from '../utils/dataValue';
 import type { ExportTable } from '../utils/exportResult';
 import type { CompareRecord } from '../utils/rowCompare';
 import { RowCompareModal } from './RowCompareModal';
+import { ContextMenu, ContextMenuState, MenuItem } from './ContextMenu';
 
 type SortDir = 'asc' | 'desc';
 type FilterOp = 'contains' | 'equals' | 'notEquals' | 'gt' | 'gte' | 'lt' | 'lte' | 'isNull' | 'notNull';
@@ -116,6 +117,12 @@ interface ResultGridProps {
   initialActive?: Cell | null;
   /** 선택 셀이 바뀔 때마다 알림 (상위가 탭별로 보관) */
   onActiveCellChange?: (cell: Cell | null) => void;
+  /** 우클릭 메뉴의 행 편집 항목 (툴바 버튼과 같은 동작). 없으면 메뉴에 표시하지 않는다 */
+  onAddRow?: () => void;
+  onDeleteRow?: (row: number | null) => void;
+  onRevert?: () => void;
+  /** 적용 전 변경 수 (되돌리기 항목 활성화) */
+  pendingCount?: number;
 }
 
 /** 컬럼 메타의 data_type → 편집 입력 해석용 기준 값 */
@@ -133,7 +140,7 @@ const typeHint = (dataType: string | Record<string, unknown>): DataValue => {
 export const ResultGrid = React.memo(function ResultGrid({
   data, dirtyCells, onCellChange, onSelectCell, filterText, newRows, deletedRows, onNewRowChange, onActiveRowChange,
   editable, primaryKeys, notice, hasMore, fetching, fetchSize, onFetchMore, onFetchAll, exportRef,
-  stateKey, initialActive, onActiveCellChange,
+  stateKey, initialActive, onActiveCellChange, onAddRow, onDeleteRow, onRevert, pendingCount = 0,
 }: ResultGridProps) {
   const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -161,6 +168,7 @@ export const ResultGrid = React.memo(function ResultGrid({
   const [picked, setPicked] = useState<Set<number>>(() => new Set());
   const pickAnchor = useRef<number | null>(null);
   const [compare, setCompare] = useState<CompareRecord[] | null>(null);
+  const [cellMenu, setCellMenu] = useState<ContextMenuState | null>(null);
 
   const columns = data?.columns ?? [];
   const rows = data?.rows ?? [];
@@ -178,6 +186,7 @@ export const ResultGrid = React.memo(function ResultGrid({
     setActive(null);
     setEditing(null);
     setMenu(null);
+    setCellMenu(null);
     setPicked(new Set());
   }, [signature]);
 
@@ -413,6 +422,85 @@ export const ResultGrid = React.memo(function ResultGrid({
     editClosing.current = true;
     setEditing(null);
     focusGrid();
+  };
+
+  /* ---- 셀/행 우클릭 메뉴 */
+  // 탭 구분 텍스트 (Excel 붙여넣기 형식). 탭·줄바꿈·따옴표가 있는 값은 따옴표로 감싼다
+  const tsvField = (v: DataValue) => {
+    const s = textOf(v);
+    return /[\t\r\n"]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const copyText = (s: string) => navigator.clipboard?.writeText(s);
+
+  const openCellMenu = (e: React.MouseEvent, row: number, col: number) => {
+    if (editing) return; // 편집 입력칸에서는 브라우저 메뉴(복사/붙여넣기)를 그대로 쓴다
+    e.preventDefault();
+    // 비교용으로 고른 행 위에서 열면 그 선택을 유지하고, 아니면 이 행만 대상으로 한다
+    const keepPicked = picked.has(row);
+    if (!keepPicked && picked.size) setPicked(new Set());
+    select(row, col);
+    focusGrid();
+
+    const targetRows = keepPicked ? pickedInOrder() : [row];
+    const colName = columns[col].name;
+    const value = effectiveCell(row, col);
+    const isNull = rawOf(value) === null;
+    const rowsTsv = (header: boolean) =>
+      [
+        ...(header ? [columns.map((c) => tsvField({ type: 'Text', value: c.name })).join('\t')] : []),
+        ...targetRows.map((r) => columns.map((_c, i) => tsvField(effectiveCell(r, i))).join('\t')),
+      ].join('\n');
+    const setColFilter = (f: FilterSpec) => setFilters((prev) => ({ ...prev, [col]: f }));
+    const n = targetRows.length;
+
+    const items: MenuItem[] = [
+      { label: t('ctx.copyValue'), icon: Copy, shortcut: 'Ctrl+C', onSelect: () => copyText(textOf(value)) },
+      { label: t('ctx.copyRows', { n }), onSelect: () => copyText(rowsTsv(false)) },
+      { label: t('ctx.copyRowsHeader', { n }), onSelect: () => copyText(rowsTsv(true)) },
+      { label: t('grid.copyName'), onSelect: () => copyText(colName) },
+      'separator',
+      {
+        label: t('grid.compareTitle'),
+        icon: GitCompareArrows,
+        disabled: !keepPicked || picked.size < 2 || picked.size > MAX_COMPARE,
+        onSelect: openCompare,
+      },
+      'separator',
+      // 필터는 원본 값 기준이므로 추가 예정 행에서는 쓰지 않는다
+      {
+        label: isNull ? t('ctx.filterIsNull') : t('ctx.filterEquals', { v: textOf(value).slice(0, 30) }),
+        icon: Filter,
+        disabled: isNewRow(row),
+        onSelect: () => setColFilter(isNull ? { op: 'isNull', value: '' } : { op: 'equals', value: textOf(value) }),
+      },
+      {
+        label: isNull ? t('ctx.filterNotNull') : t('ctx.filterNotEquals', { v: textOf(value).slice(0, 30) }),
+        disabled: isNewRow(row),
+        onSelect: () => setColFilter(isNull ? { op: 'notNull', value: '' } : { op: 'notEquals', value: textOf(value) }),
+      },
+      { label: t('grid.clearFilter'), disabled: !filters[col], onSelect: () => setFilters((prev) => {
+        const next = { ...prev };
+        delete next[col];
+        return next;
+      }) },
+    ];
+    if (onAddRow && onDeleteRow && onRevert) {
+      const deleted = deletedRows.has(row);
+      items.push(
+        'separator',
+        { label: t('ctx.editCell'), icon: Pencil, shortcut: 'F2', disabled: !editable || deleted, onSelect: () => startEdit(row, col) },
+        { label: t('bottom.addRow'), icon: Plus, disabled: !editable, onSelect: onAddRow },
+        {
+          label: isNewRow(row) ? t('ctx.removeNewRow') : deleted ? t('ctx.undeleteRow') : t('ctx.deleteRow'),
+          icon: Trash2,
+          danger: !deleted,
+          disabled: !editable,
+          onSelect: () => onDeleteRow(row),
+        },
+        { label: t('bottom.revert'), icon: RotateCcw, disabled: pendingCount === 0, onSelect: onRevert },
+      );
+    }
+    setCellMenu({ x: e.clientX, y: e.clientY, title: `${colName} · ${isNewRow(row) ? '+' : `#${view.indexOf(row) + 1}`}`, items });
   };
 
   /* ---- 키보드 */
@@ -757,6 +845,7 @@ export const ResultGrid = React.memo(function ResultGrid({
                     select(rIdx, active?.col ?? 0);
                   }}
                   title={t('grid.pickHint')}
+                  onContextMenu={(e) => openCellMenu(e, rIdx, active?.col ?? 0)}
                   className={`p-1.5 border-r border-jb-border/40 text-center text-[10px] cursor-pointer ${
                     rowIsPicked ? 'bg-jb-accent/30 text-jb-text font-bold' : 'bg-jb-panel/30'
                   } ${!rowIsPicked && active?.row === rIdx ? 'text-jb-accent font-bold' : !rowIsPicked ? 'text-jb-muted' : ''}`}
@@ -780,6 +869,7 @@ export const ResultGrid = React.memo(function ResultGrid({
                         select(rIdx, cIdx);
                       }}
                       onDoubleClick={() => startEdit(rIdx, cIdx)}
+                      onContextMenu={(e) => openCellMenu(e, rIdx, cIdx)}
                       className={`p-1.5 border-r border-jb-border/40 overflow-hidden text-ellipsis whitespace-nowrap cursor-cell ${
                         isDirty ? 'bg-amber-950/40 text-amber-300 font-semibold' : 'text-jb-text'
                       } ${isActive ? 'outline outline-2 -outline-offset-2 outline-jb-accent bg-jb-accent/10' : ''}`}
@@ -876,6 +966,16 @@ export const ResultGrid = React.memo(function ResultGrid({
             </button>
           </span>
         </div>
+      )}
+
+      {cellMenu && (
+        <ContextMenu
+          {...cellMenu}
+          onClose={() => {
+            setCellMenu(null);
+            focusGrid();
+          }}
+        />
       )}
 
       {compare && (

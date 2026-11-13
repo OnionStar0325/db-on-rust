@@ -1,5 +1,6 @@
-import React from 'react';
-import { FileCode, ListFilter, Plus, X } from 'lucide-react';
+import React, { useState } from 'react';
+import { FileCode, ListFilter, Pencil, Plus, X } from 'lucide-react';
+import { ContextMenu, ContextMenuState } from './ContextMenu';
 import { useI18n } from '../i18n';
 
 export interface TabItem {
@@ -24,13 +25,15 @@ interface TabBarProps {
   switchKey: string;
   onSelect: (id: string) => void;
   onClose: (id: string) => void;
+  /** 여러 탭 닫기 (우클릭 메뉴의 다른 탭/오른쪽 탭/모두 닫기) */
+  onCloseMany: (ids: string[]) => void;
   onAdd: () => void;
   onRename: (id: string, name: string) => void;
   onOpenSwitcher: () => void;
 }
 
 export const TabBar: React.FC<TabBarProps> = ({
-  tabs, activeId, singleTab, switchKey, onSelect, onClose, onAdd, onRename, onOpenSwitcher,
+  tabs, activeId, singleTab, switchKey, onSelect, onClose, onCloseMany, onAdd, onRename, onOpenSwitcher,
 }) => {
   const { t } = useI18n();
   const visible = singleTab ? tabs.filter((x) => x.id === activeId) : tabs;
@@ -38,6 +41,27 @@ export const TabBar: React.FC<TabBarProps> = ({
   const rename = (tab: TabItem) => {
     const name = window.prompt(t('tab.rename'), tab.name);
     if (name && name.trim()) onRename(tab.id, name.trim());
+  };
+
+  const [menu, setMenu] = useState<ContextMenuState | null>(null);
+  const openMenu = (e: React.MouseEvent, tab: TabItem) => {
+    e.preventDefault();
+    const idx = tabs.findIndex((x) => x.id === tab.id);
+    const others = tabs.filter((x) => x.id !== tab.id).map((x) => x.id);
+    const right = tabs.slice(idx + 1).map((x) => x.id);
+    setMenu({
+      x: e.clientX,
+      y: e.clientY,
+      title: `${tab.name}.sql`,
+      items: [
+        { label: t('ctx.renameTab'), icon: Pencil, shortcut: t('ctx.doubleClick'), onSelect: () => rename(tab) },
+        'separator',
+        { label: t('tab.close'), icon: X, onSelect: () => onClose(tab.id) },
+        { label: t('ctx.closeOthers'), disabled: others.length === 0, onSelect: () => onCloseMany(others) },
+        { label: t('ctx.closeRight'), disabled: right.length === 0, onSelect: () => onCloseMany(right) },
+        { label: t('ctx.closeAll'), onSelect: () => onCloseMany(tabs.map((x) => x.id)) },
+      ],
+    });
   };
 
   return (
@@ -50,6 +74,7 @@ export const TabBar: React.FC<TabBarProps> = ({
               key={tab.id}
               onClick={() => onSelect(tab.id)}
               onDoubleClick={() => rename(tab)}
+              onContextMenu={(e) => openMenu(e, tab)}
               onAuxClick={(e) => {
                 if (e.button === 1) {
                   e.preventDefault();
@@ -104,6 +129,8 @@ export const TabBar: React.FC<TabBarProps> = ({
         <ListFilter className="w-3.5 h-3.5" />
         {singleTab && <span className="text-[10px]">{tabs.length}</span>}
       </button>
+
+      {menu && <ContextMenu {...menu} onClose={() => setMenu(null)} />}
     </div>
   );
 };
