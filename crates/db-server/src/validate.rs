@@ -200,8 +200,43 @@ fn levenshtein(a: &str, b: &str) -> usize {
 
 // ---------------------------------------------------------------- 스키마 검증
 
+/// MSSQL 테이블 힌트 이름 (`t (NOLOCK)` 처럼 WITH 없이 쓰면 파서가 테이블 함수 인자로 읽는다)
+const MSSQL_TABLE_HINTS: &[&str] = &[
+    "nolock", "readuncommitted", "readcommitted", "readcommittedlock", "readpast", "repeatableread", "serializable",
+    "holdlock", "rowlock", "paglock", "tablock", "tablockx", "updlock", "xlock", "nowait", "noexpand", "forceseek",
+    "forcescan", "keepidentity", "keepdefaults", "ignore_constraints", "ignore_triggers", "snapshot",
+];
+
+/// 식 안의 식별자 위치를 모은다 (테이블 힌트 안의 이름은 컬럼이 아니다)
+struct HintIdents<'a>(&'a mut HashSet<(u64, u64)>);
+
+impl Visitor for HintIdents<'_> {
+    type Break = ();
+
+    fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+        match expr {
+            Expr::Identifier(id) => {
+                self.0.insert(span_key(id));
+            }
+            Expr::CompoundIdentifier(ids) => {
+                if let Some(id) = ids.first() {
+                    self.0.insert(span_key(id));
+                }
+            }
+            _ => {}
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+fn span_key(id: &Ident) -> (u64, u64) {
+    (id.span.start.line, id.span.start.column)
+}
+
 #[derive(Default)]
 struct Collector {
+    /// 테이블 힌트(`WITH (NOLOCK, INDEX(ix))`) 안 식별자의 위치: 컬럼 검사에서 뺀다
+    hint_idents: HashSet<(u64, u64)>,
     /// 쿼리 내 CTE 이름
     ctes: HashSet<String>,
     /// SELECT 별칭 (ORDER BY 등에서 참조 가능)
@@ -233,7 +268,20 @@ impl Visitor for Collector {
 
     fn pre_visit_table_factor(&mut self, tf: &TableFactor) -> ControlFlow<()> {
         match tf {
-            TableFactor::Table { name, alias, .. } => {
+            TableFactor::Table { name, alias, with_hints, args, .. } => {
+                for h in with_hints {
+                    let _ = h.visit(&mut HintIdents(&mut self.hint_idents));
+                }
+                // `t (NOLOCK)`: 인자가 힌트 이름 하나뿐인 경우만 (진짜 테이블 함수 인자는 그대로 검사)
+                if let Some(a) = args {
+                    for arg in &a.args {
+                        if let sqlparser::ast::FunctionArg::Unnamed(sqlparser::ast::FunctionArgExpr::Expr(Expr::Identifier(id))) = arg {
+                            if MSSQL_TABLE_HINTS.contains(&id.value.to_lowercase().as_str()) {
+                                self.hint_idents.insert(span_key(id));
+                            }
+                        }
+                    }
+                }
                 if let Some(id) = last_ident(name) {
                     let table = id.value.to_lowercase();
                     let key = alias
@@ -339,6 +387,9 @@ fn check_schema(statements: &[Statement], schema: &Schema, kind: DatabaseKind) -
 
         for ids in &c.idents {
             let Some(last) = ids.last() else { continue };
+            if ids.first().is_some_and(|id| c.hint_idents.contains(&span_key(id))) {
+                continue;
+            }
             // 따옴표 식별자는 문자열 리터럴일 수 있어 제외 (SQLite/MySQL)
             if last.quote_style == Some('"') && matches!(kind, DatabaseKind::Sqlite | DatabaseKind::Mysql) {
                 continue;
@@ -416,6 +467,24 @@ mod tests {
     }
 
     #[test]
+    fn mssql_table_hints_are_not_columns() {
+        let ms = |sql: &str| validate(sql, DatabaseKind::Mssql, Some(&schema())).into_iter().map(|m| m.message).collect::<Vec<_>>();
+        for sql in [
+            "SELECT * FROM users WITH (NOLOCK)",
+            "SELECT * FROM users u WITH (nolock) WHERE u.id = 1",
+            "SELECT * FROM users (NOLOCK)",
+            "SELECT * FROM users u WITH (NOLOCK, INDEX(ix_a)) JOIN users v WITH (READPAST) ON u.id = v.id",
+            "UPDATE users WITH (ROWLOCK) SET name = 'a' WHERE id = 1",
+            "DELETE FROM users WITH (TABLOCK) WHERE id = 1",
+        ] {
+            assert_eq!(ms(sql), Vec::<String>::new(), "{sql}");
+        }
+        // 힌트가 있어도 진짜 컬럼 오류는 그대로 잡는다
+        assert_eq!(ms("SELECT nme FROM users WITH (NOLOCK)"), vec!["Unknown column 'nme'"]);
+        assert_eq!(ms("SELECT * FROM userz WITH (NOLOCK)"), vec!["Unknown table 'userz'"]);
+    }
+
+    #[test]
     fn oracle_plsql_is_not_validated() {
         let src = "CREATE OR REPLACE EDITIONABLE FUNCTION \"TEST\".\"F\" (p IN NUMBER) RETURN NUMBER AS\nBEGIN\n  RETURN p;\nEND;\n/\n";
         assert!(validate(src, DatabaseKind::Oracle, None).is_empty());
@@ -470,3 +539,4 @@ mod tests {
         assert!(msgs("SELECT name AS n FROM users ORDER BY n").is_empty());
     }
 }
+
