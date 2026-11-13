@@ -153,7 +153,7 @@ pub struct SqliteConnection {
 /// 수동 커밋 모드에서 열린 트랜잭션이 없으면 시작한다 (SQLite 에는 세션 단위 autocommit 설정이 없다).
 /// 조회 문장은 트랜잭션을 열지 않는다 (읽기 잠금을 커밋할 때까지 쥐고 있지 않도록).
 fn ensure_tx(conn: &Connection, manual: bool, sql: &str) -> Result<(), DbError> {
-    if manual && conn.is_autocommit() && !db_core::is_read_only_sql(sql) {
+    if manual && conn.is_autocommit() && !db_core::is_read_only_sql(sql) && !db_core::is_transaction_control(sql) {
         conn.execute_batch("BEGIN").map_err(|e| DbError::TransactionError(e.to_string()))?;
     }
     Ok(())

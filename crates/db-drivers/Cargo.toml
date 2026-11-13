@@ -24,7 +24,7 @@ bb8 = "0.9"
 rusqlite = { version = "0.33", features = ["bundled", "chrono", "serde_json"] }
 
 # MSSQL (순수 Rust TDS 프로토콜, rustls 기반 암호화)
-tiberius = { version = "0.12", default-features = false, features = ["tds73", "chrono", "rustls"] }
+tiberius = { version = "0.12", default-features = false, features = ["tds73", "chrono", "rustls", "winauth"] }
 
 # Oracle (ODPI-C 바인딩, 선택적 기능)
 oracle = { version = "0.6", optional = true }

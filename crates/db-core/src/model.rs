@@ -134,7 +134,9 @@ pub struct RoutineMeta {
     /// 파라미터 (함수의 반환값은 mode = "RETURN"). None 이면 드라이버가 알려 주지 않음
     #[serde(default)]
     pub params: Option<Vec<RoutineParam>>,
-    /// 마지막 DDL 시각 (Oracle ALL_OBJECTS.LAST_DDL_TIME, `YYYY-MM-DDTHH24:MI:SS`). 정의가 바뀌었는지 판단용
+    /// 정의가 바뀌었는지 판단하는 값 (같으면 캐시된 정의를 그대로 쓴다).
+    /// Oracle ALL_OBJECTS.LAST_DDL_TIME / MSSQL modify_date (`YYYY-MM-DDTHH24:MI:SS`),
+    /// MySQL LAST_ALTERED + 정의 해시, PostgreSQL 은 수정 시각이 없어 정의 해시(`md5:...`)
     #[serde(default)]
     pub last_ddl: Option<String>,
 }

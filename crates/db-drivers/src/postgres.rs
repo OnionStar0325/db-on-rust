@@ -10,7 +10,7 @@
 use async_trait::async_trait;
 use db_core::{
     BoundValue, ColumnMeta, ColumnType, DataValue, DatabaseKind, DbConnection, DbDriver, DbError, QueryResult,
-    RowCursor, RowData, SchemaProvider, TableMeta,
+    RoutineMeta, RoutineParam, RowCursor, RowData, SchemaProvider, TableMeta,
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -282,9 +282,9 @@ pub struct PostgresConnection {
 
 impl PostgresConnection {
     /// 수동 커밋 모드면 트랜잭션을 연다 (PostgreSQL 에는 세션 단위 autocommit 설정이 없다).
-    /// 조회 문장은 트랜잭션을 열지 않는다.
+    /// 조회 문장과 트랜잭션 제어 문장(COMMIT, ROLLBACK TO SAVEPOINT 등)은 트랜잭션을 열지 않는다.
     async fn ensure_tx(&self, sql: &str) -> Result<(), DbError> {
-        if self.manual && !db_core::is_read_only_sql(sql) {
+        if self.manual && !db_core::is_read_only_sql(sql) && !db_core::is_transaction_control(sql) {
             self.client.simple_query("BEGIN").await.map_err(qerr)?;
         }
         Ok(())
@@ -475,6 +475,10 @@ impl DbConnection for PostgresConnection {
 
 // ----------------------------------------------------------------------------- 스키마
 
+/// 스키마($1)의 프로시저/함수 (확장이 만든 것, 집계/윈도 함수 제외)
+const PG_ROUTINE_FILTER: &str = "n.nspname = $1 AND p.prokind IN ('f', 'p') \
+    AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')";
+
 pub struct PostgresSchemaProvider {
     client: Arc<Client>,
 }
@@ -609,6 +613,115 @@ impl SchemaProvider for PostgresSchemaProvider {
             .filter(|c| c.is_primary_key)
             .map(|c| c.name)
             .collect())
+    }
+
+    /// 프로시저/함수 (확장이 만든 것, 집계/윈도 함수 제외). 같은 이름의 오버로드는 하나로 묶고
+    /// 파라미터는 첫 번째(가장 먼저 만든) 것을 보여 준다. 정의는 오버로드를 모두 담는다.
+    async fn get_routines(&mut self, schema: &str) -> Result<Vec<RoutineMeta>, DbError> {
+        let rows = self
+            .client
+            .query(
+                &format!(
+                    "SELECT p.proname::text, bool_or(p.prokind = 'f'), \
+                            'md5:' || md5(string_agg(pg_get_functiondef(p.oid), '' ORDER BY p.oid)) \
+                       FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
+                      WHERE {PG_ROUTINE_FILTER} \
+                      GROUP BY p.proname ORDER BY p.proname"
+                ),
+                &[&schema],
+            )
+            .await
+            .map_err(serr)?;
+        let mut routines: Vec<RoutineMeta> = rows
+            .iter()
+            .map(|r| RoutineMeta {
+                schema: schema.to_string(),
+                name: r.get(0),
+                is_function: r.get(1),
+                valid: true,
+                params: Some(Vec::new()),
+                last_ddl: r.get(2),
+            })
+            .collect();
+
+        // 오버로드마다 첫 번째 것의 인자: 이름/모드/타입 (proallargtypes 가 없으면 입력 인자만 있다)
+        let rows = self
+            .client
+            .query(
+                &format!(
+                    "WITH f AS ( \
+                       SELECT DISTINCT ON (p.proname) p.oid, p.proname, p.prokind, p.pronargdefaults, p.proargnames, p.proargmodes, \
+                              COALESCE(p.proallargtypes, p.proargtypes::oid[]) AS types \
+                         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
+                        WHERE {PG_ROUTINE_FILTER} \
+                        ORDER BY p.proname, p.oid) \
+                     SELECT f.proname::text, a.ord::int, COALESCE(f.proargnames[a.ord], '')::text, \
+                            COALESCE(f.proargmodes[a.ord]::text, 'i'), format_type(a.t, NULL)::text, \
+                            f.pronargdefaults::int, CASE WHEN f.prokind = 'f' THEN pg_get_function_result(f.oid)::text END \
+                       FROM f LEFT JOIN LATERAL unnest(f.types) WITH ORDINALITY AS a(t, ord) ON true \
+                      ORDER BY f.proname, a.ord"
+                ),
+                &[&schema],
+            )
+            .await
+            .map_err(serr)?;
+        let mut defaults: HashMap<String, i32> = HashMap::new();
+        for r in &rows {
+            let name: String = r.get(0);
+            let Some(meta) = routines.iter_mut().find(|m| m.name == name) else { continue };
+            let params = meta.params.get_or_insert_with(Vec::new);
+            if let Some(result) = r.get::<_, Option<String>>(6).filter(|t| t != "void") {
+                if !params.iter().any(|p| p.mode == "RETURN") {
+                    params.insert(0, RoutineParam { name: String::new(), data_type: result, mode: "RETURN".into(), has_default: false });
+                }
+            }
+            defaults.insert(name.clone(), r.get(5));
+            let Some(_) = r.get::<_, Option<i32>>(1) else { continue }; // 인자 없음
+            let mode = match r.get::<_, String>(3).as_str() {
+                "o" => "OUT",
+                "b" => "IN/OUT",
+                "v" => "VARIADIC",
+                "t" => continue, // RETURNS TABLE 의 컬럼 (반환 타입에 들어 있다)
+                _ => "IN",
+            };
+            params.push(RoutineParam { name: r.get(2), data_type: r.get(4), mode: mode.into(), has_default: false });
+        }
+        // 기본값은 입력 인자의 마지막 pronargdefaults 개에 있다
+        for meta in &mut routines {
+            let n = defaults.get(&meta.name).copied().unwrap_or(0).max(0) as usize;
+            if let Some(params) = meta.params.as_mut() {
+                let inputs: Vec<usize> =
+                    params.iter().enumerate().filter(|(_, p)| matches!(p.mode.as_str(), "IN" | "IN/OUT" | "VARIADIC")).map(|(i, _)| i).collect();
+                for &i in inputs.iter().rev().take(n) {
+                    params[i].has_default = true;
+                }
+            }
+        }
+        Ok(routines)
+    }
+
+    /// `pg_get_functiondef` 의 `CREATE OR REPLACE ...` (오버로드는 모두, 각 문장 끝에 `;`)
+    async fn get_routine_source(&mut self, schema: &str, name: &str, is_function: bool) -> Result<String, DbError> {
+        let kind = if is_function { "f" } else { "p" };
+        let rows = self
+            .client
+            .query(
+                &format!(
+                    "SELECT pg_get_functiondef(p.oid) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
+                      WHERE {PG_ROUTINE_FILTER} AND p.proname = $2 AND p.prokind::text = $3 ORDER BY p.oid"
+                ),
+                &[&schema, &name, &kind],
+            )
+            .await
+            .map_err(serr)?;
+        if rows.is_empty() {
+            return Err(DbError::SchemaError(format!(
+                "{} {schema}.{name} does not exist",
+                if is_function { "FUNCTION" } else { "PROCEDURE" }
+            )));
+        }
+        let defs: Vec<String> = rows.iter().map(|r| format!("{};", r.get::<_, String>(0).trim_end())).collect();
+        Ok(format!("{}\n", defs.join("\n\n")))
     }
 }
 

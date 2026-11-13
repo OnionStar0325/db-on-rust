@@ -17,7 +17,25 @@ export interface SplitOptions {
    * 시작하는 문장은 안의 `;` 로 나누지 않고 `GO` 줄이나 스크립트 끝에서 끝난다.
    */
   tsql?: boolean;
+  /** PostgreSQL 모드: `$$ ... $$`, `$tag$ ... $tag$` 본문 안의 `;` 로 나누지 않는다 (함수/DO 블록) */
+  pg?: boolean;
+  /**
+   * MySQL 모드: `DELIMITER xx` 줄로 문장 구분자를 바꾼다 (줄 자체는 문장이 아님).
+   * 프로시저/함수/트리거 본문(BEGIN ... END)의 `;` 를 문장 경계로 보지 않게 할 때 쓴다.
+   */
+  mysql?: boolean;
 }
+
+/** 접속 종류별 문장 분리 규칙 */
+export const splitOptionsFor = (kind: string | null | undefined): SplitOptions => ({
+  plsql: kind === 'oracle',
+  tsql: kind === 'mssql',
+  pg: kind === 'postgres',
+  mysql: kind === 'mysql',
+});
+
+const DOLLAR_TAG = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/;
+const DELIMITER_LINE = /^[ \t]*delimiter[ \t]+(\S+)[ \t]*(\r?\n|$)/i;
 
 const TSQL_HEAD = /^(create\s+(or\s+alter\s+)?(procedure|proc|function|trigger|view)\b|alter\s+(procedure|proc|function|trigger|view)\b)/i;
 const GO_LINE = /^[ \t]*go[ \t]*(\r?\n|$)/i;
@@ -35,6 +53,8 @@ export const splitStatements = (sql: string, opts: SplitOptions = {}): SqlStatem
   let hasCode = false;
   /** 현재 문장이 PL/SQL 블록인지 (첫 코드 글자에서 판정) */
   let inBlock = false;
+  /** 현재 문장 구분자 (MySQL DELIMITER 로 바뀜) */
+  let delim = ';';
   /** i 가 줄의 시작인지 ('/' 종료 줄 판정용) */
   const atLineStart = (k: number) => k === 0 || sql[k - 1] === '\n';
   const markCode = (k: number) => {
@@ -56,7 +76,20 @@ export const splitStatements = (sql: string, opts: SplitOptions = {}): SqlStatem
     const c = sql[i];
     const n = sql[i + 1];
     const goLine = opts.tsql && atLineStart(i) ? GO_LINE.exec(sql.slice(i, i + 16)) : null;
-    if (goLine) {
+    const delimLine = opts.mysql && atLineStart(i) ? DELIMITER_LINE.exec(sql.slice(i, i + 64)) : null;
+    const dollar = opts.pg && c === '$' ? DOLLAR_TAG.exec(sql.slice(i, i + 64)) : null;
+    if (delimLine) {
+      // MySQL 구분자 변경 줄 (줄 자체는 문장에 넣지 않음)
+      push(i);
+      delim = delimLine[1];
+      i += delimLine[0].length;
+      segStart = i;
+    } else if (dollar) {
+      // PostgreSQL 달러 인용 본문: 같은 태그가 다시 나올 때까지 건너뛴다
+      markCode(i);
+      const close = sql.indexOf(dollar[0], i + dollar[0].length);
+      i = close === -1 ? sql.length : close + dollar[0].length;
+    } else if (goLine) {
       // T-SQL 배치 구분자 줄 (줄 자체는 문장에 넣지 않음)
       push(i);
       i += goLine[0].length;
@@ -81,9 +114,9 @@ export const splitStatements = (sql: string, opts: SplitOptions = {}): SqlStatem
       push(i);
       i++;
       segStart = i;
-    } else if (c === ';' && !inBlock) {
+    } else if (!inBlock && sql.startsWith(delim, i)) {
       push(i);
-      i++;
+      i += delim.length;
       segStart = i;
     } else {
       if (!/\s/.test(c)) markCode(i);

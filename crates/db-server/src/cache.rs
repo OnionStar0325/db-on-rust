@@ -836,7 +836,12 @@ pub fn with_schemas<R>(
     {
         let store = state.cache.lock().unwrap();
         if let Some(conn) = store.get(&key) {
-            if conn.schemas.values().any(|e| !e.tables.is_empty()) {
+            // 테이블이 없어도 루틴/시노님만 있는 스키마는 적재된 것으로 본다
+            if conn.schemas.values().any(|e| {
+                !e.tables.is_empty()
+                    || e.routines.as_ref().is_some_and(|r| !r.is_empty())
+                    || e.synonyms.as_ref().is_some_and(|s| !s.is_empty())
+            }) {
                 return f(&conn.schemas);
             }
         }

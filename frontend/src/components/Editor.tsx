@@ -6,7 +6,7 @@ import { ActionId, useSettings } from '../settings';
 import { ACTION_IDS, parseKeybinding } from '../settings/keymap';
 import { toMonacoSnippet } from '../settings/liveTemplate';
 import { registerSqlLanguage, SQL_LANGUAGE_ID } from './sqlLanguage';
-import { statementAtOffset } from '../utils/sqlStatements';
+import { splitOptionsFor, statementAtOffset } from '../utils/sqlStatements';
 
 export interface SelectionInfo {
   /** 커서의 문서 오프셋 */
@@ -255,7 +255,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
         const full: string = model.getValue();
         const cursor: number = model.getOffsetAt(position);
         const kindNow = connectionUrlRef.current ? dbKindFromUrl(connectionUrlRef.current) : 'custom';
-        const stmt = statementAtOffset(full, cursor, { plsql: kindNow === 'oracle', tsql: kindNow === 'mssql' });
+        const stmt = statementAtOffset(full, cursor, splitOptionsFor(kindNow));
         const inside = stmt && cursor >= stmt.start && cursor <= stmt.end + 1;
         const sql = inside ? stmt!.text : full;
         const relative = inside ? cursor - stmt!.start : cursor;

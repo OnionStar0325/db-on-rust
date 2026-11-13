@@ -15,7 +15,7 @@ import type { EditorDoc, SelectionInfo } from './components/Editor';
 import { ActionId, useSettings } from './settings';
 import { useMessage } from './components/MessageDialog';
 import { comboFromEvent } from './settings/keymap';
-import { isMutating, isUnboundedWrite, splitStatements, statementAtOffset } from './utils/sqlStatements';
+import { isMutating, isUnboundedWrite, splitOptionsFor, splitStatements, statementAtOffset } from './utils/sqlStatements';
 import { dbKindFromUrl } from './utils/dbKind';
 import { fitSelection } from './utils/formatSelection';
 import { LayoutItem } from './utils/groups';
@@ -454,7 +454,7 @@ export default function App() {
     if (selectedText.trim()) return selectedText;
     if (mode === 'script') return sql;
     const kind = currentConnection ? dbKindFromUrl(currentConnection.connection_url) : null;
-    return statementAtOffset(sql, offset, { plsql: kind === 'oracle', tsql: kind === 'mssql' })?.text ?? '';
+    return statementAtOffset(sql, offset, splitOptionsFor(kind))?.text ?? '';
   };
 
   const handleRun = async (mode: RunMode = 'statement') => {
@@ -498,7 +498,7 @@ export default function App() {
 
     const statements =
       mode === 'script'
-        ? splitStatements(text, { plsql: kind === 'oracle', tsql: kind === 'mssql' }).map((s) => s.text)
+        ? splitStatements(text, splitOptionsFor(kind)).map((s) => s.text)
         : mode === 'explain'
         ? [explainPlan(kind, text)?.main ?? text]
         : [text];

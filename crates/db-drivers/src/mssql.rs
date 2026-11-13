@@ -31,9 +31,10 @@ impl DbDriver for MssqlDriver {
         tcp.set_nodelay(true)
             .map_err(|e| DbError::ConnectionError(e.to_string()))?;
 
+        let target = parse_mssql_url(connection_url).ok();
         let client = Client::connect(config, tcp.compat_write())
             .await
-            .map_err(|e| DbError::ConnectionError(format!("TDS handshake failed: {}", e)))?;
+            .map_err(|e| explain_connect_error(e, target.as_ref()))?;
 
         Ok(Box::new(MssqlConnection { client: Arc::new(tokio::sync::Mutex::new(client)) }))
     }
@@ -46,12 +47,22 @@ impl DbDriver for MssqlDriver {
         tcp.set_nodelay(true)
             .map_err(|e| DbError::ConnectionError(e.to_string()))?;
 
+        let target = parse_mssql_url(connection_url).ok();
         let client = Client::connect(config, tcp.compat_write())
             .await
-            .map_err(|e| DbError::ConnectionError(e.to_string()))?;
+            .map_err(|e| explain_connect_error(e, target.as_ref()))?;
 
         Ok(Box::new(MssqlSchemaProvider { client }))
     }
+}
+
+/// MSSQL 인증 방식
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MssqlAuth {
+    /// SQL Server 로그인 (사용자/비밀번호)
+    SqlServer,
+    /// Windows 인증 (NTLM): 도메인 계정 사용자/비밀번호. Windows 빌드에서만 지원
+    Ntlm,
 }
 
 /// 파싱된 접속 정보 (테스트하기 쉽도록 tiberius Config 와 분리)
@@ -59,6 +70,9 @@ impl DbDriver for MssqlDriver {
 pub struct MssqlTarget {
     pub user: String,
     pub password: String,
+    pub auth: MssqlAuth,
+    /// NTLM 도메인 (`domain=` 파라미터, 또는 사용자 이름의 `DOMAIN\user`)
+    pub domain: Option<String>,
     pub host: String,
     pub port: u16,
     pub database: Option<String>,
@@ -87,7 +101,10 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// `mssql://사용자:비밀번호@호스트:포트/데이터베이스?encrypt=true&trustServerCertificate=true`
+/// `mssql://사용자:비밀번호@호스트:포트/데이터베이스?encrypt=true&trustServerCertificate=true&auth=ntlm&domain=CORP`
+/// - `encrypt`: true(기본, 전체 TLS) / false(로그인만 암호화) / disable(TLS 사용 안 함)
+/// - `trustServerCertificate`: 서버 인증서를 검증 없이 신뢰 (기본 true: 자체 서명 인증서를 쓰는 서버가 많다)
+/// - `auth`: sql(기본) / ntlm(Windows 인증). `domain` 은 NTLM 도메인 (`DOMAIN\user` 로 써도 된다)
 pub fn parse_mssql_url(url: &str) -> Result<MssqlTarget, DbError> {
     let clean = url.trim();
     let rest = clean
@@ -128,7 +145,18 @@ pub fn parse_mssql_url(url: &str) -> Result<MssqlTarget, DbError> {
         return Err(DbError::ConnectionError("MSSQL URL is missing the host".to_string()));
     }
 
-    let mut target = MssqlTarget { user, password, host, port, database, encrypt: None, no_encryption: false, trust_cert: true };
+    let mut target = MssqlTarget {
+        user,
+        password,
+        auth: MssqlAuth::SqlServer,
+        domain: None,
+        host,
+        port,
+        database,
+        encrypt: None,
+        no_encryption: false,
+        trust_cert: true,
+    };
     for pair in query.split('&').filter(|p| !p.is_empty()) {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
         let (k, v) = (k.to_ascii_lowercase(), v.to_ascii_lowercase());
@@ -140,10 +168,61 @@ pub fn parse_mssql_url(url: &str) -> Result<MssqlTarget, DbError> {
                 _ => {}
             },
             "trustservercertificate" => target.trust_cert = !matches!(v.as_str(), "false" | "no" | "0"),
+            "auth" | "authentication" => {
+                target.auth = match v.as_str() {
+                    "ntlm" | "windows" | "sspi" => MssqlAuth::Ntlm,
+                    _ => MssqlAuth::SqlServer,
+                }
+            }
+            "domain" => {
+                // 도메인은 대소문자를 그대로 둔다
+                let raw = pair.split_once('=').map(|(_, v)| percent_decode(v)).unwrap_or_default();
+                target.domain = Some(raw.trim().to_string()).filter(|d| !d.is_empty());
+            }
             _ => {}
         }
     }
     Ok(target)
+}
+
+/// 인증 방식. NTLM 은 `DOMAIN\user` 형식으로 넘긴다 (사용자 이름에 이미 도메인이 있으면 그대로)
+fn auth_method(t: &MssqlTarget) -> Result<AuthMethod, DbError> {
+    match t.auth {
+        MssqlAuth::SqlServer => Ok(AuthMethod::sql_server(&t.user, &t.password)),
+        MssqlAuth::Ntlm => ntlm_auth(&ntlm_user(t), &t.password),
+    }
+}
+
+/// NTLM 사용자: `domain` 이 있고 사용자 이름에 도메인이 없으면 `DOMAIN\user`
+fn ntlm_user(t: &MssqlTarget) -> String {
+    match &t.domain {
+        Some(d) if !t.user.contains('\\') => format!("{d}\\{}", t.user),
+        _ => t.user.clone(),
+    }
+}
+
+#[cfg(windows)]
+fn ntlm_auth(user: &str, password: &str) -> Result<AuthMethod, DbError> {
+    Ok(AuthMethod::windows(user, password))
+}
+
+#[cfg(not(windows))]
+fn ntlm_auth(_user: &str, _password: &str) -> Result<AuthMethod, DbError> {
+    Err(DbError::ConnectionError("NTLM (Windows) authentication is only available in the Windows build".to_string()))
+}
+
+/// 연결 오류에 원인별 안내를 붙인다 (인증서 검증 실패, NTLM 로그인 실패)
+fn explain_connect_error(e: tiberius::error::Error, t: Option<&MssqlTarget>) -> DbError {
+    let msg = e.to_string();
+    let lower = msg.to_ascii_lowercase();
+    let hint = if lower.contains("certificate") || lower.contains("unknownissuer") || lower.contains("invalid peer") {
+        " (the server certificate is not trusted: install a trusted certificate or enable 'Trust server certificate')"
+    } else if t.is_some_and(|t| t.auth == MssqlAuth::Ntlm) && (lower.contains("18452") || lower.contains("untrusted domain") || lower.contains("login failed")) {
+        " (NTLM login was rejected: check the domain, user and password, and that the server accepts Windows authentication)"
+    } else {
+        ""
+    };
+    DbError::ConnectionError(format!("TDS handshake failed: {msg}{hint}"))
 }
 
 /// MSSQL 연결 설정 (URL 또는 ADO.NET 연결 문자열: Server=...;Database=...;User Id=...;Password=...)
@@ -159,7 +238,7 @@ fn parse_mssql_config(url: &str) -> Result<Config, DbError> {
     let mut config = Config::new();
     config.host(&t.host);
     config.port(t.port);
-    config.authentication(AuthMethod::sql_server(&t.user, &t.password));
+    config.authentication(auth_method(&t)?);
     if let Some(db) = &t.database {
         config.database(db);
     }
@@ -914,6 +993,21 @@ mod tests {
         assert_eq!((t.host.as_str(), t.port), ("db.example.com", 14330));
         assert_eq!(t.database.as_deref(), Some("app"));
         assert_eq!((t.encrypt, t.trust_cert, t.no_encryption), (Some(false), false, false));
+    }
+
+    #[test]
+    fn parses_ssl_and_ntlm_options() {
+        let t = parse_mssql_url("mssql://kim:pw@db:1433/app?encrypt=true&trustServerCertificate=false&auth=ntlm&domain=Corp%2ELocal").unwrap();
+        assert_eq!((t.encrypt, t.trust_cert, t.auth), (Some(true), false, MssqlAuth::Ntlm));
+        assert_eq!(t.domain.as_deref(), Some("Corp.Local"), "domain keeps its case");
+        assert_eq!(ntlm_user(&t), "Corp.Local\\kim");
+        // 사용자 이름에 도메인을 쓴 경우는 그대로
+        let t = parse_mssql_url("mssql://CORP%5Ckim:pw@db?auth=ntlm&domain=OTHER").unwrap();
+        assert_eq!(ntlm_user(&t), "CORP\\kim");
+        // 기본: SQL Server 인증, 인증서 신뢰
+        let t = parse_mssql_url("mssql://sa:pw@db").unwrap();
+        assert_eq!((t.auth, t.domain.clone(), t.trust_cert, t.encrypt), (MssqlAuth::SqlServer, None, true, None));
+        assert!(parse_mssql_config("mssql://kim:pw@db?auth=ntlm&domain=CORP").is_ok());
     }
 
     #[test]

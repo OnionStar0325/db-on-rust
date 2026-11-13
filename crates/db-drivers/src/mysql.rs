@@ -9,7 +9,7 @@
 use async_trait::async_trait;
 use db_core::{
     BoundValue, ColumnMeta, ColumnType, DataValue, DatabaseKind, DbConnection, DbDriver, DbError, QueryResult,
-    RowCursor, RowData, SchemaProvider, TableMeta,
+    RoutineMeta, RoutineParam, RowCursor, RowData, SchemaProvider, TableMeta,
 };
 use mysql_async::consts::ColumnType as MyType;
 use mysql_async::prelude::*;
@@ -383,6 +383,19 @@ impl DbConnection for MysqlConnection {
 
 // ----------------------------------------------------------------------------- 스키마
 
+/// 루틴 정의(`CREATE DEFINER=... PROCEDURE \`p\`(...)`)를 다시 실행할 수 있는 스크립트로 만든다.
+/// 이름 앞에 스키마를 붙여 현재 데이터베이스와 상관없이 같은 곳에 만들어지게 한다.
+fn mysql_routine_script(kind: &str, schema: &str, name: &str, create: &str) -> String {
+    let q = |s: &str| format!("`{}`", s.replace('`', "``"));
+    let qualified = format!("{}.{}", q(schema), q(name));
+    let bare = format!("{kind} {}", q(name));
+    let create = match create.find(&bare) {
+        Some(at) => format!("{}{kind} {qualified}{}", &create[..at], &create[at + bare.len()..]),
+        None => create.to_string(),
+    };
+    format!("DROP {kind} IF EXISTS {qualified};\nDELIMITER $$\n{}$$\nDELIMITER ;\n", create.trim_end())
+}
+
 pub struct MysqlSchemaProvider {
     conn: Conn,
 }
@@ -496,11 +509,97 @@ impl SchemaProvider for MysqlSchemaProvider {
     async fn get_primary_keys(&mut self, schema: &str, table: &str) -> Result<Vec<String>, DbError> {
         Ok(self.get_columns(schema, table).await?.into_iter().filter(|c| c.is_primary_key).map(|c| c.name).collect())
     }
+
+    /// 프로시저/함수와 파라미터 (MySQL 파라미터에는 기본값이 없다).
+    /// 변경 감지 값은 LAST_ALTERED(초 단위) + 정의 해시: 같은 초에 DROP/CREATE 해도 알아챈다.
+    async fn get_routines(&mut self, schema: &str) -> Result<Vec<RoutineMeta>, DbError> {
+        let rows: Vec<(String, String, Option<String>)> = self
+            .conn
+            .exec(
+                "SELECT ROUTINE_NAME, ROUTINE_TYPE, \
+                        CONCAT(DATE_FORMAT(LAST_ALTERED, '%Y-%m-%dT%H:%i:%s'), ' ', SHA2(COALESCE(ROUTINE_DEFINITION, ''), 256)) \
+                   FROM information_schema.ROUTINES \
+                  WHERE ROUTINE_SCHEMA = ? AND ROUTINE_TYPE IN ('PROCEDURE', 'FUNCTION') ORDER BY ROUTINE_NAME",
+                (schema,),
+            )
+            .await
+            .map_err(serr)?;
+        let mut routines: Vec<RoutineMeta> = rows
+            .into_iter()
+            .map(|(name, kind, last_ddl)| RoutineMeta {
+                schema: schema.to_string(),
+                name,
+                is_function: kind == "FUNCTION",
+                valid: true,
+                params: Some(Vec::new()),
+                last_ddl,
+            })
+            .collect();
+        // ORDINAL_POSITION 0 = 함수의 반환값
+        let params: Vec<(String, u64, Option<String>, Option<String>, Option<String>)> = self
+            .conn
+            .exec(
+                "SELECT SPECIFIC_NAME, ORDINAL_POSITION, PARAMETER_MODE, PARAMETER_NAME, DTD_IDENTIFIER \
+                   FROM information_schema.PARAMETERS \
+                  WHERE SPECIFIC_SCHEMA = ? ORDER BY SPECIFIC_NAME, ORDINAL_POSITION",
+                (schema,),
+            )
+            .await
+            .map_err(serr)?;
+        for (routine, pos, mode, name, data_type) in params {
+            let Some(meta) = routines.iter_mut().find(|m| m.name == routine) else { continue };
+            meta.params.get_or_insert_with(Vec::new).push(RoutineParam {
+                name: if pos == 0 { String::new() } else { name.unwrap_or_default() },
+                data_type: data_type.unwrap_or_default(),
+                mode: if pos == 0 {
+                    "RETURN".into()
+                } else {
+                    match mode.as_deref() {
+                        Some("OUT") => "OUT".into(),
+                        Some("INOUT") => "IN/OUT".into(),
+                        _ => "IN".into(),
+                    }
+                },
+                has_default: false,
+            });
+        }
+        Ok(routines)
+    }
+
+    /// `SHOW CREATE PROCEDURE|FUNCTION` 으로 다시 만들 수 있는 스크립트를 돌려준다.
+    /// MySQL 은 CREATE OR REPLACE 가 없어 `DROP ... IF EXISTS` 뒤에 만들고, 본문의 `;` 때문에 DELIMITER 로 감싼다.
+    async fn get_routine_source(&mut self, schema: &str, name: &str, is_function: bool) -> Result<String, DbError> {
+        let kind = if is_function { "FUNCTION" } else { "PROCEDURE" };
+        let q = |s: &str| format!("`{}`", s.replace('`', "``"));
+        let qualified = format!("{}.{}", q(schema), q(name));
+        let row: Option<Row> = self
+            .conn
+            .query_first(format!("SHOW CREATE {kind} {qualified}"))
+            .await
+            .map_err(serr)?;
+        let col = if is_function { "Create Function" } else { "Create Procedure" };
+        let create: Option<String> = row.and_then(|r| r.get_opt::<Option<String>, _>(col).and_then(|v| v.ok()).flatten());
+        let Some(create) = create.filter(|c| !c.trim().is_empty()) else {
+            return Err(DbError::SchemaError(format!(
+                "source of {kind} {schema}.{name} is not available (missing or no privilege)"
+            )));
+        };
+        Ok(mysql_routine_script(kind, schema, name, &create))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn routine_script_is_qualified_and_delimited() {
+        let s = mysql_routine_script("PROCEDURE", "shop", "p`x", "CREATE DEFINER=`root`@`%` PROCEDURE `p``x`(IN a INT)\nBEGIN\n  SELECT a;\nEND");
+        assert_eq!(
+            s,
+            "DROP PROCEDURE IF EXISTS `shop`.`p``x`;\nDELIMITER $$\nCREATE DEFINER=`root`@`%` PROCEDURE `shop`.`p``x`(IN a INT)\nBEGIN\n  SELECT a;\nEND$$\nDELIMITER ;\n"
+        );
+    }
 
     #[test]
     fn maps_information_schema_types() {

@@ -36,6 +36,17 @@ pub fn is_read_only_sql(sql: &str) -> bool {
     reads && !writes
 }
 
+/// 트랜잭션을 열거나 끝내거나 되돌리는 문장인지 (BEGIN/START/COMMIT/ROLLBACK/END/ABORT/RELEASE).
+/// 수동 커밋 모드에서 이런 문장 앞에는 트랜잭션을 새로 열지 않는다. SAVEPOINT 는 트랜잭션 안에서만 쓸 수 있으므로 해당하지 않는다
+/// (PostgreSQL 의 중단된 트랜잭션에서는 BEGIN 이 실패해 ROLLBACK TO SAVEPOINT 까지 막힌다).
+pub fn is_transaction_control(sql: &str) -> bool {
+    let w = words(body(sql));
+    matches!(
+        w.first().map(String::as_str),
+        Some("begin" | "start" | "commit" | "rollback" | "end" | "abort" | "release")
+    ) && !(w.first().is_some_and(|x| x == "begin") && w.len() > 1 && !matches!(w[1].as_str(), "transaction" | "work" | "tran" | "isolation"))
+}
+
 /// 트랜잭션을 끝내는 문장(`COMMIT`, `ROLLBACK`, `END`)인지. `ROLLBACK TO SAVEPOINT` 는 아니다.
 pub fn ends_transaction_sql(sql: &str) -> bool {
     let w = words(body(sql));
@@ -66,6 +77,16 @@ mod tests {
             "call p()",
         ] {
             assert!(!is_read_only_sql(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn transaction_control_statements() {
+        for sql in ["BEGIN", "begin transaction", "START TRANSACTION", "COMMIT", "ROLLBACK TO SAVEPOINT a", "RELEASE SAVEPOINT a", "END"] {
+            assert!(is_transaction_control(sql), "{sql}");
+        }
+        for sql in ["BEGIN NULL; END;", "SAVEPOINT a", "SELECT 1", "UPDATE t SET a = 1", "end_date"] {
+            assert!(!is_transaction_control(sql), "{sql}");
         }
     }
 

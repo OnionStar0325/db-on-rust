@@ -56,6 +56,12 @@ interface FormState {
   database: string;
   filePath: string;
   ssl: boolean;
+  /** MSSQL: 서버 인증서를 검증 없이 신뢰 (자체 서명 인증서) */
+  trustCert: boolean;
+  /** MSSQL 인증 방식: SQL Server 로그인 또는 Windows 인증(NTLM) */
+  mssqlAuth: 'sql' | 'ntlm';
+  /** MSSQL NTLM 도메인 */
+  domain: string;
   url: string;
   name: string;
   level: string;
@@ -87,7 +93,11 @@ const emptyForm = (type: DbType = 'postgres'): FormState => ({
   password: '',
   database: '',
   filePath: 'data/my.db',
-  ssl: false,
+  // MSSQL 은 기본으로 전체 연결을 암호화한다 (드라이버 기본값과 같게)
+  ssl: type === 'mssql',
+  trustCert: true,
+  mssqlAuth: 'sql',
+  domain: '',
   url: '',
   name: '',
   level: 'local',
@@ -118,6 +128,18 @@ export const buildUrl = (f: FormState): string => {
   }
   const port = f.port ? `:${f.port}` : '';
   const db = f.database ? `/${f.database}` : '';
+  if (f.type === 'mssql') {
+    // SSL 을 끄면 encrypt=disable: TLS 를 아예 쓰지 않는다 (로그인 포함).
+    // trustServerCertificate 는 자체 서명 인증서 허용
+    const q = new URLSearchParams();
+    q.set('encrypt', f.ssl ? 'true' : 'disable');
+    q.set('trustServerCertificate', f.trustCert ? 'true' : 'false');
+    if (f.mssqlAuth === 'ntlm') {
+      q.set('auth', 'ntlm');
+      if (f.domain.trim()) q.set('domain', f.domain.trim());
+    }
+    return `mssql://${auth}${f.host.trim()}${port}${db}?${q.toString()}`;
+  }
   const ssl = f.ssl ? '?sslmode=require' : '';
   return `${f.type}://${auth}${f.host.trim()}${port}${db}${ssl}`;
 };
@@ -143,7 +165,7 @@ const parseUrl = (url: string): Partial<FormState> => {
     // 연결 기술자(oracle://user@(DESCRIPTION=...))는 필드로 나눌 수 없으므로 URL 그대로 편집
     return { type, mode: 'url', url };
   }
-  return {
+  const base = {
     type,
     user: m[1] ? decodeURIComponent(m[1]) : '',
     password: m[2] ? decodeURIComponent(m[2]) : '',
@@ -152,6 +174,19 @@ const parseUrl = (url: string): Partial<FormState> => {
     database: m[5] ?? '',
     ssl: /sslmode=require/.test(m[6] ?? ''),
   };
+  if (type === 'mssql') {
+    // 파라미터 이름은 대소문자를 가리지 않는다. 없으면 드라이버 기본값(암호화, 인증서 신뢰, SQL Server 인증)
+    const q = new Map([...new URLSearchParams((m[6] ?? '').slice(1))].map(([k, v]) => [k.toLowerCase(), v]));
+    const off = (v: string | undefined) => !!v && /^(false|no|off|0|disable|disabled|notsupported)$/i.test(v);
+    return {
+      ...base,
+      ssl: !off(q.get('encrypt')),
+      trustCert: !off(q.get('trustservercertificate')),
+      mssqlAuth: /^(ntlm|windows|sspi)$/i.test(q.get('auth') ?? q.get('authentication') ?? '') ? 'ntlm' : 'sql',
+      domain: q.get('domain') ?? '',
+    };
+  }
+  return base;
 };
 
 const formFromProfile = (p: ConnectionProfile): FormState => {
@@ -251,7 +286,7 @@ export const DataSourceModal: React.FC<Props> = ({
   const set = <K extends keyof FormState>(k: K, v: FormState[K]) => setForm((f) => ({ ...f, [k]: v }));
 
   const changeType = (type: DbType) =>
-    setForm((f) => ({ ...f, type, port: DB_TYPES.find((t) => t.kind === type)!.port }));
+    setForm((f) => ({ ...f, type, port: DB_TYPES.find((t) => t.kind === type)!.port, ssl: type === 'mssql' ? true : f.ssl }));
 
   const url = buildUrl(form);
   const typeInfo = DB_TYPES.find((t) => t.kind === form.type)!;
@@ -597,11 +632,43 @@ export const DataSourceModal: React.FC<Props> = ({
                         </div>
                       </div>
 
-                      <label className="flex items-center space-x-1.5 cursor-pointer w-fit">
-                        <input type="checkbox" checked={form.ssl} onChange={(e) => set('ssl', e.target.checked)} />
-                        <span>{t('ds.ssl')}</span>
-                      </label>
+                      <div className="flex items-center space-x-4">
+                        <label className="flex items-center space-x-1.5 cursor-pointer w-fit">
+                          <input type="checkbox" checked={form.ssl} onChange={(e) => set('ssl', e.target.checked)} />
+                          <span>{t('ds.ssl')}</span>
+                        </label>
+                        {form.type === 'mssql' && (
+                          <label className="flex items-center space-x-1.5 cursor-pointer w-fit">
+                            <input type="checkbox" checked={form.trustCert} onChange={(e) => set('trustCert', e.target.checked)} />
+                            <span>{t('ds.trustCert')}</span>
+                          </label>
+                        )}
+                      </div>
+                      {form.type === 'mssql' && (
+                        <p className="-mt-1 text-[10px] text-jb-muted leading-relaxed">{t('ds.mssqlSslHint')}</p>
+                      )}
                     </>
+                  )}
+
+                  {form.type === 'mssql' && (
+                    <div>
+                      <label className={labelCls}>{t('ds.mssqlAuth')}</label>
+                      <div className="flex items-center space-x-4" role="radiogroup">
+                        {(['sql', 'ntlm'] as const).map((a) => (
+                          <label key={a} className="flex items-center space-x-1.5 cursor-pointer">
+                            <input type="radio" name="mssql-auth" value={a} checked={form.mssqlAuth === a} onChange={() => set('mssqlAuth', a)} />
+                            <span>{a === 'sql' ? t('ds.authSql') : t('ds.authNtlm')}</span>
+                          </label>
+                        ))}
+                      </div>
+                      {form.mssqlAuth === 'ntlm' && (
+                        <div className="mt-2">
+                          <label className={labelCls}>{t('ds.domain')}</label>
+                          <input value={form.domain} onChange={(e) => set('domain', e.target.value)} className={inputCls} placeholder="CORP" />
+                          <p className="mt-1 text-[10px] text-jb-muted leading-relaxed">{t('ds.ntlmHint')}</p>
+                        </div>
+                      )}
+                    </div>
                   )}
 
                   <div className="grid grid-cols-2 gap-3">
