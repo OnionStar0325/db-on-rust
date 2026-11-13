@@ -9,7 +9,8 @@ import {
   Filter,
   Download,
   Layers,
-  AlertCircle
+  AlertCircle,
+  ArrowDownToLine
 } from 'lucide-react';
 import { QueryResult, DataValue, ConsoleEntry, RecordField, MultiDbRun, dbTimeOf } from '../types';
 import { ResultGrid, Cell as GridCell } from './ResultGrid';
@@ -59,6 +60,8 @@ interface BottomPanelProps {
   connectionName: string | null;
   /** 멀티 DB 실행 결과 (있으면 결과 탭이 생긴다) */
   multiRun: MultiDbRun | null;
+  /** 실행으로 새 조회 결과를 받을 때마다 바뀌는 값. 바뀌면 결과 그리드 탭으로 전환한다 */
+  resultSeq?: number;
 }
 
 // props 가 바뀌지 않으면 다시 그리지 않는다 (에디터 입력, 우측 패널 갱신 등 App 리렌더와 분리).
@@ -92,6 +95,7 @@ export const BottomPanel = React.memo(function BottomPanel({
   onRevert,
   connectionName,
   multiRun,
+  resultSeq = 0,
 }: BottomPanelProps) {
   const { t } = useI18n();
   const message = useMessage();
@@ -110,6 +114,23 @@ export const BottomPanel = React.memo(function BottomPanel({
     setMultiIdx(0);
     setMultiSeq((n) => n + 1);
   }, [multiRun]);
+  // ---- 새 조회 결과를 받으면 (콘솔을 보고 있었어도) 결과 그리드 탭으로 전환
+  const lastResultSeq = useRef(resultSeq);
+  useEffect(() => {
+    if (resultSeq === lastResultSeq.current) return;
+    lastResultSeq.current = resultSeq;
+    setActiveTab('result');
+  }, [resultSeq]);
+
+  // ---- 콘솔 출력: 기본은 마지막 행을 따라간다 (툴바 버튼으로 켜고 끈다)
+  const [followTail, setFollowTail] = useState(true);
+  const consoleRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (activeTab !== 'console' || !followTail) return;
+    const el = consoleRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [activeTab, followTail, consoleLog, dirtyCount]);
+
   const multiSel = multiRun?.results[multiIdx] ?? null;
   const multiOk = multiRun?.results.filter((r) => r.success).length ?? 0;
 
@@ -256,6 +277,19 @@ export const BottomPanel = React.memo(function BottomPanel({
 
         {/* 필터 및 Export */}
         <div className="flex items-center space-x-2">
+          {activeTab === 'console' && (
+            <button
+              title={t(followTail ? 'console.followOnTitle' : 'console.followOffTitle')}
+              aria-pressed={followTail}
+              onClick={() => setFollowTail((v) => !v)}
+              className={`flex items-center space-x-1 px-1.5 py-0.5 rounded hover:bg-jb-hover ${
+                followTail ? 'text-jb-accent' : 'text-jb-muted hover:text-jb-text'
+              }`}
+            >
+              <ArrowDownToLine className="w-3.5 h-3.5" />
+              <span>{t('console.follow')}</span>
+            </button>
+          )}
           <div className="flex items-center space-x-1 bg-jb-bg border border-jb-border rounded px-1.5 py-0.5">
             <Filter className="w-3 h-3 text-jb-muted" />
             <input
@@ -374,7 +408,7 @@ export const BottomPanel = React.memo(function BottomPanel({
           </div>
         </div>
       ) : (
-        <div className="flex-1 overflow-auto p-3 font-mono text-[11px] text-jb-text bg-jb-bg leading-relaxed select-text">
+        <div ref={consoleRef} className="flex-1 overflow-auto p-3 font-mono text-[11px] text-jb-text bg-jb-bg leading-relaxed select-text">
           <div className="text-jb-muted">{t('bottom.consoleHeader')}</div>
           <div className={connectionName ? 'text-jb-success' : 'text-jb-muted'}>
             {connectionName ? t('bottom.consoleConnection', { name: connectionName }) : t('bottom.consoleNoConnection')}

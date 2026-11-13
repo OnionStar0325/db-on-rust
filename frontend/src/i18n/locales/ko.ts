@@ -330,6 +330,9 @@ export const ko = {
   'console.apply': '[APPLY] 커밋됨 ({n}행 반영)',
   'console.error': '[ERROR] {error}',
   'console.clear': '지우기',
+  'console.follow': '마지막 행 따라가기',
+  'console.followOnTitle': '켜짐: 새 출력이 오면 마지막 행으로 스크롤합니다. 누르면 끕니다.',
+  'console.followOffTitle': '꺼짐: 스크롤 위치를 유지합니다. 누르면 마지막 행을 따라갑니다.',
   'app.notEditable': '단일 테이블 SELECT 결과만 편집하여 적용할 수 있습니다.',
 
   'grid.keyColumn': '키 컬럼',

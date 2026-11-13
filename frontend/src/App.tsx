@@ -178,6 +178,8 @@ export default function App() {
   useEffect(() => cancelSqlCommit, []);
 
   const [isRunning, setIsRunning] = useState<boolean>(false);
+  /** 실행으로 새 조회 결과를 받을 때마다 증가 (하단 패널을 결과 그리드로 전환하는 신호) */
+  const [resultSeq, setResultSeq] = useState(0);
   // 멀티 DB 실행 결과 (DB 별 결과 그리드로 표시)
   const [multiRun, setMultiRun] = useState<MultiDbRun | null>(null);
   // 현재 접속의 기본 스키마: undefined = 조회 중, null = 알 수 없음
@@ -617,6 +619,8 @@ export default function App() {
         if (fetchInfo.cursorId && fetchInfo.cursorId !== lastCursor) closeCursor(fetchInfo.cursorId);
         setFetchInfo({ cursorId: lastCursor, hasMore: !!lastCursor, loading: false });
         setQueryResult(last);
+        // 조회문(컬럼이 있는 결과)을 받으면 하단 패널을 결과 그리드로 전환한다 (콘솔을 보고 있어도)
+        if (last.columns.length > 0) setResultSeq((n) => n + 1);
         // 새 결과: JSON View 를 비우고, 그리드가 선택을 유지하면 그 셀의 새 값으로 다시 채운다
         setSelectedCellData(null);
         setDirtyCells({});
@@ -1630,6 +1634,7 @@ export default function App() {
               onRevert={handleRevert}
               connectionName={currentConnection?.name ?? null}
               multiRun={multiRun}
+              resultSeq={resultSeq}
             />
           </div>
         </main>

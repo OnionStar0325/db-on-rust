@@ -315,6 +315,9 @@ export const en: Record<MessageKey, string> = {
   'console.apply': '[APPLY] Committed ({n} row(s) updated)',
   'console.error': '[ERROR] {error}',
   'console.clear': 'Clear',
+  'console.follow': 'Follow last line',
+  'console.followOnTitle': 'On: scrolls to the last line when new output arrives. Click to turn off.',
+  'console.followOffTitle': 'Off: keeps the scroll position. Click to follow the last line.',
   'app.notEditable': 'Only results of a single-table SELECT can be edited and applied.',
 
   'grid.keyColumn': 'Key column',
