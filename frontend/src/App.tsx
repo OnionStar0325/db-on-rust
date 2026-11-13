@@ -19,7 +19,7 @@ import { isMutating, isUnboundedWrite, splitOptionsFor, splitStatements, stateme
 import { dbKindFromUrl } from './utils/dbKind';
 import { fitSelection } from './utils/formatSelection';
 import { LayoutItem } from './utils/groups';
-import { ConnectionProfile, QueryResult, DataValue, DatabaseKind, RowDiff, CellDiff, GridContext, ConsoleEntry, RecordField, SelectedCell, MultiDbRun, MultiDbResult, PoolStatus, TxMode, ConnState, dbTimeOf, openConnectionsOf } from './types';
+import { ConnectionProfile, QueryResult, DataValue, DatabaseKind, RowDiff, CellDiff, GridContext, ConsoleEntry, RecordField, SelectedCell, MultiDbRun, MultiDbResult, MultiView, PoolStatus, TxMode, ConnState, dbTimeOf, openConnectionsOf } from './types';
 import { valuesEqual } from './utils/dataValue';
 import { TabBar, TabItem } from './components/TabBar';
 import { TabSwitcher } from './components/TabSwitcher';
@@ -204,7 +204,8 @@ export default function App() {
   });
 
   const [applyModalOpen, setApplyModalOpen] = useState<boolean>(false);
-  const [multiDbModalOpen, setMultiDbModalOpen] = useState<boolean>(false);
+  /** 멀티 DB 탭의 대상 DB 선택 창 */
+  const [targetPickerOpen, setTargetPickerOpen] = useState<boolean>(false);
 
   // 패널 크기 (px)
   const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
@@ -462,6 +463,11 @@ export default function App() {
   };
 
   const handleRun = async (mode: RunMode = 'statement') => {
+    // 멀티 DB 탭은 대상 DB 들에 실행한다
+    if (tabs.find((x) => x.id === activeTabId)?.kind === 'multi') {
+      await handleRunMultiDb(mode);
+      return;
+    }
     if (!currentConnection || isRunning) return;
     const text = resolveRunText(mode);
     if (!text.trim()) {
@@ -833,6 +839,7 @@ export default function App() {
     hasMore: fetchInfo.hasMore,
     selection: selectionRef.current,
     gridActive: gridActiveRef.current,
+    multiRun,
   });
 
   // 저장해 둔 탭 상태를 실시간 state 로 복원
@@ -852,6 +859,7 @@ export default function App() {
     setFetchInfo({ cursorId: tab.cursorId, hasMore: tab.hasMore, loading: false });
     selectionRef.current = tab.selection;
     gridActiveRef.current = tab.gridActive;
+    setMultiRun(tab.multiRun);
     pendingRun.current = null;
   };
 
@@ -888,6 +896,14 @@ export default function App() {
     const base = syncedTabs();
     const fresh = createTab(nextTabName(base), '', currentConnection?.id ?? null);
     activate(fresh, [...base, fresh]);
+  };
+
+  // 멀티 DB 탭 추가: 만든 뒤 대상 DB 선택 창을 연다
+  const addMultiTab = () => {
+    const base = syncedTabs();
+    const fresh = createTab(nextTabName(base, 'multi'), '', currentConnection?.id ?? null, 'multi');
+    activate(fresh, [...base, fresh]);
+    setTargetPickerOpen(true);
   };
 
   // 사이드바에서 프로시저/함수를 더블클릭: DB 에서 정의를 읽어 새 탭(이름 = 오브젝트 이름)에 연다.
@@ -1162,75 +1178,149 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [settings.keymap]);
 
-  // 멀티 DB 동시 실행
-  const handleRunMultiDb = async (selectedIds: string[]) => {
-    const text = sqlRef.current;
-    const targets = selectedIds
-      .map((id) => connections.find((conn) => conn.id === id))
-      .filter((c): c is ConnectionProfile => !!c);
-    if (targets.length === 0) return;
-    setIsRunning(true);
-    try {
-      const res = await fetch('/api/query/execute', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          targets: targets.map((c) => ({
-            id: c.id,
-            kind: dbKindFromUrl(c.connection_url),
-            connection_url: c.connection_url,
-            sql: text,
-          })),
-        }),
-      });
-      if (!res.ok) {
-        message.error(t('app.queryFailedTitle'), `HTTP ${res.status}`);
-        return;
+  // ---- 멀티 DB 탭: 대상 DB 들에 같은 SQL 을 병렬로 실행한다 (자동 커밋, 커넥션 풀 사용)
+  const multiTargetsOf = (tab: TabState | undefined): ConnectionProfile[] =>
+    (tab?.multiTargets ?? []).map((id) => connections.find((c) => c.id === id)).filter((c): c is ConnectionProfile => !!c);
+
+  const handleRunMultiDb = async (mode: RunMode) => {
+    if (isRunning) return;
+    const tab = tabs.find((x) => x.id === activeTabId);
+    if (mode === 'explain') {
+      message.warning(t('multi.explainUnsupported'));
+      return;
+    }
+    const targets = multiTargetsOf(tab);
+    if (targets.length === 0) {
+      message.warning(t('multi.noTargets'));
+      setTargetPickerOpen(true);
+      return;
+    }
+    const { selectedText } = selectionRef.current;
+    const text = selectedText.trim()
+      ? selectedText
+      : mode === 'script'
+        ? sqlRef.current
+        : statementAtOffset(sqlRef.current, selectionRef.current.offset, splitOptionsFor(dbKindFromUrl(targets[0].connection_url)))?.text ?? '';
+    if (!text.trim()) {
+      message.warning(t('app.nothingToRun'));
+      return;
+    }
+
+    // 대상별 실행 문장 (스크립트는 대상 DB 의 문법으로 나눈다)
+    const plans = targets.map((c) => ({
+      c,
+      statements: mode === 'script' ? splitStatements(text, splitOptionsFor(dbKindFromUrl(c.connection_url))).map((s) => s.text) : [text],
+    }));
+
+    // 위험 쿼리 확인: WHERE 없는 UPDATE/DELETE, 확인이 필요한 환경(운영 등)의 DML
+    const allStatements = [...new Set(plans.flatMap((p) => p.statements))];
+    if (settings.exec.warnNoWhere) {
+      for (const st of allStatements) {
+        if (isUnboundedWrite(st) && !window.confirm(t('app.confirmNoWhere', { sql: preview(st) }))) return;
       }
-      const outcomes: { target_id: string; success: boolean; data?: QueryResult | null; error?: string | null; executed_sql?: string }[] =
-        (await res.json()).outcomes ?? [];
-      // 요청한 대상 순서대로 (응답에 없는 대상은 실패로 표시)
+    }
+    if (settings.exec.confirmDml) {
+      const guarded = plans.filter((p) => p.c.environment.require_confirmation_for_dml && p.statements.some(isMutating));
+      if (guarded.length > 0) {
+        const env = guarded
+          .map((p) => `${p.c.name} (${typeof p.c.environment.level === 'string' ? p.c.environment.level : p.c.environment.level.custom})`)
+          .join(', ');
+        const st = guarded[0].statements.find(isMutating) ?? text;
+        if (!window.confirm(t('app.confirmDml', { env, sql: preview(st) }))) return;
+      }
+    }
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setIsRunning(true);
+    type Outcome = { target_id: string; success: boolean; data?: QueryResult | null; error?: string | null; executed_sql?: string };
+    // 대상별 마지막 결과 (실행하지 못한 대상은 실패)
+    const final = new Map<string, { data: QueryResult | null; error: string | null }>();
+    const ddlDone = new Set<string>();
+    try {
+      const rounds = Math.max(...plans.map((p) => p.statements.length));
+      const stopped = new Set<string>();
+      for (let i = 0; i < rounds; i++) {
+        const batch = plans.filter((p) => i < p.statements.length && !stopped.has(p.c.id));
+        if (batch.length === 0) break;
+        const res = await fetch('/api/query/execute', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            targets: batch.map((p) => ({
+              id: p.c.id,
+              kind: dbKindFromUrl(p.c.connection_url),
+              connection_url: p.c.connection_url,
+              sql: p.statements[i],
+            })),
+          }),
+        });
+        const outcomes: Outcome[] = res.ok ? (await res.json()).outcomes ?? [] : [];
+        for (const p of batch) {
+          const o = outcomes.find((x) => x.target_id === p.c.id);
+          const ok = !!o?.success && !!o.data;
+          const executed = `-- [${p.c.name}]\n${o?.executed_sql ?? p.statements[i]}`;
+          if (ok) {
+            final.set(p.c.id, { data: o!.data!, error: null });
+            log({ kind: 'query', sql: executed, ms: dbTimeOf(o!.data!), rows: o!.data!.total_rows, affected: o!.data!.affected_rows });
+            if (/^\s*(create|alter|drop|truncate|rename|comment)\b/i.test(p.statements[i])) ddlDone.add(p.c.id);
+          } else {
+            const error = res.ok ? o?.error ?? t('ds.errUnknown') : `HTTP ${res.status}`;
+            final.set(p.c.id, { data: null, error });
+            log({ kind: 'error', sql: executed, error });
+            if (mode !== 'script' || settings.exec.scriptStopOnError) stopped.add(p.c.id);
+          }
+        }
+      }
+
+      // 대상 순서대로 (결과가 없는 대상은 실패로 표시)
       const results: MultiDbResult[] = targets.map((c) => {
-        const o = outcomes.find((x) => x.target_id === c.id);
-        const ok = !!o?.success && !!o.data;
+        const r = final.get(c.id);
         return {
           connectionId: c.id,
           connectionName: c.name,
           color: c.environment.primary_color,
-          success: ok,
-          data: ok ? o!.data! : null,
-          error: ok ? null : o?.error ?? t('ds.errUnknown'),
+          success: !!r?.data,
+          data: r?.data ?? null,
+          error: r?.data ? null : r?.error ?? t('ds.errUnknown'),
         };
-      });
-      results.forEach((r) => {
-        const executed = outcomes.find((x) => x.target_id === r.connectionId)?.executed_sql ?? text;
-        if (r.success && r.data) {
-          log({ kind: 'query', sql: `-- [${r.connectionName}]\n${executed}`, ms: dbTimeOf(r.data), rows: r.data.total_rows, affected: r.data.affected_rows });
-        } else {
-          log({ kind: 'error', sql: `-- [${r.connectionName}]\n${executed}`, error: r.error ?? '' });
-        }
       });
       setMultiRun({ sql: text, time: new Date().toLocaleTimeString(), results });
 
       // DDL 이면 성공한 대상의 캐시를 갱신 (공용 캐시를 쓰는 대상은 그 공용 영역이 갱신된다)
-      if (/^\s*(create|alter|drop|truncate|rename|comment)\b/i.test(text)) {
-        const done = targets.filter((c) => results.some((r) => r.connectionId === c.id && r.success));
+      if (ddlDone.size > 0) {
         Promise.all(
-          done.map((c) =>
-            fetch('/api/cache/refresh', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ kind: dbKindFromUrl(c.connection_url), connection_url: c.connection_url }),
-            }).catch(() => undefined),
-          ),
+          targets
+            .filter((c) => ddlDone.has(c.id))
+            .map((c) =>
+              fetch('/api/cache/refresh', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ kind: dbKindFromUrl(c.connection_url), connection_url: c.connection_url }),
+              }).catch(() => undefined),
+            ),
         ).then(() => setCacheVersion((v) => v + 1));
       }
     } catch (err) {
-      message.error(t('app.queryFailedTitle'), String(err));
+      // 사용자가 취소한 경우(AbortError)는 조용히 종료
+      if ((err as { name?: string })?.name !== 'AbortError') message.error(t('app.queryFailedTitle'), String(err));
     } finally {
       setIsRunning(false);
+      abortRef.current = null;
     }
   };
+
+  // 멀티 DB 탭의 대상 변경
+  const setMultiTargets = (ids: string[]) =>
+    setTabs((prev) => prev.map((x) => (x.id === activeTabId ? { ...x, multiTargets: ids } : x)));
+  // 멀티 DB 결과 보기 방식 (탭별). BottomPanel 이 memo 이므로 고정 참조
+  const activeTabIdForView = useRef(activeTabId);
+  activeTabIdForView.current = activeTabId;
+  const handleMultiViewChange = useCallback(
+    (view: MultiView) => setTabs((prev) => prev.map((x) => (x.id === activeTabIdForView.current ? { ...x, multiView: view } : x))),
+    [],
+  );
 
   // 결과를 만든 SQL 이 단일 테이블 SELECT 인지, PK 는 무엇인지 서버에 문의
   const loadGridContext = async (sqlText: string) => {
@@ -1511,8 +1601,12 @@ export default function App() {
       color: conn?.environment.primary_color ?? '#6b7280',
       dirty: live ? pendingCount > 0 : Object.keys(x.dirtyCells).length + x.newRows.length + x.deletedRows.length > 0,
       txPending: x.txPending,
-      connectionName: conn?.name ?? '-',
+      connectionName:
+        x.kind === 'multi'
+          ? multiTargetsOf(x).map((c) => c.name).join(', ') || t('multi.noTargets')
+          : conn?.name ?? '-',
       preview: firstLine(live ? sql : x.sql),
+      multi: x.kind === 'multi',
     };
   });
   // 탭 줄: 접속별 세트 모드에서는 현재 접속의 탭만 표시 (Ctrl+E 목록은 전체)
@@ -1577,6 +1671,7 @@ export default function App() {
                   onClose={closeTab}
                   onCloseMany={closeTabs}
                   onAdd={addTab}
+                  onAddMulti={addMultiTab}
                   onRename={renameTab}
                   onOpenSwitcher={() => setSwitcherOpen(true)}
                 />
@@ -1584,13 +1679,11 @@ export default function App() {
               onAction={handleAction}
               onSelectionChange={(info) => { selectionRef.current = info; }}
               onCheckVariables={handleCheckVariables}
-              onOpenMultiDbModal={() => {
-                flushSql(); // 모달에 최신 SQL 이 보이도록
-                setMultiDbModalOpen(true);
-              }}
+              multiTargets={activeTab?.kind === 'multi' ? multiTargetsOf(activeTab) : null}
+              onEditTargets={() => setTargetPickerOpen(true)}
               isRunning={isRunning}
               schemaName={currentSchema}
-              txMode={activeTab ? txModeOf(activeTab, currentConnection) : 'auto'}
+              txMode={activeTab && activeTab.kind !== 'multi' ? txModeOf(activeTab, currentConnection) : 'auto'}
               txPending={!!activeTab?.txPending}
               onTxModeChange={changeTxMode}
               onCommit={() => endTx('commit')}
@@ -1634,6 +1727,8 @@ export default function App() {
               onRevert={handleRevert}
               connectionName={currentConnection?.name ?? null}
               multiRun={multiRun}
+              multiView={activeTab?.multiView ?? 'merged'}
+              onMultiViewChange={handleMultiViewChange}
               resultSeq={resultSeq}
             />
           </div>
@@ -1731,11 +1826,11 @@ export default function App() {
       />
 
       <MultiDbQueryModal
-        isOpen={multiDbModalOpen}
-        onClose={() => setMultiDbModalOpen(false)}
+        isOpen={targetPickerOpen}
+        onClose={() => setTargetPickerOpen(false)}
         connections={connections}
-        currentSql={sql}
-        onRunMulti={handleRunMultiDb}
+        initialIds={activeTab?.kind === 'multi' ? activeTab.multiTargets : []}
+        onConfirm={setMultiTargets}
       />
     </div>
   );

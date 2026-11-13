@@ -1,4 +1,4 @@
-import { DataValue, GridContext, QueryResult, RecordField, SelectedCell, TxMode } from '../types';
+import { DataValue, GridContext, MultiDbRun, MultiView, QueryResult, RecordField, SelectedCell, TxMode } from '../types';
 import { setStoredItem } from '../utils/clientState';
 
 /** 콘솔 탭 하나의 전체 작업 상태. 활성 탭의 실시간 값은 App 의 state 에 있고, 탭 전환 시 이 구조로 보관/복원한다. */
@@ -28,7 +28,17 @@ export interface TabState {
   txMode: TxMode | null;
   /** 수동 커밋 세션에 커밋/롤백하지 않은 변경이 있는지 (서버가 알려 준 값) */
   txPending: boolean;
+  /** 탭 종류: 일반 콘솔(한 접속) / 멀티 DB 탭(여러 접속에 같은 SQL 을 동시에 실행) */
+  kind: TabKind;
+  /** 멀티 DB 탭의 대상 접속 ID (선택 순서) */
+  multiTargets: string[];
+  /** 멀티 DB 탭의 마지막 실행 결과 */
+  multiRun: MultiDbRun | null;
+  /** 멀티 DB 결과 보기: 한 그리드로 합쳐 보기 / DB 별 탭 */
+  multiView: MultiView;
 }
+
+export type TabKind = 'sql' | 'multi';
 
 export type { RecordField };
 
@@ -36,17 +46,17 @@ const STORAGE_KEY = 'dbms.tabs.v1';
 
 export const newTabId = () => `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 
-/** console, console_1, console_2 ... 중 사용 중이지 않은 이름 */
-export const nextTabName = (tabs: { name: string }[]): string => {
+/** console, console_1, console_2 ... 중 사용 중이지 않은 이름 (prefix 로 multi 등 다른 이름도 만든다) */
+export const nextTabName = (tabs: { name: string }[], prefix = 'console'): string => {
   const used = new Set(tabs.map((t) => t.name));
-  if (!used.has('console')) return 'console';
+  if (!used.has(prefix)) return prefix;
   for (let i = 1; ; i++) {
-    const name = `console_${i}`;
+    const name = `${prefix}_${i}`;
     if (!used.has(name)) return name;
   }
 };
 
-export const createTab = (name: string, sql: string, connectionId: string | null): TabState => ({
+export const createTab = (name: string, sql: string, connectionId: string | null, kind: TabKind = 'sql'): TabState => ({
   id: newTabId(),
   name,
   sql,
@@ -67,6 +77,10 @@ export const createTab = (name: string, sql: string, connectionId: string | null
   lastUsed: Date.now(),
   txMode: null,
   txPending: false,
+  kind,
+  multiTargets: [],
+  multiRun: null,
+  multiView: 'merged',
 });
 
 interface PersistedTab {
@@ -76,6 +90,10 @@ interface PersistedTab {
   connectionId: string | null;
   lastUsed: number;
   txMode?: TxMode | null;
+  /** 이전 저장값에는 없음 (= 일반 탭) */
+  kind?: TabKind;
+  multiTargets?: string[];
+  multiView?: MultiView;
 }
 
 /** 저장된 탭(이름/SQL/접속)을 복원. 없으면 기본 탭 하나. */
@@ -85,7 +103,14 @@ export const loadInitialTabs = (defaultSql: string): { tabs: TabState[]; activeI
     if (raw) {
       const saved = JSON.parse(raw) as { tabs: PersistedTab[]; activeId: string };
       if (Array.isArray(saved.tabs) && saved.tabs.length > 0) {
-        const tabs = saved.tabs.map((p) => ({ ...createTab(p.name, p.sql, p.connectionId), id: p.id, lastUsed: p.lastUsed ?? 0, txMode: p.txMode ?? null }));
+        const tabs = saved.tabs.map((p) => ({
+          ...createTab(p.name, p.sql, p.connectionId, p.kind === 'multi' ? 'multi' : 'sql'),
+          id: p.id,
+          lastUsed: p.lastUsed ?? 0,
+          txMode: p.txMode ?? null,
+          multiTargets: Array.isArray(p.multiTargets) ? p.multiTargets : [],
+          multiView: p.multiView === 'split' ? ('split' as const) : ('merged' as const),
+        }));
         const activeId = tabs.some((t) => t.id === saved.activeId) ? saved.activeId : tabs[0].id;
         return { tabs, activeId, persisted: true };
       }
@@ -106,6 +131,7 @@ export const persistTabs = (tabs: TabState[], activeId: string) => {
       connectionId: t.connectionId,
       lastUsed: t.lastUsed,
       txMode: t.txMode,
+      ...(t.kind === 'multi' ? { kind: t.kind, multiTargets: t.multiTargets, multiView: t.multiView } : {}),
     }));
     // 데스크톱 앱 재시작에도 남도록 서버 데이터 폴더에도 보관 (clientState)
     setStoredItem(STORAGE_KEY, JSON.stringify({ tabs: meta, activeId }));

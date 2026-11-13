@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Table2,
   Terminal,
@@ -10,13 +10,16 @@ import {
   Download,
   Layers,
   AlertCircle,
-  ArrowDownToLine
+  ArrowDownToLine,
+  Rows3,
+  PanelTop
 } from 'lucide-react';
-import { QueryResult, DataValue, ConsoleEntry, RecordField, MultiDbRun, dbTimeOf } from '../types';
+import { QueryResult, DataValue, ConsoleEntry, RecordField, MultiDbRun, MultiView, dbTimeOf } from '../types';
 import { ResultGrid, Cell as GridCell } from './ResultGrid';
 import { useI18n } from '../i18n';
 import { useMessage } from './MessageDialog';
 import { ExportFormat, ExportTable, saveExport } from '../utils/exportResult';
+import { mergeMultiRun } from '../utils/multiMerge';
 
 // 멀티 DB 결과 그리드는 읽기 전용: 편집 관련 props 는 고정 값 (memo 가 깨지지 않도록 모듈 상수)
 const NO_DIRTY: Record<string, { original: DataValue; current: DataValue }> = {};
@@ -60,6 +63,9 @@ interface BottomPanelProps {
   connectionName: string | null;
   /** 멀티 DB 실행 결과 (있으면 결과 탭이 생긴다) */
   multiRun: MultiDbRun | null;
+  /** 멀티 DB 결과 보기: 한 그리드(merged) / DB 별 탭(split) */
+  multiView?: MultiView;
+  onMultiViewChange?: (view: MultiView) => void;
   /** 실행으로 새 조회 결과를 받을 때마다 바뀌는 값. 바뀌면 결과 그리드 탭으로 전환한다 */
   resultSeq?: number;
 }
@@ -95,6 +101,8 @@ export const BottomPanel = React.memo(function BottomPanel({
   onRevert,
   connectionName,
   multiRun,
+  multiView = 'merged',
+  onMultiViewChange = noop,
   resultSeq = 0,
 }: BottomPanelProps) {
   const { t } = useI18n();
@@ -109,7 +117,11 @@ export const BottomPanel = React.memo(function BottomPanel({
   const [multiIdx, setMultiIdx] = useState(0);
   const [multiSeq, setMultiSeq] = useState(0); // 실행마다 그리드 상태(정렬/스크롤)를 새로 시작하기 위한 key
   useEffect(() => {
-    if (!multiRun) return;
+    // 멀티 결과가 없는 탭으로 오면 결과 탭으로 돌아간다
+    if (!multiRun) {
+      setActiveTab((v) => (v === 'multi' ? 'result' : v));
+      return;
+    }
     setActiveTab('multi');
     setMultiIdx(0);
     setMultiSeq((n) => n + 1);
@@ -133,9 +145,14 @@ export const BottomPanel = React.memo(function BottomPanel({
 
   const multiSel = multiRun?.results[multiIdx] ?? null;
   const multiOk = multiRun?.results.filter((r) => r.success).length ?? 0;
+  const merged = multiView === 'merged';
+  const connColumn = t('bottom.multiConnColumn');
+  const mergedData = useMemo(() => (multiRun ? mergeMultiRun(multiRun, connColumn) : null), [multiRun, connColumn]);
+  const multiFailed = multiRun?.results.filter((r) => !r.success) ?? [];
 
   // 헤더 통계/내보내기에 쓰는 "지금 보이는 결과"
-  const shownData = activeTab === 'multi' ? multiSel?.data ?? null : activeTab === 'result' ? data : null;
+  const shownData =
+    activeTab === 'multi' ? (merged ? mergedData : multiSel?.data ?? null) : activeTab === 'result' ? data : null;
   const shownHasMore = activeTab === 'result' && hasMore;
 
   // ---- 내보내기 (현재 보이는 그리드가 등록한 함수로 데이터를 받는다)
@@ -225,6 +242,23 @@ export const BottomPanel = React.memo(function BottomPanel({
       <div className="h-7 bg-jb-panel border-b border-jb-border flex items-center justify-between px-2 text-[11px]">
         {activeTab === 'multi' && multiRun ? (
           <div className="flex items-center space-x-2 min-w-0 text-jb-muted font-mono" title={multiRun.sql}>
+            {/* 보기 방식: 한 그리드 / DB 별 탭 */}
+            <div className="flex items-center shrink-0 border border-jb-border rounded overflow-hidden font-sans" role="group">
+              {(['merged', 'split'] as const).map((v) => (
+                <button
+                  key={v}
+                  onClick={() => onMultiViewChange(v)}
+                  aria-pressed={multiView === v}
+                  title={t(v === 'merged' ? 'bottom.multiMergedTitle' : 'bottom.multiSplitTitle')}
+                  className={`flex items-center space-x-1 px-1.5 py-0.5 ${
+                    multiView === v ? 'bg-jb-hover text-jb-accent' : 'text-jb-muted hover:text-jb-text hover:bg-jb-hover'
+                  }`}
+                >
+                  {v === 'merged' ? <Rows3 className="w-3 h-3" /> : <PanelTop className="w-3 h-3" />}
+                  <span>{t(v === 'merged' ? 'bottom.multiMerged' : 'bottom.multiSplit')}</span>
+                </button>
+              ))}
+            </div>
             <span className="shrink-0">
               {t('bottom.multiInfo', { time: multiRun.time, ok: multiOk, fail: multiRun.results.length - multiOk })}
             </span>
@@ -352,6 +386,56 @@ export const BottomPanel = React.memo(function BottomPanel({
             initialActive={gridActive}
             onActiveCellChange={onGridActiveChange}
           />
+        </div>
+      ) : activeTab === 'multi' && multiRun && merged ? (
+        <div className="flex-1 min-h-0 flex flex-col bg-jb-bg">
+          {/* 실패한 대상: 누르면 DB 별 탭에서 오류를 본다 */}
+          {multiFailed.length > 0 && (
+            <div className="shrink-0 flex items-center flex-wrap gap-1 px-2 py-1 bg-jb-panel border-b border-jb-border text-[11px]">
+              <AlertCircle className="w-3 h-3 text-jb-error shrink-0" />
+              <span className="text-jb-muted">{t('bottom.multiFailed')}:</span>
+              {multiFailed.map((r) => (
+                <button
+                  key={r.connectionId}
+                  title={r.error ?? undefined}
+                  onClick={() => {
+                    setMultiIdx(multiRun.results.indexOf(r));
+                    onMultiViewChange('split');
+                  }}
+                  className="px-1.5 py-0.5 rounded text-jb-text hover:bg-jb-hover underline decoration-dotted"
+                >
+                  {r.connectionName}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="flex-1 min-h-0">
+            {mergedData ? (
+              <ResultGrid
+                key={`${multiSeq}-merged`}
+                data={mergedData}
+                dirtyCells={NO_DIRTY}
+                onCellChange={noop}
+                onSelectCell={onSelectCell}
+                filterText={filterText}
+                newRows={NO_NEW_ROWS}
+                deletedRows={NO_DELETED}
+                onNewRowChange={noop}
+                onActiveRowChange={noop}
+                editable={false}
+                hasMore={false}
+                fetching={false}
+                fetchSize={fetchSize}
+                onFetchMore={noop}
+                onFetchAll={noop}
+                primaryKeys={NO_KEYS}
+                notice={null}
+                exportRef={exportRef}
+              />
+            ) : (
+              <div className="p-3 text-[11px] text-jb-muted">{t('bottom.multiNoData')}</div>
+            )}
+          </div>
         </div>
       ) : activeTab === 'multi' && multiRun ? (
         <div className="flex-1 min-h-0 flex flex-col bg-jb-bg">

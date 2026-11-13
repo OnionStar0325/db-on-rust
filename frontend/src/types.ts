@@ -118,6 +118,9 @@ export interface MultiDbResult {
   error: string | null;
 }
 
+/** 멀티 DB 결과 보기: 한 그리드로 합쳐 보기(merged) / DB 별 탭(split) */
+export type MultiView = 'merged' | 'split';
+
 /** 멀티 DB 실행 한 번의 결과 묶음 */
 export interface MultiDbRun {
   sql: string;

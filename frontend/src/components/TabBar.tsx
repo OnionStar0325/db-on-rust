@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { FileCode, ListFilter, Pencil, Plus, X } from 'lucide-react';
+import { ChevronDown, FileCode, Layers, ListFilter, Pencil, Plus, X } from 'lucide-react';
 import { ContextMenu, ContextMenuState } from './ContextMenu';
 import { useI18n } from '../i18n';
 
@@ -15,6 +15,8 @@ export interface TabItem {
   connectionName: string;
   /** SQL 첫 줄 미리보기 */
   preview: string;
+  /** 멀티 DB 탭인지 */
+  multi?: boolean;
 }
 
 interface TabBarProps {
@@ -28,12 +30,14 @@ interface TabBarProps {
   /** 여러 탭 닫기 (우클릭 메뉴의 다른 탭/오른쪽 탭/모두 닫기) */
   onCloseMany: (ids: string[]) => void;
   onAdd: () => void;
+  /** 멀티 DB 탭 추가 */
+  onAddMulti: () => void;
   onRename: (id: string, name: string) => void;
   onOpenSwitcher: () => void;
 }
 
 export const TabBar: React.FC<TabBarProps> = ({
-  tabs, activeId, singleTab, switchKey, onSelect, onClose, onCloseMany, onAdd, onRename, onOpenSwitcher,
+  tabs, activeId, singleTab, switchKey, onSelect, onClose, onCloseMany, onAdd, onAddMulti, onRename, onOpenSwitcher,
 }) => {
   const { t } = useI18n();
   const visible = singleTab ? tabs.filter((x) => x.id === activeId) : tabs;
@@ -64,6 +68,19 @@ export const TabBar: React.FC<TabBarProps> = ({
     });
   };
 
+  // + 옆 화살표: 일반 탭 / 멀티 DB 탭 중 골라서 추가
+  const openAddMenu = (e: React.MouseEvent<HTMLButtonElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    setMenu({
+      x: r.left,
+      y: r.bottom + 2,
+      items: [
+        { label: t('tab.newSql'), icon: FileCode, onSelect: onAdd },
+        { label: t('tab.newMulti'), icon: Layers, onSelect: onAddMulti },
+      ],
+    });
+  };
+
   return (
     <div className="flex items-center h-full min-w-0">
       <div className="flex items-center h-full min-w-0 overflow-x-auto">
@@ -88,9 +105,9 @@ export const TabBar: React.FC<TabBarProps> = ({
                   : 'text-jb-muted hover:text-jb-text hover:bg-jb-hover'
               }`}
             >
-              <FileCode className="w-3.5 h-3.5 text-jb-accent" />
+              {tab.multi ? <Layers className="w-3.5 h-3.5 text-jb-accent" /> : <FileCode className="w-3.5 h-3.5 text-jb-accent" />}
               <span className="max-w-[140px] truncate">{tab.name}.sql</span>
-              <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: tab.color }} />
+              {!tab.multi && <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: tab.color }} />}
               {tab.dirty && <span className="text-jb-warn text-[10px]">●</span>}
               {tab.txPending && (
                 <span className="text-jb-warn text-[9px] font-mono font-bold" title={t('tx.pendingTitle')}>
@@ -120,6 +137,14 @@ export const TabBar: React.FC<TabBarProps> = ({
         className="shrink-0 p-1 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded ml-1"
       >
         <Plus className="w-3.5 h-3.5" />
+      </button>
+      <button
+        title={t('tab.newKind')}
+        aria-haspopup="menu"
+        onClick={openAddMenu}
+        className="shrink-0 p-1 -ml-0.5 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded"
+      >
+        <ChevronDown className="w-3 h-3" />
       </button>
       <button
         title={t('tab.openList', { key: switchKey })}

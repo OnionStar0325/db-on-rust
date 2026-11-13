@@ -4,9 +4,7 @@ import {
   AlignLeft,
   Variable,
   Layers,
-  FileCode,
-  X,
-  Plus,
+  Pencil,
   ListTree,
   Square,
   ScrollText,
@@ -29,7 +27,10 @@ interface EditorAreaProps {
   onAction: (action: ActionId) => void;
   onSelectionChange: (info: SelectionInfo) => void;
   onCheckVariables: () => void;
-  onOpenMultiDbModal: () => void;
+  /** 멀티 DB 탭의 대상 접속 (일반 탭이면 null) */
+  multiTargets: ConnectionProfile[] | null;
+  /** 멀티 DB 탭의 대상 변경 */
+  onEditTargets: () => void;
   isRunning: boolean;
   /** 현재 접속의 기본 스키마 (undefined: 조회 중, null: 알 수 없음) */
   schemaName: string | null | undefined;
@@ -50,7 +51,8 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
   onAction,
   onSelectionChange,
   onCheckVariables,
-  onOpenMultiDbModal,
+  multiTargets,
+  onEditTargets,
   isRunning,
   schemaName,
   txMode,
@@ -66,6 +68,15 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
   const envLevel = typeof currentConnection?.environment.level === 'string'
     ? currentConnection.environment.level.toUpperCase()
     : 'CUSTOM';
+  const multi = multiTargets !== null;
+  const envOf = (c: ConnectionProfile) =>
+    typeof c.environment.level === 'string' ? c.environment.level.toUpperCase() : c.environment.level.custom;
+  // 상단 환경 뱃지: 일반 탭은 현재 접속, 멀티 탭은 대상들의 환경 (중복 제거)
+  const badges: { label: string; color: string }[] = multi
+    ? [...new Map(multiTargets.map((c) => [envOf(c), c.environment.primary_color])).entries()].map(([label, color]) => ({ label, color }))
+    : currentConnection
+      ? [{ label: envLevel, color: primaryColor }]
+      : [];
 
   return (
     <div className="flex-1 flex flex-col h-full bg-jb-bg overflow-hidden">
@@ -74,18 +85,21 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
         <div className="flex-1 min-w-0 h-full">{tabBar}</div>
 
         {/* 우측 환경 뱃지 */}
-        {currentConnection && (
+        {badges.length > 0 && (
           <div className="flex items-center space-x-2">
-            <span
-              className="text-[10px] font-bold px-2 py-0.5 rounded border tracking-wide uppercase font-mono shadow-sm"
-              style={{
-                backgroundColor: `${primaryColor}22`,
-                color: primaryColor,
-                borderColor: `${primaryColor}55`,
-              }}
-            >
-              ● {envLevel}
-            </span>
+            {badges.map((b) => (
+              <span
+                key={b.label}
+                className="text-[10px] font-bold px-2 py-0.5 rounded border tracking-wide uppercase font-mono shadow-sm"
+                style={{
+                  backgroundColor: `${b.color}22`,
+                  color: b.color,
+                  borderColor: `${b.color}55`,
+                }}
+              >
+                ● {b.label}
+              </span>
+            ))}
           </div>
         )}
       </div>
@@ -117,7 +131,7 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
 
           <button
             onClick={() => onAction('explain')}
-            disabled={isRunning}
+            disabled={isRunning || multi}
             title={t('editor.explainTitle', { key: keys.explain })}
             className="flex items-center space-x-1 px-2 py-1 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded transition disabled:opacity-50"
           >
@@ -126,7 +140,7 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
           </button>
 
           {/* 수동 커밋 모드: 커밋 / 롤백 */}
-          {txMode === 'manual' && (
+          {!multi && txMode === 'manual' && (
             <>
               <div className="h-4 w-px bg-jb-border mx-1" />
               <button
@@ -181,16 +195,6 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
             <Variable className="w-3.5 h-3.5" />
             <span className="text-[11px]">{t('editor.variables')}</span>
           </button>
-
-          {/* 멀티 DB 동시 실행 */}
-          <button
-            onClick={onOpenMultiDbModal}
-            title={t('editor.multiDbTitle')}
-            className="flex items-center space-x-1 px-2 py-1 text-purple-400 hover:bg-jb-hover rounded transition"
-          >
-            <Layers className="w-3.5 h-3.5" />
-            <span className="text-[11px]">{t('editor.multiDb')}</span>
-          </button>
         </div>
 
         <div className="flex items-center space-x-2 text-[11px] text-jb-muted font-mono">
@@ -198,7 +202,7 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
           <span>|</span>
           <button
             onClick={() => onTxModeChange(txMode === 'manual' ? 'auto' : 'manual')}
-            disabled={isRunning}
+            disabled={isRunning || multi}
             title={t('tx.switchTitle', { mode: t(txMode === 'manual' ? 'tx.manual' : 'tx.auto') })}
             className="flex items-center space-x-1 px-1.5 py-0.5 rounded hover:bg-jb-hover disabled:opacity-50"
           >
@@ -221,6 +225,37 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
           </button>
         </div>
       </div>
+
+      {/* 2-1. 멀티 DB 탭: 대상 DB (언제든 변경 가능) */}
+      {multi && (
+        <div className="min-h-[28px] bg-jb-panel border-b border-jb-border flex items-center px-2 py-0.5 gap-1 select-none text-[11px] flex-wrap">
+          <Layers className="w-3.5 h-3.5 text-jb-accent shrink-0" />
+          <span className="text-jb-muted shrink-0 mr-1">{t('multi.targets', { n: multiTargets.length })}</span>
+          {multiTargets.length === 0 ? (
+            <span className="text-jb-warn">{t('multi.noTargets')}</span>
+          ) : (
+            multiTargets.map((c) => (
+              <span
+                key={c.id}
+                title={`${c.name} · ${envOf(c)}`}
+                className="flex items-center space-x-1 px-1.5 py-0.5 rounded border border-jb-border bg-jb-bg text-jb-text max-w-[180px]"
+              >
+                <span className="w-1.5 h-1.5 rounded-full inline-block shrink-0" style={{ backgroundColor: c.environment.primary_color }} />
+                <span className="truncate">{c.name}</span>
+              </span>
+            ))
+          )}
+          <button
+            onClick={onEditTargets}
+            disabled={isRunning}
+            title={t('multi.editTargetsTitle')}
+            className="flex items-center space-x-1 px-1.5 py-0.5 ml-1 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded disabled:opacity-50 shrink-0"
+          >
+            <Pencil className="w-3 h-3" />
+            <span>{t('multi.editTargets')}</span>
+          </button>
+        </div>
+      )}
 
       {/* 3. 에디터 본문 */}
       <div className="flex-1 w-full h-full relative overflow-hidden">
