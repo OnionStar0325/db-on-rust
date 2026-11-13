@@ -99,6 +99,15 @@ export const ko = {
 
   // 상태바
   'status.noConnection': '연결 없음',
+  'conn.state.connected': '커넥션 열림',
+  'conn.state.connecting': '연결 중',
+  'conn.state.disconnected': '커넥션 끊김',
+  'conn.stateTitle': '{state} · 열린 연결 {open}개 (수동 커밋 세션 {sessions}개 포함). 다음 실행 때 필요하면 다시 연결합니다.',
+  'conn.disconnect': '커넥션 끊기',
+  'conn.disconnectTitle': '이 커넥션의 풀 연결, 수동 커밋 세션, 결과 커서를 닫습니다',
+  'conn.disconnected': '커넥션 끊음: {name}',
+  'conn.disconnectFailed': '커넥션을 끊지 못했습니다: {name}',
+  'conn.confirmDisconnect': '[{env}] {name} 커넥션을 끊습니다.\n다음 탭에 커밋하지 않은 변경이 있거나 실행 중인 쿼리가 있습니다: {tabs}\n끊으면 커밋하지 않은 변경은 롤백됩니다. 계속할까요?',
   'status.readOnly': '읽기 전용',
   'status.readWrite': '읽기/쓰기',
   'status.pending': '변경 대기 {n}건',

@@ -19,7 +19,7 @@ import { isMutating, isUnboundedWrite, splitOptionsFor, splitStatements, stateme
 import { dbKindFromUrl } from './utils/dbKind';
 import { fitSelection } from './utils/formatSelection';
 import { LayoutItem } from './utils/groups';
-import { ConnectionProfile, QueryResult, DataValue, DatabaseKind, RowDiff, CellDiff, GridContext, ConsoleEntry, RecordField, SelectedCell, MultiDbRun, MultiDbResult, PoolStatus, TxMode, dbTimeOf } from './types';
+import { ConnectionProfile, QueryResult, DataValue, DatabaseKind, RowDiff, CellDiff, GridContext, ConsoleEntry, RecordField, SelectedCell, MultiDbRun, MultiDbResult, PoolStatus, TxMode, ConnState, dbTimeOf, openConnectionsOf } from './types';
 import { valuesEqual } from './utils/dataValue';
 import { TabBar, TabItem } from './components/TabBar';
 import { TabSwitcher } from './components/TabSwitcher';
@@ -1043,22 +1043,73 @@ export default function App() {
     const timer = setTimeout(() => persistNowRef.current(), 300);
     return () => clearTimeout(timer);
   }, [tabs, activeTabId, sql, currentConnection]);
-  // 커넥션 풀 상태 (상태 표시줄): 접속이 바뀌거나 실행이 끝날 때 갱신
+  // 커넥션 풀 상태 (상태 표시줄): 접속이 바뀌거나 실행이 끝날 때 갱신.
+  // 유휴 연결이 시간이 지나 닫히는 것도 보이도록 주기적으로도 다시 읽는다.
+  const [poolTick, setPoolTick] = useState(0);
   useEffect(() => {
     if (!currentConnection || isRunning) return;
     let alive = true;
-    fetch('/api/pool/status', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ connection_url: currentConnection.connection_url }),
-    })
-      .then((r) => (r.ok ? (r.json() as Promise<PoolStatus>) : null))
-      .then((p) => alive && setPoolStatus(p))
-      .catch(() => alive && setPoolStatus(null));
+    const load = () =>
+      fetch('/api/pool/status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ connection_url: currentConnection.connection_url }),
+      })
+        .then((r) => (r.ok ? (r.json() as Promise<PoolStatus>) : null))
+        .then((p) => alive && setPoolStatus(p))
+        .catch(() => alive && setPoolStatus(null));
+    load();
+    const timer = setInterval(load, 10_000);
     return () => {
       alive = false;
+      clearInterval(timer);
     };
-  }, [currentConnection?.connection_url, isRunning, queryResult]);
+  }, [currentConnection?.connection_url, isRunning, queryResult, poolTick]);
+
+  // 접속 상태 (상태 표시줄/사이드바 인디케이터): 풀 연결이나 수동 커밋 세션이 하나라도 열려 있으면 접속됨
+  const connState: ConnState = !currentConnection
+    ? 'none'
+    : poolStatus && openConnectionsOf(poolStatus) > 0
+      ? 'connected'
+      : isRunning
+        ? 'connecting'
+        : 'disconnected';
+
+  // 접속 끊기: 풀 연결, 수동 커밋 세션, 결과 커서를 닫는다. 다음 실행 때 다시 연결한다.
+  // 커밋하지 않은 변경이 있거나 실행 중인 세션이 있으면 확인을 받고 강제로 끊는다 (변경은 롤백).
+  const disconnectConnection = async (conn: ConnectionProfile) => {
+    type DisconnectResponse = { disconnected: boolean; pending_sessions: string[]; busy_sessions: string[]; closed_sessions: string[] };
+    const request = async (force: boolean): Promise<DisconnectResponse | null> => {
+      try {
+        const res = await fetch('/api/pool/disconnect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ connection_url: conn.connection_url, force }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return (await res.json()) as DisconnectResponse;
+      } catch (err) {
+        message.error(t('conn.disconnectFailed', { name: conn.name }), String(err));
+        return null;
+      }
+    };
+    let r = await request(false);
+    if (!r) return;
+    if (!r.disconnected) {
+      const ids = [...r.pending_sessions, ...r.busy_sessions];
+      const names = tabsRef.current.filter((x) => ids.includes(x.id)).map((x) => x.name);
+      const env = typeof conn.environment.level === 'string' ? conn.environment.level.toUpperCase() : conn.environment.level.custom;
+      if (!window.confirm(t('conn.confirmDisconnect', { name: conn.name, env, tabs: names.join(', ') || ids.join(', ') }))) return;
+      r = await request(true);
+      if (!r || !r.disconnected) return;
+    }
+    const closed = r.closed_sessions;
+    if (closed.length > 0) setTabs((prev) => prev.map((x) => (closed.includes(x.id) && x.txPending ? { ...x, txPending: false } : x)));
+    // 이 접속의 결과 커서도 닫혔으므로 더 불러오기를 끈다
+    if (currentConnection?.connection_url === conn.connection_url) dropSessionCursor();
+    log({ kind: 'query', sql: `-- ${t('conn.disconnected', { name: conn.name })}` });
+    setPoolTick((n) => n + 1);
+  };
 
   // 입력 디바운스 중에 창을 닫아도 마지막 입력을 잃지 않도록
   // (데스크톱 앱 종료 시 서버로 보내기 직전에도 최신 탭 상태를 반영)
@@ -1494,6 +1545,8 @@ export default function App() {
             reloadToken={cacheVersion}
             onOpenCacheManager={() => setCacheModalOpen(true)}
             groups={connectionGroups}
+            connState={connState}
+            onDisconnect={disconnectConnection}
           />
         </div>
         <ResizeHandle
@@ -1610,6 +1663,7 @@ export default function App() {
         eol={sql.includes('\r\n') ? 'CRLF' : 'LF'}
         hasMore={fetchInfo.hasMore}
         pool={poolStatus}
+        connState={connState}
       />
 
       {/* 팝업 모달들 */}

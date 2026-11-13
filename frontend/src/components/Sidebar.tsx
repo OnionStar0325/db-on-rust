@@ -9,6 +9,8 @@ import {
   Plus,
   Server,
   Pencil,
+  Plug,
+  Unplug,
   Eye,
   Archive,
   Loader2,
@@ -24,7 +26,7 @@ import {
   FileCode,
 } from 'lucide-react';
 import { ContextMenu, ContextMenuState, MenuItem } from './ContextMenu';
-import { ConnectionProfile } from '../types';
+import { ConnState, ConnectionProfile } from '../types';
 import { useI18n } from '../i18n';
 import { dbKindFromUrl } from '../utils/dbKind';
 import { buildSections, flattenSections } from '../utils/groups';
@@ -43,6 +45,10 @@ interface SidebarProps {
   onOpenCacheManager: () => void;
   /** 접속 그룹 순서 */
   groups: string[];
+  /** 현재 접속의 연결 상태 (인디케이터) */
+  connState?: ConnState;
+  /** 현재 접속의 커넥션 끊기 */
+  onDisconnect?: (conn: ConnectionProfile) => void;
 }
 
 /* ------------------------------------------------------------------ 스키마 트리 데이터 */
@@ -250,6 +256,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   reloadToken,
   onOpenCacheManager,
   groups,
+  connState = 'none',
+  onDisconnect,
 }) => {
   const { t } = useI18n();
   const [trees, setTrees] = useState<Record<string, TreeState>>({});
@@ -385,6 +393,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
     ]);
   const plainMenu = (e: React.MouseEvent, title: string, name?: string) =>
     openMenu(e, title, [...(name ? [{ label: t('ctx.copyName'), icon: Copy, onSelect: () => copyText(name) }, 'separator' as const] : []), refreshItem()]);
+  // 커넥션 끊기: 열린 연결이 있을 때만
+  const canDisconnect = !!conn && !!onDisconnect && connState === 'connected';
+  const disconnect = () => {
+    if (conn && onDisconnect) onDisconnect(conn);
+  };
+  const disconnectItem = (): MenuItem => ({ label: t('conn.disconnect'), icon: Unplug, disabled: !canDisconnect, onSelect: disconnect });
 
   // 루트만 기본 펼침. 검색 중에는 일치 항목이 있는 스키마/폴더를 펼쳐 보여 준다(forced)
   const isOpen = (nodeId: string, forced = false) => (q && forced) || (expanded[nodeId] ?? defaultOpen(nodeId));
@@ -659,6 +673,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
           >
             <Pencil className="w-3.5 h-3.5" />
           </button>
+          {onDisconnect && (
+            <button
+              title={`${t('conn.disconnect')} — ${t('conn.disconnectTitle')}`}
+              aria-label={t('conn.disconnect')}
+              disabled={!canDisconnect}
+              onClick={disconnect}
+              className="p-1.5 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded disabled:opacity-40"
+            >
+              <Unplug className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
 
         {conn && (
@@ -716,12 +741,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div>
             <div
               onClick={() => toggle(rootId)}
-              onContextMenu={(e) => plainMenu(e, conn.name, conn.name)}
+              onContextMenu={(e) =>
+                onDisconnect
+                  ? openMenu(e, conn.name, [
+                      { label: t('ctx.copyName'), icon: Copy, onSelect: () => copyText(conn.name) },
+                      'separator',
+                      refreshItem(),
+                      disconnectItem(),
+                    ])
+                  : plainMenu(e, conn.name, conn.name)
+              }
               className="flex items-center space-x-1 px-1.5 py-1 hover:bg-jb-hover rounded cursor-pointer text-jb-text font-semibold"
             >
               {isOpen(rootId, true) ? <ChevronDown className="w-3.5 h-3.5 shrink-0 text-jb-muted" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0 text-jb-muted" />}
               <Server className="w-3.5 h-3.5 shrink-0" style={{ color: conn.environment.primary_color }} />
               <span className="truncate">{conn.name}</span>
+              {connState === 'connected' ? (
+                <Plug className="w-3 h-3 shrink-0 text-jb-success" aria-label={t('conn.state.connected')} />
+              ) : connState === 'disconnected' ? (
+                <Unplug className="w-3 h-3 shrink-0 text-jb-muted" aria-label={t('conn.state.disconnected')} />
+              ) : null}
             </div>
 
             {isOpen(rootId, true) && (

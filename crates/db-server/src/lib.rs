@@ -31,6 +31,8 @@ use tower_http::services::{ServeDir, ServeFile};
 /// 한 쿼리 결과에 대응하는 커서 세션
 pub struct CursorSession {
     cursor: Arc<tokio::sync::Mutex<Box<dyn RowCursor>>>,
+    /// 커서를 연 접속 URL (접속 끊기에서 함께 닫는다)
+    url: String,
     last_used: std::time::Instant,
 }
 
@@ -378,6 +380,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
         .route("/api/query/execute", post(execute_query))
         .route("/api/pool/status", post(pool_status))
         .route("/api/pool/close", post(pool_close))
+        .route("/api/pool/disconnect", post(pool_disconnect))
         .route("/api/tx/commit", post(tx_commit))
         .route("/api/tx/rollback", post(tx_rollback))
         .route("/api/tx/close", post(tx_close))
@@ -784,6 +787,8 @@ struct PoolStatusResponse {
     opened: u64,
     reused: u64,
     idle_timeout_secs: u64,
+    /// 이 접속에 열려 있는 수동 커밋 세션 수 (풀과 별도로 연결을 하나씩 쥔다)
+    sessions: usize,
 }
 
 /// 접속 하나의 커넥션 풀 상태 (아직 쓰지 않았으면 0)
@@ -798,7 +803,57 @@ async fn pool_status(axum::extract::State(state): axum::extract::State<AppState>
         opened: s.as_ref().map_or(0, |s| s.opened),
         reused: s.as_ref().map_or(0, |s| s.reused),
         idle_timeout_secs: cfg.idle_timeout.as_secs(),
+        sessions: state.tx.find_where(|u| u == req.connection_url).len(),
     })
+}
+
+#[derive(Deserialize)]
+struct DisconnectRequest {
+    connection_url: String,
+    /// true 면 커밋하지 않은 변경이 있거나 실행 중인 세션도 닫는다 (변경은 DB 가 롤백)
+    #[serde(default)]
+    force: bool,
+}
+
+#[derive(Serialize)]
+struct DisconnectResponse {
+    /// 접속을 끊었는지 (false 면 아래 이유로 멈춤: force 로 다시 요청)
+    disconnected: bool,
+    /// 커밋하지 않은 변경이 있는 세션 ID
+    pending_sessions: Vec<String>,
+    /// 실행 중이라 상태를 확인하지 못한 세션 ID
+    busy_sessions: Vec<String>,
+    /// 닫은 수동 커밋 세션 ID
+    closed_sessions: Vec<String>,
+}
+
+/// 접속 하나를 끊는다: 풀 연결, 수동 커밋 세션, 결과 커서를 모두 닫는다.
+/// 사용 중인 풀 연결은 실행이 끝나 반납될 때 닫힌다. 다음 실행은 새로 연결한다.
+async fn pool_disconnect(State(state): State<AppState>, Json(req): Json<DisconnectRequest>) -> Json<DisconnectResponse> {
+    let url = req.connection_url.as_str();
+    let sessions = state.tx.find_where(|u| u == url);
+    let mut pending_sessions = Vec::new();
+    let mut busy_sessions = Vec::new();
+    for (id, session) in &sessions {
+        match session.try_lock() {
+            Ok(s) if s.pending => pending_sessions.push(id.clone()),
+            Ok(_) => {}
+            Err(_) => busy_sessions.push(id.clone()),
+        }
+    }
+    if !req.force && (!pending_sessions.is_empty() || !busy_sessions.is_empty()) {
+        return Json(DisconnectResponse { disconnected: false, pending_sessions, busy_sessions, closed_sessions: Vec::new() });
+    }
+    let closed_sessions: Vec<String> = sessions.into_iter().map(|(id, _)| id).collect();
+    state.tx.close_where(|u| u == url);
+    let cursors: Vec<CursorSession> = {
+        let mut map = state.cursors.lock().unwrap();
+        let ids: Vec<String> = map.iter().filter(|(_, c)| c.url == url).map(|(k, _)| k.clone()).collect();
+        ids.into_iter().filter_map(|k| map.remove(&k)).collect()
+    };
+    drop(cursors);
+    state.pool.close(url);
+    Json(DisconnectResponse { disconnected: true, pending_sessions, busy_sessions, closed_sessions })
 }
 
 /// 접속 하나의 풀을 비운다 (유휴 연결 종료, 사용 중인 연결은 끝나면 닫힘)
@@ -872,7 +927,7 @@ async fn execute_query(
         let executed_sql = executed.get(&target.id).cloned();
         let outcome = match execute_first_chunk_pooled(&state.factory, Some(&state.pool), target, size, cancel_token).await {
             Ok((data, cursor)) => {
-                let cursor_id = cursor.map(|c| register_cursor(&state, c));
+                let cursor_id = cursor.map(|c| register_cursor(&state, &target.connection_url, c));
                 OutcomeDto {
                     target_id: target.id.clone(),
                     success: true,
@@ -977,7 +1032,7 @@ async fn execute_in_session(state: &AppState, sid: &str, target: QueryTarget, fe
     };
     match run {
         Ok((data, cursor)) => {
-            let cursor_id = cursor.map(|c| register_cursor(state, c));
+            let cursor_id = cursor.map(|c| register_cursor(state, &target.connection_url, c));
             s.cursor_id = cursor_id.clone();
             OutcomeDto {
                 target_id: target.id.clone(),
@@ -1358,7 +1413,7 @@ async fn grid_apply(
 
 // ------------------------------------------------------------------ 커서 (청크 더 가져오기)
 
-fn register_cursor(state: &AppState, cursor: Box<dyn RowCursor>) -> String {
+fn register_cursor(state: &AppState, url: &str, cursor: Box<dyn RowCursor>) -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(1);
     let nanos = std::time::SystemTime::now()
@@ -1375,7 +1430,7 @@ fn register_cursor(state: &AppState, cursor: Box<dyn RowCursor>) -> String {
     }
     map.insert(
         id.clone(),
-        CursorSession { cursor: Arc::new(tokio::sync::Mutex::new(cursor)), last_used: std::time::Instant::now() },
+        CursorSession { cursor: Arc::new(tokio::sync::Mutex::new(cursor)), url: url.to_string(), last_used: std::time::Instant::now() },
     );
     id
 }

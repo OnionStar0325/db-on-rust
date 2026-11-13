@@ -74,7 +74,15 @@ export interface PoolStatus {
   opened: number;
   reused: number;
   idle_timeout_secs: number;
+  /** 이 접속에 열려 있는 수동 커밋 세션 수 (이전 서버 응답에는 없음) */
+  sessions?: number;
 }
+
+/** 현재 접속의 연결 상태 (인디케이터) */
+export type ConnState = 'none' | 'connecting' | 'connected' | 'disconnected';
+
+/** 풀과 수동 커밋 세션을 합친, 실제로 열려 있는 DB 연결 수 */
+export const openConnectionsOf = (p: PoolStatus): number => p.in_use + p.idle + (p.fetching ?? 0) + (p.sessions ?? 0);
 
 /** 순수 쿼리 수행 시간 (서버가 주지 않은 이전 응답이면 전체 시간) */
 export const dbTimeOf = (r: QueryResult): number => r.db_time_ms ?? r.execution_time_ms;

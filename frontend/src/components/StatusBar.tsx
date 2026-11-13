@@ -1,6 +1,6 @@
 import React from 'react';
-import { Database, ShieldCheck, Clock, Layers } from 'lucide-react';
-import { ConnectionProfile, PoolStatus, QueryResult, dbTimeOf } from '../types';
+import { Database, ShieldCheck, Clock, Layers, Plug, Unplug, Loader2 } from 'lucide-react';
+import { ConnState, ConnectionProfile, PoolStatus, QueryResult, dbTimeOf, openConnectionsOf } from '../types';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { useI18n } from '../i18n';
 
@@ -14,6 +14,8 @@ interface StatusBarProps {
   eol: 'LF' | 'CRLF';
   /** 현재 접속의 커넥션 풀 상태 */
   pool?: PoolStatus | null;
+  /** 현재 접속의 연결 상태 */
+  connState?: ConnState;
 }
 
 export const StatusBar: React.FC<StatusBarProps> = ({
@@ -23,6 +25,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   hasMore = false,
   eol,
   pool = null,
+  connState = 'none',
 }) => {
   const { t } = useI18n();
   const primaryColor = currentConnection?.environment.primary_color || '#336fe6';
@@ -48,6 +51,27 @@ export const StatusBar: React.FC<StatusBarProps> = ({
             <span style={{ color: primaryColor }} className="font-bold text-[10px]">
               {envLevel}
             </span>
+          </div>
+        )}
+
+        {connState !== 'none' && (
+          <div
+            className="flex items-center space-x-1 text-jb-muted"
+            role="status"
+            title={t('conn.stateTitle', {
+              state: t(`conn.state.${connState}`),
+              open: pool ? openConnectionsOf(pool) : 0,
+              sessions: pool?.sessions ?? 0,
+            })}
+          >
+            {connState === 'connected' ? (
+              <Plug className="w-3 h-3 text-jb-success" />
+            ) : connState === 'connecting' ? (
+              <Loader2 className="w-3 h-3 motion-safe:animate-spin" />
+            ) : (
+              <Unplug className="w-3 h-3" />
+            )}
+            <span>{t(`conn.state.${connState}`)}</span>
           </div>
         )}
 

@@ -308,6 +308,11 @@ impl TxSessions {
         drop(removed);
     }
 
+    /// 접속 URL 이 조건에 맞는 세션 목록 (세션 ID, 세션). 목록에서 빼지는 않는다.
+    pub fn find_where(&self, pred: impl Fn(&str) -> bool) -> Vec<(String, SharedTxSession)> {
+        self.map().iter().filter(|(_, e)| pred(&e.url)).map(|(k, e)| (k.clone(), Arc::clone(&e.session))).collect()
+    }
+
     /// 브라우저가 살아 있다고 알린다: 그 브라우저가 가진 세션들의 시각과 소유 브라우저를 갱신하고,
     /// 열려 있는 세션을 돌려준다 (없는 ID 는 빠진다: 닫혔거나 강제 종료됨)
     pub fn heartbeat(&self, client: &str, ids: &[String]) -> Vec<(String, SharedTxSession)> {
@@ -498,5 +503,24 @@ mod tests {
         assert_eq!(reaped.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec!["b"]);
         assert!(sessions.get("a").is_some());
         assert!(sessions.get("b").is_none());
+    }
+
+    #[tokio::test]
+    async fn find_where_lists_sessions_by_url_and_close_where_closes_them() {
+        let factory = DriverFactory::new();
+        let sessions = TxSessions::new();
+        let (a, b) = (sqlite_url("find-a"), sqlite_url("find-b"));
+        sessions.open(&factory, "tab-1", DatabaseKind::Sqlite, &a).await.unwrap();
+        sessions.open(&factory, "tab-2", DatabaseKind::Sqlite, &a).await.unwrap();
+        sessions.open(&factory, "tab-3", DatabaseKind::Sqlite, &b).await.unwrap();
+
+        let mut ids: Vec<String> = sessions.find_where(|u| u == a).into_iter().map(|(id, _)| id).collect();
+        ids.sort();
+        assert_eq!(ids, vec!["tab-1", "tab-2"]);
+        assert_eq!(sessions.len(), 3, "find_where does not remove");
+
+        sessions.close_where(|u| u == a);
+        assert!(sessions.find_where(|u| u == a).is_empty());
+        assert!(sessions.get("tab-3").is_some(), "other connection untouched");
     }
 }
