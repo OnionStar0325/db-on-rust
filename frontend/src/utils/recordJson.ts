@@ -7,7 +7,7 @@ export interface JsonLine {
 }
 
 /** 셀 값을 JSON 값으로 변환 (JSON 컬럼/JSON 문자열은 객체로 풀어서 보여줌) */
-const toJsonValue = (v: DataValue): unknown => {
+export const toJsonValue = (v: DataValue): unknown => {
   if (v.type === 'Null' || v.value === undefined || v.value === null) return null;
   if (v.type === 'Json') return v.value;
   if (typeof v.value === 'string' && /^\s*[[{]/.test(v.value)) {

@@ -254,7 +254,7 @@ pub const EXPORT_MAX_BYTES: usize = 512 * 1024 * 1024;
 pub struct SaveExportRequest {
     /// 파일 이름 앞부분 (테이블/접속 이름 등). 안전한 문자만 남기고 시각을 붙인다.
     name: String,
-    /// "csv" 또는 "json"
+    /// "csv", "json" 또는 "md"
     ext: String,
     content: String,
 }
@@ -278,8 +278,8 @@ pub async fn save_export_file(
     if !state.desktop {
         return Err((StatusCode::FORBIDDEN, "only available in the desktop app".into()));
     }
-    if req.ext != "csv" && req.ext != "json" {
-        return Err((StatusCode::BAD_REQUEST, "ext must be csv or json".into()));
+    if !matches!(req.ext.as_str(), "csv" | "json" | "md") {
+        return Err((StatusCode::BAD_REQUEST, "ext must be csv, json or md".into()));
     }
     let dir = downloads_dir(&state);
     std::fs::create_dir_all(&dir).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;

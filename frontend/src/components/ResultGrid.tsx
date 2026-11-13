@@ -1,9 +1,11 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, ArrowDown, ArrowUp, ChevronDown, Filter } from 'lucide-react';
+import { AlertCircle, ArrowDown, ArrowUp, ChevronDown, Filter, GitCompareArrows, X } from 'lucide-react';
 import { DataValue, QueryResult, RecordField } from '../types';
 import { MessageKey, useI18n } from '../i18n';
 import { parseEdited, rawOf, textOf, valuesEqual } from '../utils/dataValue';
 import type { ExportTable } from '../utils/exportResult';
+import type { CompareRecord } from '../utils/rowCompare';
+import { RowCompareModal } from './RowCompareModal';
 
 type SortDir = 'asc' | 'desc';
 type FilterOp = 'contains' | 'equals' | 'notEquals' | 'gt' | 'gte' | 'lt' | 'lte' | 'isNull' | 'notNull';
@@ -31,6 +33,8 @@ const ROWNUM_WIDTH = 44;
 const DEFAULT_ROW_HEIGHT = 29;
 /** 가상 스크롤: 화면 위/아래로 미리 그려 둘 행 수 */
 const OVERSCAN = 10;
+/** 한 번에 비교할 수 있는 최대 행 수 (팝업의 가로 칸 수) */
+const MAX_COMPARE = 50;
 
 /* ------------------------------------------------------------------ 값 유틸 */
 
@@ -153,6 +157,10 @@ export const ResultGrid = React.memo(function ResultGrid({
   const [editValue, setEditValue] = useState('');
   const [menu, setMenu] = useState<{ x: number; y: number; col: number } | null>(null);
   const [gotoOpen, setGotoOpen] = useState(false);
+  // 비교용 다중 행 선택 (원본 rows 인덱스, 새 행은 rows.length 이상). Ctrl/Shift+클릭, Shift+↑↓
+  const [picked, setPicked] = useState<Set<number>>(() => new Set());
+  const pickAnchor = useRef<number | null>(null);
+  const [compare, setCompare] = useState<CompareRecord[] | null>(null);
 
   const columns = data?.columns ?? [];
   const rows = data?.rows ?? [];
@@ -170,10 +178,13 @@ export const ResultGrid = React.memo(function ResultGrid({
     setActive(null);
     setEditing(null);
     setMenu(null);
+    setPicked(new Set());
   }, [signature]);
 
   useEffect(() => {
     setActive((a) => (a && a.row < rows.length + newRows.length ? a : null));
+    const total = rows.length + newRows.length;
+    setPicked((p) => ([...p].every((r) => r < total) ? p : new Set([...p].filter((r) => r < total))));
   }, [rows.length, newRows.length]);
 
   // 새 결과(재조회, 더 불러오기)가 오면 선택이 유지되는 경우(컬럼 구성이 같고 그 행이 남아 있음)
@@ -198,6 +209,7 @@ export const ResultGrid = React.memo(function ResultGrid({
     const valid = initialActive && initialActive.row < rows.length + newRows.length && initialActive.col < columns.length;
     setActive(valid ? initialActive : null);
     setEditing(null);
+    setPicked(new Set());
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stateKey]);
 
@@ -283,6 +295,47 @@ export const ResultGrid = React.memo(function ResultGrid({
     setActive({ row, col });
     const record: RecordField[] = columns.map((c, i) => ({ name: c.name, value: effectiveCell(row, i) }));
     onSelectCell(columns[col].name, effectiveCell(row, col), record);
+  };
+
+  /* ---- 비교용 다중 행 선택 */
+  // 클릭: Ctrl/Cmd 는 행 추가·제거, Shift 는 기준 행부터 범위(Ctrl 과 함께면 기존 선택에 더함).
+  // 수정키 없는 클릭은 행 번호 칸이면 그 행만, 데이터 칸이면 선택 해제.
+  const pickByClick = (row: number, e: React.MouseEvent, fromRowNumber: boolean) => {
+    const toggle = e.ctrlKey || e.metaKey;
+    if (e.shiftKey && pickAnchor.current !== null && view.includes(pickAnchor.current)) {
+      e.preventDefault(); // Shift+클릭의 텍스트 선택 방지
+      const a = view.indexOf(pickAnchor.current);
+      const b = view.indexOf(row);
+      const range = view.slice(Math.min(a, b), Math.max(a, b) + 1);
+      setPicked((p) => new Set(toggle ? [...p, ...range] : range));
+      return;
+    }
+    pickAnchor.current = row;
+    if (toggle) {
+      setPicked((p) => {
+        // 처음 Ctrl+클릭할 때는 지금 보고 있는 행도 함께 넣는다
+        const next = new Set(p.size === 0 && active && active.row !== row ? [active.row] : p);
+        if (next.has(row)) next.delete(row);
+        else next.add(row);
+        return next;
+      });
+    } else {
+      setPicked(fromRowNumber ? new Set([row]) : new Set());
+    }
+  };
+
+  // 화면 순서대로 정렬한 선택 행
+  const pickedInOrder = () => view.filter((r) => picked.has(r));
+
+  const openCompare = () => {
+    const sel = pickedInOrder();
+    if (sel.length < 2 || sel.length > MAX_COMPARE) return;
+    setCompare(
+      sel.map((r) => ({
+        label: isNewRow(r) ? `+${r - rows.length + 1}` : `#${view.indexOf(r) + 1}`,
+        values: columns.map((_c, i) => effectiveCell(r, i)),
+      })),
+    );
   };
 
   // 선택 셀이 보이도록 스크롤.
@@ -379,10 +432,33 @@ export const ResultGrid = React.memo(function ResultGrid({
       return;
     }
 
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
+      e.preventDefault(); // 브라우저 북마크 방지
+      openCompare();
+      return;
+    }
+    if (e.key === 'Escape' && picked.size > 0) {
+      e.preventDefault();
+      setPicked(new Set());
+      return;
+    }
+
     let pos = active ? view.indexOf(active.row) : -1;
     let col = active?.col ?? 0;
     const lastRow = view.length - 1;
     const lastCol = columns.length - 1;
+
+    // Shift+↑↓: 지나는 행을 비교용 선택에 더한다
+    if (e.shiftKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp') && pos >= 0) {
+      e.preventDefault();
+      const next = e.key === 'ArrowDown' ? Math.min(lastRow, pos + 1) : Math.max(0, pos - 1);
+      const from = view[pos];
+      const to = view[next];
+      setPicked((p) => new Set([...p, from, to]));
+      pickAnchor.current ??= from;
+      select(to, col);
+      return;
+    }
 
     switch (e.key) {
       case 'ArrowDown':
@@ -662,6 +738,7 @@ export const ResultGrid = React.memo(function ResultGrid({
               const gap = displayIdx - (k === 0 ? 0 : positions[k - 1] + 1); // 앞 행과의 사이(그리지 않는 행 수)
               const rowIsNew = isNewRow(rIdx);
               const rowIsDeleted = deletedRows.has(rIdx);
+              const rowIsPicked = picked.has(rIdx);
               return (
               <React.Fragment key={rIdx}>
               {gap > 0 && spacer(gap)}
@@ -669,15 +746,20 @@ export const ResultGrid = React.memo(function ResultGrid({
                 key={rIdx}
                 data-row={rIdx}
                 data-editing={editing?.row === rIdx ? '' : undefined}
+                aria-selected={rowIsPicked || undefined}
                 className={`border-b border-jb-border/40 ${
-                  rowIsDeleted ? 'bg-red-950/30 line-through text-red-400' : rowIsNew ? 'bg-emerald-950/30' : 'hover:bg-jb-hover/60'
+                  rowIsDeleted ? 'bg-red-950/30 line-through text-red-400' : rowIsNew ? 'bg-emerald-950/30' : rowIsPicked ? 'bg-jb-accent/15' : 'hover:bg-jb-hover/60'
                 }`}
               >
                 <td
-                  onClick={() => select(rIdx, active?.col ?? 0)}
-                  className={`p-1.5 border-r border-jb-border/40 text-center text-[10px] bg-jb-panel/30 cursor-pointer ${
-                    active?.row === rIdx ? 'text-jb-accent font-bold' : 'text-jb-muted'
-                  }`}
+                  onClick={(e) => {
+                    pickByClick(rIdx, e, true);
+                    select(rIdx, active?.col ?? 0);
+                  }}
+                  title={t('grid.pickHint')}
+                  className={`p-1.5 border-r border-jb-border/40 text-center text-[10px] cursor-pointer ${
+                    rowIsPicked ? 'bg-jb-accent/30 text-jb-text font-bold' : 'bg-jb-panel/30'
+                  } ${!rowIsPicked && active?.row === rIdx ? 'text-jb-accent font-bold' : !rowIsPicked ? 'text-jb-muted' : ''}`}
                 >
                   {rowIsNew ? '+' : rowIsDeleted ? '−' : displayIdx + 1}
                 </td>
@@ -693,7 +775,10 @@ export const ResultGrid = React.memo(function ResultGrid({
                     <td
                       key={cIdx}
                       data-cell={`${rIdx}_${cIdx}`}
-                      onClick={() => select(rIdx, cIdx)}
+                      onClick={(e) => {
+                        pickByClick(rIdx, e, false);
+                        select(rIdx, cIdx);
+                      }}
                       onDoubleClick={() => startEdit(rIdx, cIdx)}
                       className={`p-1.5 border-r border-jb-border/40 overflow-hidden text-ellipsis whitespace-nowrap cursor-cell ${
                         isDirty ? 'bg-amber-950/40 text-amber-300 font-semibold' : 'text-jb-text'
@@ -760,6 +845,48 @@ export const ResultGrid = React.memo(function ResultGrid({
         <div className="shrink-0 px-2 py-0.5 text-[10px] text-jb-warn border-t border-jb-border bg-jb-panel">
           {t('grid.filtered', { shown: filteredView.length, total: rows.length })}
         </div>
+      )}
+
+      {picked.size > 0 && (
+        <div className="shrink-0 flex items-center justify-between px-2 py-0.5 text-[10px] border-t border-jb-border bg-jb-panel text-jb-muted">
+          <span>
+            {t('grid.picked', { n: picked.size })}
+            {picked.size < 2 && <span className="ml-2">{t('grid.pickHint')}</span>}
+            {picked.size > MAX_COMPARE && <span className="ml-2 text-jb-warn">{t('grid.compareTooMany', { n: MAX_COMPARE })}</span>}
+          </span>
+          <span className="flex items-center space-x-1">
+            <button
+              onClick={openCompare}
+              disabled={picked.size < 2 || picked.size > MAX_COMPARE}
+              title={t('grid.compareTitle')}
+              className="flex items-center space-x-1 px-1.5 py-0.5 rounded border border-jb-border text-jb-text hover:bg-jb-hover disabled:opacity-50 disabled:hover:bg-transparent"
+            >
+              <GitCompareArrows className="w-3 h-3" />
+              <span>{t('grid.compare')}</span>
+            </button>
+            <button
+              onClick={() => {
+                setPicked(new Set());
+                focusGrid();
+              }}
+              title={t('grid.clearPick')}
+              className="p-0.5 rounded hover:bg-jb-hover hover:text-jb-text"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </span>
+        </div>
+      )}
+
+      {compare && (
+        <RowCompareModal
+          columns={columns.map((c) => ({ name: c.name, type: c.raw_type_name }))}
+          records={compare}
+          onClose={() => {
+            setCompare(null);
+            focusGrid();
+          }}
+        />
       )}
 
       {menu && (

@@ -39,8 +39,19 @@ const isDesktop = (): Promise<boolean> => {
  * 파일로 저장. 데스크톱은 서버가 다운로드 폴더에 직접 쓰고 그 경로를 돌려준다
  * (웹뷰의 파일 다운로드에 의존하지 않음). 웹은 브라우저 다운로드를 쓰고 null 을 돌려준다.
  */
-export const saveExport = async (name: string, format: ExportFormat, table: ExportTable): Promise<string | null> => {
-  const content = format === 'csv' ? toCsv(table) : toJson(table);
+export const saveExport = (name: string, format: ExportFormat, table: ExportTable): Promise<string | null> =>
+  saveTextFile(name, format, format === 'csv' ? toCsv(table) : toJson(table));
+
+const MIME: Record<SaveExt, string> = {
+  csv: 'text/csv;charset=utf-8',
+  json: 'application/json',
+  md: 'text/markdown;charset=utf-8',
+};
+
+export type SaveExt = ExportFormat | 'md';
+
+/** 텍스트 파일 저장. 저장 위치 규칙은 saveExport 와 같다 */
+export const saveTextFile = async (name: string, format: SaveExt, content: string): Promise<string | null> => {
   if (await isDesktop()) {
     const res = await fetch('/api/export/save-file', {
       method: 'POST',
@@ -50,7 +61,7 @@ export const saveExport = async (name: string, format: ExportFormat, table: Expo
     if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
     return ((await res.json()) as { path: string }).path;
   }
-  const blob = new Blob([content], { type: format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json' });
+  const blob = new Blob([content], { type: MIME[format] });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
