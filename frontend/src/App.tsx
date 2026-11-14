@@ -1007,16 +1007,17 @@ export default function App() {
   };
 
   // 다음 청크가 남아 있으면 미리 읽어 둔다 (결과를 받은 직후, 버퍼를 쓴 직후, 탭을 다시 열었을 때).
-  // 청크 크기가 0(전부 한 번에)이면 커서가 없으므로 하지 않는다.
+  // 청크 크기가 0(전부 한 번에)이면 커서가 없으므로 하지 않는다. 설정에서 끌 수 있다(exec.prefetch).
   useEffect(() => {
     const { cursorId, hasMore, loading } = fetchInfo;
     const size = settings.exec.fetchSize;
+    if (!settings.exec.prefetch) return;
     if (!cursorId || !hasMore || loading || size <= 0 || prefetched.current.has(cursorId)) return;
     const p = requestChunk(cursorId, size);
     p.catch(() => undefined); // 실패는 버퍼를 쓸 때 처리 (그때 다시 요청)
     prefetched.current.set(cursorId, p);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fetchInfo.cursorId, fetchInfo.hasMore, fetchInfo.loading, settings.exec.fetchSize]);
+  }, [fetchInfo.cursorId, fetchInfo.hasMore, fetchInfo.loading, settings.exec.fetchSize, settings.exec.prefetch]);
 
   // ---------------------------------------------------------------- 콘솔 탭
   // 활성 탭의 실시간 작업 상태(state)를 TabState 로 스냅샷

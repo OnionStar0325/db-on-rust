@@ -11,6 +11,7 @@ export const DEFAULT_EXEC: ExecOptions = {
   warnNoWhere: true,
   scriptStopOnError: true,
   fetchSize: 500,
+  prefetch: true,
 };
 
 /** DataGrip 기본 단축키를 참조한 기본 키맵 */

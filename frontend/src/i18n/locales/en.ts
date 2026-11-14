@@ -403,6 +403,8 @@ export const en: Record<MessageKey, string> = {
 
   'exec.fetchSize': 'Rows per fetch (fetch size)',
   'exec.fetchAll': 'All',
+  'exec.prefetch': 'Prefetch the next chunk',
+  'exec.prefetchDesc': 'When a chunk appears in the result grid, read the next chunk in advance so scrolling to the end shows it without waiting. When off, the next chunk is read when you reach the end. Not used when rows per fetch is 0.',
   'exec.fetchSizeDesc': 'A query first reads only this many rows from a server-side cursor. Scroll to the end of the result or press "Fetch more" to read the next chunk. 0 fetches everything at once.',
   'grid.loadedMore': '{n} rows loaded · more available',
   'grid.fetchMore': 'Fetch more ({n})',

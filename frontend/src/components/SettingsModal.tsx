@@ -204,7 +204,8 @@ const ExecutionTab: React.FC = () => {
   const { settings, setExec } = useSettings();
   const exec = settings.exec;
 
-  const rows: { key: 'confirmDml' | 'warnNoWhere' | 'scriptStopOnError'; label: MessageKey; desc: MessageKey }[] = [
+  const rows: { key: 'confirmDml' | 'warnNoWhere' | 'scriptStopOnError' | 'prefetch'; label: MessageKey; desc: MessageKey }[] = [
+    { key: 'prefetch', label: 'exec.prefetch', desc: 'exec.prefetchDesc' },
     { key: 'confirmDml', label: 'exec.confirmDml', desc: 'exec.confirmDmlDesc' },
     { key: 'warnNoWhere', label: 'exec.warnNoWhere', desc: 'exec.warnNoWhereDesc' },
     { key: 'scriptStopOnError', label: 'exec.scriptStop', desc: 'exec.scriptStopDesc' },

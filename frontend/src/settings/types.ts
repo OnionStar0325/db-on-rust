@@ -17,6 +17,8 @@ export interface ExecOptions {
   scriptStopOnError: boolean;
   /** 한 번에 가져올 행 수 (커서 청크 크기). 0 이면 전체를 한 번에 */
   fetchSize: number;
+  /** 결과 그리드에 보이는 청크 다음 청크를 미리 읽어 둔다 (미리 읽기 버퍼) */
+  prefetch: boolean;
 }
 
 export type ActionId =
