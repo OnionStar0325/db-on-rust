@@ -36,9 +36,16 @@ export interface TabState {
   multiRun: MultiDbRun | null;
   /** 멀티 DB 결과 보기: 한 그리드로 합쳐 보기 / DB 별 탭 */
   multiView: MultiView;
+  /** 멀티 DB 탭 수동 커밋: 대상 접속 ID 별 커밋하지 않은 변경 여부 (서버가 알려 준 값). txPending 은 이 중 하나라도 true */
+  multiTxPending: Record<string, boolean>;
 }
 
 export type TabKind = 'sql' | 'multi';
+
+/** 멀티 DB 탭의 대상별 수동 커밋 세션 ID (일반 탭은 탭 ID 를 그대로 쓴다) */
+export const multiSessionId = (tabId: string, connectionId: string) => `${tabId}::${connectionId}`;
+/** 세션 ID 가 속한 탭 ID */
+export const tabIdOfSession = (sessionId: string) => sessionId.split('::')[0];
 
 export type { RecordField };
 
@@ -81,6 +88,7 @@ export const createTab = (name: string, sql: string, connectionId: string | null
   multiTargets: [],
   multiRun: null,
   multiView: 'merged',
+  multiTxPending: {},
 });
 
 interface PersistedTab {

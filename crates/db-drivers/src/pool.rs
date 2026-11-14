@@ -168,6 +168,10 @@ impl RowCursor for PooledCursor {
         self.cursor.as_ref().map(|c| c.columns()).unwrap_or(&[])
     }
 
+    fn affected_rows(&self) -> Option<u64> {
+        self.cursor.as_ref().and_then(|c| c.affected_rows())
+    }
+
     async fn fetch(&mut self, n: usize) -> Result<(Vec<RowData>, bool), DbError> {
         let cursor = self.cursor.as_mut().ok_or_else(|| DbError::Other("cursor closed".into()))?;
         match cursor.fetch(n).await {

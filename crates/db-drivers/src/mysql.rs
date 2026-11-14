@@ -237,12 +237,18 @@ struct FetchCmd {
 pub struct MysqlCursor {
     columns: Vec<ColumnMeta>,
     tx: tokio::sync::mpsc::UnboundedSender<FetchCmd>,
+    /// 결과 집합이 없는 문장(DML 등)의 반영 행 수
+    affected: Option<u64>,
 }
 
 #[async_trait]
 impl RowCursor for MysqlCursor {
     fn columns(&self) -> &[ColumnMeta] {
         &self.columns
+    }
+
+    fn affected_rows(&self) -> Option<u64> {
+        self.affected
     }
 
     async fn fetch(&mut self, n: usize) -> Result<(Vec<RowData>, bool), DbError> {
@@ -290,7 +296,7 @@ impl DbConnection for MysqlConnection {
     ) -> Result<Box<dyn RowCursor>, DbError> {
         let conn = Arc::clone(&self.conn);
         let sql = sql.to_string();
-        let (init_tx, init_rx) = tokio::sync::oneshot::channel::<Result<Vec<ColumnMeta>, DbError>>();
+        let (init_tx, init_rx) = tokio::sync::oneshot::channel::<Result<(Vec<ColumnMeta>, Option<u64>), DbError>>();
         let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<FetchCmd>();
 
         tokio::spawn(async move {
@@ -303,14 +309,13 @@ impl DbConnection for MysqlConnection {
                 }
             };
             let cols: Vec<Column> = result.columns_ref().to_vec();
-            let _ = init_tx.send(Ok(cols.iter().map(column_meta).collect()));
+            // 결과 집합이 없는 문장(DML 등)은 이미 실행이 끝났다: 반영 행 수를 함께 알린다
+            let affected = cols.is_empty().then(|| result.affected_rows());
+            let _ = init_tx.send(Ok((cols.iter().map(column_meta).collect(), affected)));
 
             // 한 행 미리 읽어 "더 있는지"를 정확히 알려 준다
             let mut pending: Option<RowData> = None;
-            let mut finished = cols.is_empty(); // 결과 집합이 없는 문장(DML 등)은 이미 실행이 끝났다
-            if cols.is_empty() {
-                let _ = result.affected_rows();
-            }
+            let mut finished = cols.is_empty();
 
             while let Some(cmd) = cmd_rx.recv().await {
                 let mut out: Vec<RowData> = Vec::new();
@@ -340,10 +345,10 @@ impl DbConnection for MysqlConnection {
             }
         });
 
-        let columns = init_rx
+        let (columns, affected) = init_rx
             .await
             .map_err(|_| DbError::QueryError("cursor task ended".to_string()))??;
-        Ok(Box::new(MysqlCursor { columns, tx: cmd_tx }))
+        Ok(Box::new(MysqlCursor { columns, tx: cmd_tx, affected }))
     }
 
     async fn execute_statement(

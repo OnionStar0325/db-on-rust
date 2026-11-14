@@ -551,12 +551,18 @@ mod native {
     pub struct OracleCursor {
         columns: Vec<ColumnMeta>,
         tx: std::sync::mpsc::Sender<FetchCmd>,
+        /// 조회가 아닌 문장의 반영 행 수
+        affected: Option<u64>,
     }
 
     #[async_trait]
     impl RowCursor for OracleCursor {
         fn columns(&self) -> &[ColumnMeta] {
             &self.columns
+        }
+
+        fn affected_rows(&self) -> Option<u64> {
+            self.affected
         }
 
         async fn fetch(&mut self, n: usize) -> Result<(Vec<RowData>, bool), DbError> {
@@ -594,7 +600,7 @@ mod native {
         ) -> Result<Box<dyn RowCursor>, DbError> {
             let sql = normalize_oracle_sql(sql);
             let conn = Arc::clone(&self.conn);
-            let (init_tx, init_rx) = tokio::sync::oneshot::channel::<Result<Vec<ColumnMeta>, DbError>>();
+            let (init_tx, init_rx) = tokio::sync::oneshot::channel::<Result<(Vec<ColumnMeta>, Option<u64>), DbError>>();
             let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<FetchCmd>();
 
             std::thread::spawn(move || {
@@ -615,8 +621,9 @@ mod native {
 
                 // 조회가 아닌 문장은 즉시 실행하고 빈 커서를 돌려준다
                 if !stmt.is_query() {
-                    let res = stmt.execute(&[]).map_err(qerr);
-                    let _ = init_tx.send(res.map(|_| Vec::new()));
+                    // 실행 후 반영 행 수를 함께 알린다
+                    let res = stmt.execute(&[]).and_then(|_| stmt.row_count()).map_err(qerr);
+                    let _ = init_tx.send(res.map(|n| (Vec::new(), Some(n))));
                     while let Ok(cmd) = cmd_rx.recv() {
                         let _ = cmd.reply.send(Ok((Vec::new(), true)));
                     }
@@ -631,7 +638,7 @@ mod native {
                     }
                 };
                 let columns: Vec<ColumnMeta> = rs.column_info().iter().map(column_meta).collect();
-                let _ = init_tx.send(Ok(columns));
+                let _ = init_tx.send(Ok((columns, None)));
 
                 let mut rs = rs;
                 // 한 행 미리 읽어 "더 있는지"를 정확히 알려 준다
@@ -674,10 +681,10 @@ mod native {
                 }
             });
 
-            let columns = init_rx
+            let (columns, affected) = init_rx
                 .await
                 .map_err(|_| DbError::QueryError("cursor thread ended".to_string()))??;
-            Ok(Box::new(OracleCursor { columns, tx: cmd_tx }))
+            Ok(Box::new(OracleCursor { columns, tx: cmd_tx, affected }))
         }
 
         async fn execute_statement(

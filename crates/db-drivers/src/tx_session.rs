@@ -100,7 +100,8 @@ impl TxSession {
             };
             let (rows, done) = cursor.fetch(fetch_size).await?;
             let columns = cursor.columns().to_vec();
-            let result = QueryResult { total_rows: rows.len(), columns, rows, ..Default::default() };
+            let affected_rows = cursor.affected_rows().unwrap_or(0);
+            let result = QueryResult { total_rows: rows.len(), columns, rows, affected_rows, ..Default::default() };
             Ok::<_, DbError>(((!done).then_some(cursor), result, db_start.elapsed()))
         }
         .await;

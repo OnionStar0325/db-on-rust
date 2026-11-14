@@ -31,6 +31,8 @@ interface EditorAreaProps {
   multiTargets: ConnectionProfile[] | null;
   /** 멀티 DB 탭의 대상 변경 */
   onEditTargets: () => void;
+  /** 멀티 DB 탭 수동 커밋: 대상 접속 ID 별 커밋하지 않은 변경 여부 */
+  multiPending?: Record<string, boolean>;
   isRunning: boolean;
   /** 현재 접속의 기본 스키마 (undefined: 조회 중, null: 알 수 없음) */
   schemaName: string | null | undefined;
@@ -53,6 +55,7 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
   onCheckVariables,
   multiTargets,
   onEditTargets,
+  multiPending,
   isRunning,
   schemaName,
   txMode,
@@ -140,7 +143,7 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
           </button>
 
           {/* 수동 커밋 모드: 커밋 / 롤백 */}
-          {!multi && txMode === 'manual' && (
+          {txMode === 'manual' && (
             <>
               <div className="h-4 w-px bg-jb-border mx-1" />
               <button
@@ -202,7 +205,7 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
           <span>|</span>
           <button
             onClick={() => onTxModeChange(txMode === 'manual' ? 'auto' : 'manual')}
-            disabled={isRunning || multi}
+            disabled={isRunning}
             title={t('tx.switchTitle', { mode: t(txMode === 'manual' ? 'tx.manual' : 'tx.auto') })}
             className="flex items-center space-x-1 px-1.5 py-0.5 rounded hover:bg-jb-hover disabled:opacity-50"
           >
@@ -242,6 +245,11 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
               >
                 <span className="w-1.5 h-1.5 rounded-full inline-block shrink-0" style={{ backgroundColor: c.environment.primary_color }} />
                 <span className="truncate">{c.name}</span>
+                {multiPending?.[c.id] && (
+                  <span className="text-jb-warn text-[9px] font-mono font-bold shrink-0" title={t('tx.pendingTitle')}>
+                    TX
+                  </span>
+                )}
               </span>
             ))
           )}

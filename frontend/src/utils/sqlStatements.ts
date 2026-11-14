@@ -147,6 +147,9 @@ const stripLeading = (sql: string): string =>
 export const isMutating = (sql: string): boolean =>
   /^(insert|update|delete|drop|alter|truncate|create|merge|replace|grant|revoke)\b/i.test(stripLeading(sql));
 
+/** 행을 바꾸는 DML 인지 (반영된 레코드 수가 의미 있는 문장). DDL 은 제외 */
+export const isDml = (sql: string): boolean => /^(insert|update|delete|merge|replace|upsert)\b/i.test(stripLeading(sql));
+
 /** WHERE 없는 UPDATE / DELETE */
 export const isUnboundedWrite = (sql: string): boolean => {
   const s = stripLeading(sql);

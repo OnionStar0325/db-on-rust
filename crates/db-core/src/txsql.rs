@@ -23,6 +23,15 @@ fn words(sql: &str) -> Vec<String> {
         .collect()
 }
 
+/// 행을 바꾸는 DML 문장인지 (첫 키워드가 INSERT/UPDATE/DELETE/MERGE/REPLACE/UPSERT).
+/// 반영된 행 수를 드라이버의 "마지막 변경 수"로 읽을 때, DDL 등 그 값을 갱신하지 않는 문장을 걸러내는 데 쓴다.
+pub fn is_dml_sql(sql: &str) -> bool {
+    matches!(
+        words(body(sql)).first().map(String::as_str),
+        Some("insert" | "update" | "delete" | "merge" | "replace" | "upsert")
+    )
+}
+
 /// 데이터를 바꾸지 않고 잠금도 잡지 않는 조회 문장인지.
 /// 수동 커밋 모드에서 이런 문장은 트랜잭션을 새로 열지 않고, 커밋할 변경으로 세지 않는다.
 /// 판정이 애매하면(데이터를 바꾸는 CTE, `SELECT ... INTO`, `FOR UPDATE` 등) false 다.

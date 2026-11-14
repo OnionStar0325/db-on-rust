@@ -24,7 +24,7 @@ pub trait DbConnection: Send + Sync {
         cancel_token: CancellationToken,
     ) -> Result<Box<dyn RowCursor>, DbError> {
         let result = self.execute_query(sql, params, cancel_token).await?;
-        Ok(Box::new(BufferedCursor::new(result.columns, result.rows)))
+        Ok(Box::new(BufferedCursor::from_result(result)))
     }
 
     /// DML/DDL 구문 실행 (영향받은 행 수 반환)

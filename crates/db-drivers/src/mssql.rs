@@ -419,8 +419,13 @@ impl DbConnection for MssqlConnection {
         &mut self,
         sql: &str,
         _params: &[BoundValue],
-        _cancel_token: CancellationToken,
+        cancel_token: CancellationToken,
     ) -> Result<Box<dyn RowCursor>, DbError> {
+        // 결과 집합이 없는 DML 은 execute 로 실행해야 영향 행 수를 알 수 있다 (execute_query 와 같은 경로)
+        if is_counted_dml(sql) {
+            let result = self.execute_query(sql, &[], cancel_token).await?;
+            return Ok(Box::new(db_core::BufferedCursor::from_result(result)));
+        }
         let client = Arc::clone(&self.client);
         let sql = sql.to_string();
         let (init_tx, init_rx) = tokio::sync::oneshot::channel::<Result<Vec<ColumnMeta>, DbError>>();

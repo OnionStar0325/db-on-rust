@@ -10,6 +10,11 @@ pub trait RowCursor: Send {
 
     /// 최대 `n`(>=1)행을 가져온다. 두 번째 값이 `true` 이면 더 가져올 행이 없다(커서 소진).
     async fn fetch(&mut self, n: usize) -> Result<(Vec<RowData>, bool), DbError>;
+
+    /// 결과 집합이 없는 문장(DML 등)이 반영한 행 수. 조회문이거나 드라이버가 알 수 없으면 None
+    fn affected_rows(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// 이미 메모리에 있는 결과를 커서처럼 내보내는 어댑터.
@@ -18,11 +23,18 @@ pub struct BufferedCursor {
     columns: Vec<ColumnMeta>,
     rows: Vec<RowData>,
     pos: usize,
+    affected: Option<u64>,
 }
 
 impl BufferedCursor {
     pub fn new(columns: Vec<ColumnMeta>, rows: Vec<RowData>) -> Self {
-        Self { columns, rows, pos: 0 }
+        Self { columns, rows, pos: 0, affected: None }
+    }
+
+    /// 실행 결과를 그대로 커서로: 결과 집합이 없으면 반영 행 수도 함께 넘긴다
+    pub fn from_result(result: crate::model::QueryResult) -> Self {
+        let affected = result.columns.is_empty().then_some(result.affected_rows);
+        Self { columns: result.columns, rows: result.rows, pos: 0, affected }
     }
 }
 
@@ -30,6 +42,10 @@ impl BufferedCursor {
 impl RowCursor for BufferedCursor {
     fn columns(&self) -> &[ColumnMeta] {
         &self.columns
+    }
+
+    fn affected_rows(&self) -> Option<u64> {
+        self.affected
     }
 
     async fn fetch(&mut self, n: usize) -> Result<(Vec<RowData>, bool), DbError> {

@@ -431,7 +431,7 @@ impl DbConnection for PostgresConnection {
 
         let _ = (params, cancel_token);
         let result = run_query(&self.client, sql).await?;
-        Ok(Box::new(db_core::BufferedCursor::new(result.columns, result.rows)))
+        Ok(Box::new(db_core::BufferedCursor::from_result(result)))
     }
 
     async fn execute_statement(

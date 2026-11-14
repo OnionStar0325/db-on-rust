@@ -10,7 +10,7 @@ import {
   Download,
   Layers,
   AlertCircle,
-  ArrowDownToLine,
+  ListEnd,
   Rows3,
   PanelTop
 } from 'lucide-react';
@@ -20,6 +20,7 @@ import { useI18n } from '../i18n';
 import { useMessage } from './MessageDialog';
 import { ExportFormat, ExportTable, saveExport } from '../utils/exportResult';
 import { mergeMultiRun } from '../utils/multiMerge';
+import { isDml } from '../utils/sqlStatements';
 
 // 멀티 DB 결과 그리드는 읽기 전용: 편집 관련 props 는 고정 값 (memo 가 깨지지 않도록 모듈 상수)
 const NO_DIRTY: Record<string, { original: DataValue; current: DataValue }> = {};
@@ -314,14 +315,15 @@ export const BottomPanel = React.memo(function BottomPanel({
           {activeTab === 'console' && (
             <button
               title={t(followTail ? 'console.followOnTitle' : 'console.followOffTitle')}
+              aria-label={t('console.follow')}
               aria-pressed={followTail}
               onClick={() => setFollowTail((v) => !v)}
-              className={`flex items-center space-x-1 px-1.5 py-0.5 rounded hover:bg-jb-hover ${
-                followTail ? 'text-jb-accent' : 'text-jb-muted hover:text-jb-text'
+              className={`p-1 rounded hover:bg-jb-hover ${
+                followTail ? 'text-jb-accent bg-jb-hover' : 'text-jb-muted hover:text-jb-text'
               }`}
             >
-              <ArrowDownToLine className="w-3.5 h-3.5" />
-              <span>{t('console.follow')}</span>
+              {/* tail -f: 마지막 행을 따라간다 */}
+              <ListEnd className="w-3.5 h-3.5" />
             </button>
           )}
           <div className="flex items-center space-x-1 bg-jb-bg border border-jb-border rounded px-1.5 py-0.5">
@@ -506,7 +508,10 @@ export const BottomPanel = React.memo(function BottomPanel({
             <div key={e.id} className="mt-2">
               <div className={e.kind === 'error' ? 'text-jb-error' : e.kind === 'apply' ? 'text-jb-warn' : 'text-jb-muted'}>
                 [{e.time}]{' '}
-                {e.kind === 'query' && t('console.query', { ms: e.ms ?? 0, rows: e.rows ?? 0 })}
+                {e.kind === 'query' &&
+                  (isDml(e.sql)
+                    ? t('console.dml', { ms: e.ms ?? 0, n: e.affected ?? 0 })
+                    : t('console.query', { ms: e.ms ?? 0, rows: e.rows ?? 0 }))}
                 {e.kind === 'apply' && t(e.uncommitted ? 'console.applyUncommitted' : 'console.apply', { n: e.affected ?? 0 })}
                 {e.kind === 'error' && t('console.error', { error: e.error ?? '' })}
                 {e.kind === 'fetch' && t('console.fetch', { n: e.rows ?? 0, total: e.total ?? 0 })}

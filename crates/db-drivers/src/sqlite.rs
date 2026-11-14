@@ -127,12 +127,18 @@ struct FetchCmd {
 pub struct SqliteCursor {
     columns: Vec<ColumnMeta>,
     tx: std::sync::mpsc::Sender<FetchCmd>,
+    /// DML 이 반영한 행 수 (커서를 열 때 실행을 끝내고 읽어 둔다)
+    affected: Option<u64>,
 }
 
 #[async_trait]
 impl RowCursor for SqliteCursor {
     fn columns(&self) -> &[ColumnMeta] {
         &self.columns
+    }
+
+    fn affected_rows(&self) -> Option<u64> {
+        self.affected
     }
 
     async fn fetch(&mut self, n: usize) -> Result<(Vec<RowData>, bool), DbError> {
@@ -191,6 +197,9 @@ impl DbConnection for SqliteConnection {
             while let Some(row) = rows.next().map_err(|e| DbError::QueryError(e.to_string()))? {
                 rows_data.push(sqlite_row_to_data(row, column_names.len())?);
             }
+            drop(rows);
+            // 결과 집합이 없는 DML 의 반영 행 수 (changes() 는 DDL 에서 갱신되지 않으므로 DML 만)
+            let affected_rows = if column_names.is_empty() && db_core::is_dml_sql(&sql) { conn.changes() } else { 0 };
 
             let elapsed = start.elapsed().as_millis() as u64;
 
@@ -211,7 +220,7 @@ impl DbConnection for SqliteConnection {
                 columns,
                 rows: rows_data,
                 total_rows,
-                affected_rows: 0,
+                affected_rows,
                 execution_time_ms: elapsed,
                 ..Default::default()
             })
@@ -228,7 +237,7 @@ impl DbConnection for SqliteConnection {
     ) -> Result<Box<dyn RowCursor>, DbError> {
         let sql = sql.to_string();
         let conn_arc = Arc::clone(&self.conn);
-        let (init_tx, init_rx) = tokio::sync::oneshot::channel::<Result<Vec<String>, DbError>>();
+        let (init_tx, init_rx) = tokio::sync::oneshot::channel::<Result<(Vec<String>, Option<u64>), DbError>>();
         let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<FetchCmd>();
         let manual = self.manual;
 
@@ -260,11 +269,21 @@ impl DbConnection for SqliteConnection {
                     return;
                 }
             };
-            let _ = init_tx.send(Ok(names));
+            // 결과 집합이 없는 DML 은 지금 실행을 끝내고 반영 행 수를 읽는다 (DDL 은 changes() 를 갱신하지 않아 제외)
+            let mut finished = false;
+            let mut affected = None;
+            if ncols == 0 && db_core::is_dml_sql(&sql) {
+                if let Err(e) = rows.next() {
+                    let _ = init_tx.send(Err(DbError::QueryError(e.to_string())));
+                    return;
+                }
+                finished = true;
+                affected = Some(conn.changes());
+            }
+            let _ = init_tx.send(Ok((names, affected)));
 
             // 한 행 미리 읽어 두어 "더 있는지"를 정확히 알려 준다 (빈 마지막 청크 요청 방지)
             let mut pending: Option<RowData> = None;
-            let mut finished = false;
 
             while let Ok(cmd) = cmd_rx.recv() {
                 let mut out: Vec<RowData> = Vec::new();
@@ -303,10 +322,10 @@ impl DbConnection for SqliteConnection {
             }
         });
 
-        let names = init_rx
+        let (names, affected) = init_rx
             .await
             .map_err(|_| DbError::QueryError("cursor thread ended".to_string()))??;
-        Ok(Box::new(SqliteCursor { columns: text_columns(names), tx: cmd_tx }))
+        Ok(Box::new(SqliteCursor { columns: text_columns(names), tx: cmd_tx, affected }))
     }
 
     async fn execute_statement(

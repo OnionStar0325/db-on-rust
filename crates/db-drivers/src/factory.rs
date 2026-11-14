@@ -259,6 +259,8 @@ pub async fn execute_first_chunk_pooled(
         }
     };
     let columns = cursor.columns().to_vec();
+    // 결과 집합이 없는 문장(DML 등)의 반영 행 수
+    let affected_rows = cursor.affected_rows().unwrap_or(0);
     if done {
         // 끝난 커서를 먼저 닫고 연결을 돌려준다
         drop(cursor);
@@ -267,7 +269,7 @@ pub async fn execute_first_chunk_pooled(
             columns,
             total_rows: rows.len(),
             rows,
-            affected_rows: 0,
+            affected_rows,
             execution_time_ms: start.elapsed().as_millis() as u64,
             db_time_ms: db_time.as_millis() as u64,
             connect_time_ms: connect_time.as_millis() as u64,
@@ -293,7 +295,7 @@ pub async fn execute_first_chunk_pooled(
         columns,
         total_rows: rows.len(),
         rows,
-        affected_rows: 0,
+        affected_rows,
         execution_time_ms: start.elapsed().as_millis() as u64,
         db_time_ms: db_time.as_millis() as u64,
         connect_time_ms: connect_time.as_millis() as u64,

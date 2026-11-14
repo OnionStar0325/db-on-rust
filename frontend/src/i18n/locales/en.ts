@@ -40,6 +40,9 @@ export const en: Record<MessageKey, string> = {
   'tx.confirmSwitchConn': 'This tab has uncommitted changes. Roll them back and switch the connection to "{name}"?',
   'tx.commitFailed': 'Commit failed',
   'tx.rollbackFailed': 'Rollback failed',
+  'tx.confirmMultiCommit': 'COMMIT on {n} target DBs. Targets that require confirmation: {env}\nThere is no atomic commit across DBs, so only some may commit. Continue?',
+  'tx.multiCommitFailed': 'Commit failed: {names} ({ok}/{n} succeeded). Failed targets keep their uncommitted changes. Committed targets cannot be undone.',
+  'tx.multiRollbackFailed': 'Rollback failed: {names} ({ok}/{n} succeeded)',
   'tx.sessionClosed': 'The server closed the manual-commit session because this browser was inactive. Uncommitted changes were rolled back: {names}',
 
   'bottom.result': 'Result 1: {table}',
@@ -124,7 +127,8 @@ export const en: Record<MessageKey, string> = {
   'variable.run': 'Run query',
 
   'multi.title': 'Multi Tab Target DBs',
-  'multi.desc': 'SQL run in this multi tab runs in parallel on every selected database, in auto-commit mode.',
+  'multi.desc': 'SQL run in this multi tab runs in parallel on every selected database. In manual-commit mode each target gets its own transaction.',
+  'multi.pendingBlocksTargets': 'There are uncommitted changes. Commit or roll back before changing targets.',
   'multi.selectAll': 'Select all',
   'multi.selectNone': 'Clear all',
   'multi.apply': 'Apply {n} targets',
@@ -325,6 +329,7 @@ export const en: Record<MessageKey, string> = {
   'grid.op.notNull': 'Is not NULL',
 
   'console.query': '[QUERY] DB {ms}ms, {rows} row(s)',
+  'console.dml': '[DML] DB {ms}ms, {n} row(s) affected',
   'console.applyUncommitted': '[APPLY] Applied, not committed ({n} row(s))',
   'console.apply': '[APPLY] Committed ({n} row(s) updated)',
   'console.error': '[ERROR] {error}',

@@ -24,7 +24,7 @@ import { valuesEqual } from './utils/dataValue';
 import { TabBar, TabItem } from './components/TabBar';
 import { TabSwitcher } from './components/TabSwitcher';
 import { SchemaCacheModal } from './components/SchemaCacheModal';
-import { TabState, createTab, loadInitialTabs, nextTabName, persistTabs } from './tabs/tabs';
+import { TabState, createTab, loadInitialTabs, multiSessionId, nextTabName, persistTabs, tabIdOfSession } from './tabs/tabs';
 import { useStableCallback } from './utils/useStableCallback';
 import { onBeforeFlush } from './utils/clientState';
 import { useBlockBrowserContextMenu } from './components/ContextMenu';
@@ -75,8 +75,13 @@ const preview = (sql: string) => (sql.length > 400 ? sql.slice(0, 400) + '…' :
 
 /** 에디터 입력이 멈춘 뒤 렌더용 sql 상태에 반영하기까지의 지연 (ms) */
 /** 탭의 트랜잭션 모드: 탭에서 고른 값, 없으면 접속의 기본값. 커밋하지 않은 변경이 남아 있으면 항상 수동 */
+/** 접속의 환경 이름 (확인 문구용) */
+const envNameOf = (c: ConnectionProfile): string =>
+  typeof c.environment.level === 'string' ? c.environment.level : c.environment.level.custom;
+
+// 멀티 DB 탭은 접속 기본값을 따르지 않고 탭 설정만 본다 (기본 자동 커밋)
 const txModeOf = (tab: TabState, conn: ConnectionProfile | null): TxMode =>
-  tab.txPending ? 'manual' : tab.txMode ?? (conn?.manual_commit ? 'manual' : 'auto');
+  tab.txPending ? 'manual' : tab.txMode ?? (tab.kind !== 'multi' && conn?.manual_commit ? 'manual' : 'auto');
 
 const SQL_COMMIT_DELAY = 300;
 /** 키 컬럼이 없을 때 넘기는 고정 배열 (매 렌더 새 배열이면 memo 된 그리드가 다시 그려진다) */
@@ -310,7 +315,11 @@ export default function App() {
 
     // 접속을 삭제해도 탭(SQL)은 유지하고 접속만 해제한다
     // 그 접속의 수동 커밋 세션은 서버가 닫는다 (커밋하지 않은 변경은 롤백)
-    const base = syncedTabs().map((x) => (x.connectionId === id ? { ...x, connectionId: null, txPending: false } : x));
+    const base = syncedTabs().map((x) => {
+      // 멀티 탭: 삭제된 접속의 세션은 서버가 닫았으므로 대기 표시만 지운다 (대상 목록에서는 보이지 않게 된다)
+      if (x.kind === 'multi') return id in x.multiTxPending ? mergeMultiPending(x, { [id]: false }) : x;
+      return x.connectionId === id ? { ...x, connectionId: null, txPending: false } : x;
+    });
     if (currentConnection?.id === id) selectConnection(rest[0] ?? null, base);
     else setTabs(base);
   };
@@ -672,7 +681,91 @@ export default function App() {
     if (fetchInfo.cursorId) setFetchInfo({ cursorId: null, hasMore: false, loading: false });
   };
 
+  // ---- 멀티 DB 탭 수동 커밋: 대상마다 세션(탭 ID::접속 ID)을 따로 연다. DB 사이에 원자적 커밋은 없다.
+  /** 대상별 대기 변경 여부를 합쳐 넣고 txPending(하나라도 대기)을 다시 계산 */
+  const mergeMultiPending = (x: TabState, patch: Record<string, boolean>): TabState => {
+    const multiTxPending = { ...x.multiTxPending, ...patch };
+    return { ...x, multiTxPending, txPending: Object.values(multiTxPending).some(Boolean) };
+  };
+  const setMultiPending = (tabId: string, patch: Record<string, boolean>) =>
+    setTabs((prev) => prev.map((x) => (x.id === tabId ? mergeMultiPending(x, patch) : x)));
+
+  /**
+   * 멀티 탭 커밋/롤백: 대기 변경이 있는 대상 모두에 보낸다. 일부가 실패하면 그 대상은 대기 상태로 남고 실패 목록을 알린다
+   * (이미 커밋된 대상은 되돌릴 수 없다).
+   */
+  const endMultiTx = async (tab: TabState, action: 'commit' | 'rollback') => {
+    const targets = multiTargetsOf(tab).filter((c) => tab.multiTxPending[c.id]);
+    if (targets.length === 0) return;
+    if (action === 'commit') {
+      const guarded = targets.filter((c) => c.environment.require_confirmation_for_dml);
+      if (guarded.length > 0) {
+        const env = guarded.map((c) => `${c.name} (${envNameOf(c)})`).join(', ');
+        if (!window.confirm(t('tx.confirmMultiCommit', { env, n: targets.length }))) return;
+      }
+    }
+    const results = await Promise.all(
+      targets.map(async (c) => ({ c, r: await txRequest(action, { session_id: multiSessionId(tab.id, c.id) }) })),
+    );
+    const failed = results.filter(({ r }) => r.error);
+    for (const { c, r } of results) {
+      if (r.error) log({ kind: 'error', sql: `-- [${c.name}]\n${action.toUpperCase()}`, error: r.error });
+      else log({ kind: 'query', sql: `-- [${c.name}]\n${action.toUpperCase()}` });
+    }
+    setMultiPending(tab.id, Object.fromEntries(results.map(({ c, r }) => [c.id, r.open && r.pending])));
+    if (failed.length > 0) {
+      message.error(
+        t(action === 'commit' ? 'tx.multiCommitFailed' : 'tx.multiRollbackFailed', {
+          names: failed.map(({ c }) => c.name).join(', '),
+          ok: results.length - failed.length,
+          n: results.length,
+        }),
+        failed.map(({ c, r }) => `[${c.name}] ${r.error}`).join('\n'),
+      );
+    }
+  };
+
+  /** 멀티 탭을 자동 커밋으로: 대기 변경은 커밋하고 세션을 닫는다. 커밋에 실패한 대상이 있으면 수동 모드를 유지한다 */
+  const multiToAuto = async (tab: TabState) => {
+    const targets = multiTargetsOf(tab);
+    if (tab.txPending) {
+      if (!window.confirm(t('tx.confirmAuto'))) return;
+      const pendingTargets = targets.filter((c) => tab.multiTxPending[c.id]);
+      const guarded = pendingTargets.filter((c) => c.environment.require_confirmation_for_dml);
+      if (guarded.length > 0) {
+        const env = guarded.map((c) => `${c.name} (${envNameOf(c)})`).join(', ');
+        if (!window.confirm(t('tx.confirmMultiCommit', { env, n: pendingTargets.length }))) return;
+      }
+    }
+    const results = await Promise.all(
+      targets.map(async (c) => ({
+        c,
+        r: await txRequest('close', { session_id: multiSessionId(tab.id, c.id), commit: !!tab.multiTxPending[c.id] }),
+      })),
+    );
+    const failed = results.filter(({ r }) => r.error);
+    for (const { c, r } of results) {
+      if (!tab.multiTxPending[c.id]) continue;
+      if (r.error) log({ kind: 'error', sql: `-- [${c.name}]\nCOMMIT`, error: r.error });
+      else log({ kind: 'query', sql: `-- [${c.name}]\nCOMMIT` });
+    }
+    if (failed.length > 0) {
+      setMultiPending(tab.id, Object.fromEntries(results.map(({ c, r }) => [c.id, r.open && r.pending])));
+      message.error(
+        t('tx.multiCommitFailed', { names: failed.map(({ c }) => c.name).join(', '), ok: results.length - failed.length, n: results.length }),
+        failed.map(({ c, r }) => `[${c.name}] ${r.error}`).join('\n'),
+      );
+      return;
+    }
+    setTabs((prev) => prev.map((x) => (x.id === tab.id ? { ...x, txMode: 'auto', txPending: false, multiTxPending: {} } : x)));
+  };
+
   const endTx = async (action: 'commit' | 'rollback') => {
+    const multiTab = tabs.find((x) => x.id === activeTabId && x.kind === 'multi');
+    if (multiTab) {
+      await endMultiTx(multiTab, action);
+      return;
+    }
     const id = activeTabId;
     const r = await txRequest(action, { session_id: id });
     dropSessionCursor();
@@ -690,6 +783,10 @@ export default function App() {
     if (!tab || txModeOf(tab, currentConnection) === mode) return;
     if (mode === 'manual') {
       setTabTx(tab.id, { txMode: 'manual' });
+      return;
+    }
+    if (tab.kind === 'multi') {
+      await multiToAuto(tab);
       return;
     }
     // 자동 커밋으로: 남은 변경은 커밋하고 세션을 닫는다 (커밋이 실패하면 수동 모드 유지)
@@ -720,7 +817,12 @@ export default function App() {
     const clientId = `page-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     let stopped = false;
     const beat = () => {
-      const ids = tabsRef.current.map((x) => x.id);
+      // 일반 탭은 탭 ID, 멀티 탭은 대상별 세션 ID (탭 ID::접속 ID)
+      const sent = tabsRef.current.map((x) => ({
+        id: x.id,
+        targets: x.kind === 'multi' ? x.multiTargets : null,
+      }));
+      const ids = sent.flatMap((s) => (s.targets ? s.targets.map((c) => multiSessionId(s.id, c)) : [s.id]));
       fetch('/api/tx/heartbeat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -729,11 +831,23 @@ export default function App() {
         .then((r) => (r.ok ? r.json() : null))
         .then((m: Record<string, boolean> | null) => {
           if (!m || stopped) return;
-          const closed = tabsRef.current.filter((x) => ids.includes(x.id) && x.txPending && !(x.id in m));
+          const sentOf = (id: string) => sent.find((s) => s.id === id);
+          const closed = tabsRef.current.filter((x) => {
+            const s = sentOf(x.id);
+            if (!s || !x.txPending) return false;
+            return s.targets ? s.targets.some((c) => x.multiTxPending[c] && !(multiSessionId(x.id, c) in m)) : !(x.id in m);
+          });
           if (closed.length > 0) message.warning(t('tx.sessionClosed', { names: closed.map((x) => x.name).join(', ') }));
           setTabs((prev) =>
             prev.map((x) => {
-              if (!ids.includes(x.id)) return x;
+              const s = sentOf(x.id);
+              if (!s) return x;
+              if (s.targets) {
+                const map = Object.fromEntries(s.targets.map((c) => [c, m[multiSessionId(x.id, c)] ?? false]));
+                const pending = Object.values(map).some(Boolean);
+                const same = x.txPending === pending && s.targets.every((c) => !!x.multiTxPending[c] === map[c]);
+                return same ? x : { ...x, multiTxPending: map, txPending: pending };
+              }
               const pending = m[x.id] ?? false;
               return x.txPending === pending ? x : { ...x, txPending: pending };
             }),
@@ -971,7 +1085,8 @@ export default function App() {
     }
     if (!perConnection) {
       const active = base.find((x) => x.id === activeTabId);
-      if (active?.txPending && currentConnRef.current?.id !== conn.id) {
+      // 멀티 탭의 세션은 대상 DB 에 묶여 있어 사이드바 접속과 상관없다
+      if (active?.txPending && active.kind !== 'multi' && currentConnRef.current?.id !== conn.id) {
         // 탭의 수동 커밋 세션은 이전 접속에 묶여 있다: 롤백하고 닫은 뒤 바꾼다
         if (!window.confirm(t('tx.confirmSwitchConn', { name: conn.name }))) return;
         void txRequest('close', { session_id: active.id });
@@ -1013,6 +1128,10 @@ export default function App() {
       closeCursor(target.id === activeTabId ? fetchInfo.cursorId : target.cursorId);
       // 수동 커밋 세션이 있으면 닫는다 (커밋하지 않은 변경은 롤백). 세션이 없으면 서버에서 아무 일도 없다
       void txRequest('close', { session_id: target.id });
+      // 멀티 탭은 대상별 세션도 닫는다
+      if (target.kind === 'multi') {
+        for (const c of target.multiTargets) void txRequest('close', { session_id: multiSessionId(target.id, c) });
+      }
     }
 
     const closed = new Set(closing.map((x) => x.id));
@@ -1117,14 +1236,24 @@ export default function App() {
     if (!r) return;
     if (!r.disconnected) {
       const ids = [...r.pending_sessions, ...r.busy_sessions];
-      const names = tabsRef.current.filter((x) => ids.includes(x.id)).map((x) => x.name);
+      const owners = ids.map(tabIdOfSession);
+      const names = tabsRef.current.filter((x) => owners.includes(x.id)).map((x) => x.name);
       const env = typeof conn.environment.level === 'string' ? conn.environment.level.toUpperCase() : conn.environment.level.custom;
       if (!window.confirm(t('conn.confirmDisconnect', { name: conn.name, env, tabs: names.join(', ') || ids.join(', ') }))) return;
       r = await request(true);
       if (!r || !r.disconnected) return;
     }
     const closed = r.closed_sessions;
-    if (closed.length > 0) setTabs((prev) => prev.map((x) => (closed.includes(x.id) && x.txPending ? { ...x, txPending: false } : x)));
+    if (closed.length > 0)
+      setTabs((prev) =>
+        prev.map((x) => {
+          if (x.kind === 'multi') {
+            const gone = x.multiTargets.filter((c) => closed.includes(multiSessionId(x.id, c)));
+            return gone.length > 0 ? mergeMultiPending(x, Object.fromEntries(gone.map((c) => [c, false]))) : x;
+          }
+          return closed.includes(x.id) && x.txPending ? { ...x, txPending: false } : x;
+        }),
+      );
     // 이 접속의 결과 커서도 닫혔으므로 더 불러오기를 끈다
     if (currentConnection?.connection_url === conn.connection_url) dropSessionCursor();
     log({ kind: 'query', sql: `-- ${t('conn.disconnected', { name: conn.name })}` });
@@ -1230,10 +1359,59 @@ export default function App() {
       }
     }
 
+    // 수동 커밋: 대상마다 전용 세션에서 실행한다 (서버 세션은 접속 하나에만 묶이므로 대상별로 따로 요청)
+    const manual = !!tab && txModeOf(tab, null) === 'manual';
+    const tabId = activeTabId;
+
     const controller = new AbortController();
     abortRef.current = controller;
     setIsRunning(true);
-    type Outcome = { target_id: string; success: boolean; data?: QueryResult | null; error?: string | null; executed_sql?: string };
+    type Outcome = {
+      target_id: string;
+      success: boolean;
+      data?: QueryResult | null;
+      error?: string | null;
+      executed_sql?: string;
+      tx_pending?: boolean | null;
+    };
+    const post = (body: unknown) =>
+      fetch('/api/query/execute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify(body),
+      });
+    const targetDto = (c: ConnectionProfile, sql: string) => ({
+      id: c.id,
+      kind: dbKindFromUrl(c.connection_url),
+      connection_url: c.connection_url,
+      sql,
+    });
+    /** 한 차례 실행: 대상 ID 별 응답 (HTTP 오류면 error 만 채운다) */
+    const runBatch = async (batch: { c: ConnectionProfile; sql: string }[]): Promise<Map<string, Outcome>> => {
+      const out = new Map<string, Outcome>();
+      const fail = (id: string, error: string): Outcome => ({ target_id: id, success: false, error });
+      if (manual) {
+        await Promise.all(
+          batch.map(async ({ c, sql }) => {
+            const res = await post({ targets: [targetDto(c, sql)], tx_session: multiSessionId(tabId, c.id) });
+            const o: Outcome | undefined = res.ok ? (await res.json()).outcomes?.[0] : undefined;
+            out.set(c.id, o ? { ...o, target_id: c.id } : fail(c.id, res.ok ? t('ds.errUnknown') : `HTTP ${res.status}`));
+          }),
+        );
+        const pending = Object.fromEntries(
+          [...out.values()].filter((o) => typeof o.tx_pending === 'boolean').map((o) => [o.target_id, !!o.tx_pending]),
+        );
+        if (Object.keys(pending).length > 0) setMultiPending(tabId, pending);
+        return out;
+      }
+      const res = await post({ targets: batch.map(({ c, sql }) => targetDto(c, sql)) });
+      const outcomes: Outcome[] = res.ok ? (await res.json()).outcomes ?? [] : [];
+      for (const { c } of batch) {
+        out.set(c.id, outcomes.find((x) => x.target_id === c.id) ?? fail(c.id, res.ok ? t('ds.errUnknown') : `HTTP ${res.status}`));
+      }
+      return out;
+    };
     // 대상별 마지막 결과 (실행하지 못한 대상은 실패)
     const final = new Map<string, { data: QueryResult | null; error: string | null }>();
     const ddlDone = new Set<string>();
@@ -1243,22 +1421,9 @@ export default function App() {
       for (let i = 0; i < rounds; i++) {
         const batch = plans.filter((p) => i < p.statements.length && !stopped.has(p.c.id));
         if (batch.length === 0) break;
-        const res = await fetch('/api/query/execute', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            targets: batch.map((p) => ({
-              id: p.c.id,
-              kind: dbKindFromUrl(p.c.connection_url),
-              connection_url: p.c.connection_url,
-              sql: p.statements[i],
-            })),
-          }),
-        });
-        const outcomes: Outcome[] = res.ok ? (await res.json()).outcomes ?? [] : [];
+        const outcomes = await runBatch(batch.map((p) => ({ c: p.c, sql: p.statements[i] })));
         for (const p of batch) {
-          const o = outcomes.find((x) => x.target_id === p.c.id);
+          const o = outcomes.get(p.c.id);
           const ok = !!o?.success && !!o.data;
           const executed = `-- [${p.c.name}]\n${o?.executed_sql ?? p.statements[i]}`;
           if (ok) {
@@ -1266,7 +1431,7 @@ export default function App() {
             log({ kind: 'query', sql: executed, ms: dbTimeOf(o!.data!), rows: o!.data!.total_rows, affected: o!.data!.affected_rows });
             if (/^\s*(create|alter|drop|truncate|rename|comment)\b/i.test(p.statements[i])) ddlDone.add(p.c.id);
           } else {
-            const error = res.ok ? o?.error ?? t('ds.errUnknown') : `HTTP ${res.status}`;
+            const error = o?.error ?? t('ds.errUnknown');
             final.set(p.c.id, { data: null, error });
             log({ kind: 'error', sql: executed, error });
             if (mode !== 'script' || settings.exec.scriptStopOnError) stopped.add(p.c.id);
@@ -1311,9 +1476,25 @@ export default function App() {
     }
   };
 
-  // 멀티 DB 탭의 대상 변경
-  const setMultiTargets = (ids: string[]) =>
-    setTabs((prev) => prev.map((x) => (x.id === activeTabId ? { ...x, multiTargets: ids } : x)));
+  // 멀티 DB 탭의 대상 변경. 커밋하지 않은 변경이 있으면 막는다 (먼저 커밋/롤백)
+  const editMultiTargets = () => {
+    if (tabs.find((x) => x.id === activeTabId)?.txPending) {
+      message.warning(t('multi.pendingBlocksTargets'));
+      return;
+    }
+    setTargetPickerOpen(true);
+  };
+  const setMultiTargets = (ids: string[]) => {
+    const tab = tabs.find((x) => x.id === activeTabId);
+    if (!tab) return;
+    if (tab.txPending) {
+      message.warning(t('multi.pendingBlocksTargets'));
+      return;
+    }
+    // 빠진 대상의 수동 커밋 세션은 닫는다 (대기 변경이 없으므로 잃는 것이 없다)
+    for (const c of tab.multiTargets.filter((c) => !ids.includes(c))) void txRequest('close', { session_id: multiSessionId(tab.id, c) });
+    setTabs((prev) => prev.map((x) => (x.id === tab.id ? { ...x, multiTargets: ids, multiTxPending: {} } : x)));
+  };
   // 멀티 DB 결과 보기 방식 (탭별). BottomPanel 이 memo 이므로 고정 참조
   const activeTabIdForView = useRef(activeTabId);
   activeTabIdForView.current = activeTabId;
@@ -1680,10 +1861,11 @@ export default function App() {
               onSelectionChange={(info) => { selectionRef.current = info; }}
               onCheckVariables={handleCheckVariables}
               multiTargets={activeTab?.kind === 'multi' ? multiTargetsOf(activeTab) : null}
-              onEditTargets={() => setTargetPickerOpen(true)}
+              onEditTargets={editMultiTargets}
+              multiPending={activeTab?.kind === 'multi' ? activeTab.multiTxPending : undefined}
               isRunning={isRunning}
               schemaName={currentSchema}
-              txMode={activeTab && activeTab.kind !== 'multi' ? txModeOf(activeTab, currentConnection) : 'auto'}
+              txMode={activeTab ? txModeOf(activeTab, currentConnection) : 'auto'}
               txPending={!!activeTab?.txPending}
               onTxModeChange={changeTxMode}
               onCommit={() => endTx('commit')}

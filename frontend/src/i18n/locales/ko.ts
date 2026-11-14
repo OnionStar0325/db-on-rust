@@ -46,6 +46,9 @@ export const ko = {
   'tx.confirmSwitchConn': '이 탭에 커밋하지 않은 변경이 있습니다. 롤백하고 커넥션을 "{name}"(으)로 바꿀까요?',
   'tx.commitFailed': '커밋 실패',
   'tx.rollbackFailed': '롤백 실패',
+  'tx.confirmMultiCommit': '대상 {n}개 DB에 COMMIT합니다. 확인이 필요한 환경이 포함되어 있습니다: {env}\nDB 사이에 원자적 커밋은 없어서, 일부만 커밋될 수 있습니다. 계속할까요?',
+  'tx.multiCommitFailed': '커밋 실패: {names} (성공 {ok}/{n}). 실패한 대상은 커밋하지 않은 상태로 남아 있습니다. 이미 커밋된 대상은 되돌릴 수 없습니다.',
+  'tx.multiRollbackFailed': '롤백 실패: {names} (성공 {ok}/{n})',
   'tx.sessionClosed': '브라우저가 오래 응답하지 않아 서버가 수동 커밋 세션을 닫았습니다. 커밋하지 않은 변경은 롤백되었습니다: {names}',
 
   // 하단 결과 패널
@@ -136,7 +139,8 @@ export const ko = {
 
   // 멀티 DB 모달
   'multi.title': '멀티 탭 대상 DB 선택',
-  'multi.desc': '이 멀티 탭에서 실행하는 SQL을 선택한 모든 데이터베이스에 병렬로 동시 실행합니다. 자동 커밋으로 실행됩니다.',
+  'multi.desc': '이 멀티 탭에서 실행하는 SQL을 선택한 모든 데이터베이스에 병렬로 동시 실행합니다. 수동 커밋 모드에서는 대상마다 따로 트랜잭션이 열립니다.',
+  'multi.pendingBlocksTargets': '커밋하지 않은 변경이 있습니다. 대상을 바꾸기 전에 커밋하거나 롤백하세요.',
   'multi.selectAll': '모두 선택',
   'multi.selectNone': '모두 해제',
   'multi.apply': '대상 {n}개 적용',
@@ -340,6 +344,7 @@ export const ko = {
   'grid.op.notNull': 'NULL 아님',
 
   'console.query': '[QUERY] DB {ms}ms, {rows}행',
+  'console.dml': '[DML] DB {ms}ms, {n}행 반영',
   'console.applyUncommitted': '[APPLY] 반영됨, 커밋 대기 ({n}행)',
   'console.apply': '[APPLY] 커밋됨 ({n}행 반영)',
   'console.error': '[ERROR] {error}',
