@@ -227,6 +227,11 @@ pub struct Store {
     secrets: Arc<dyn SecretStore>,
     /// client-state.json 읽기-수정-쓰기 직렬화
     client_lock: std::sync::Mutex<()>,
+    /// connections.json 저장 직렬화 (목록 스냅샷부터 파일 쓰기까지 한 번에 하나만)
+    save_lock: std::sync::Mutex<()>,
+    /// 자격 증명 저장소에 있다고 알고 있는 값 (id → Some(비밀번호) / None = 없음).
+    /// 값이 같으면 저장할 때 자격 증명 저장소를 다시 쓰지 않는다. 키가 없으면 모르는 상태.
+    known_secrets: std::sync::Mutex<std::collections::HashMap<String, Option<String>>>,
 }
 
 /// 화면 상태 값 하나의 최대 크기 (탭 SQL 전체가 들어갈 수 있도록 넉넉히)
@@ -263,7 +268,13 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 impl Store {
     pub fn new(dir: PathBuf, secrets: Arc<dyn SecretStore>) -> Self {
-        Self { dir, secrets, client_lock: std::sync::Mutex::new(()) }
+        Self {
+            dir,
+            secrets,
+            client_lock: std::sync::Mutex::new(()),
+            save_lock: std::sync::Mutex::new(()),
+            known_secrets: std::sync::Mutex::new(std::collections::HashMap::new()),
+        }
     }
 
     /// 브라우저 저장소(localStorage)에 두던 화면 상태(에디터 탭, 설정, 언어)를 보관하는 파일.
@@ -314,6 +325,15 @@ impl Store {
         self.dir.join("cache")
     }
 
+    /// 접속 목록 저장을 직렬화하는 잠금. 목록 스냅샷을 뜨기 전에 잡아야 나중 스냅샷이 먼저 쓰인 파일을 덮지 않는다.
+    pub fn lock_save(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.save_lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn known(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, Option<String>>> {
+        self.known_secrets.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn secret_store_name(&self) -> &'static str {
         self.secrets.name()
     }
@@ -335,10 +355,20 @@ impl Store {
             .map(|p| {
                 let (url, missing) = if p.has_secret {
                     match self.secrets.get(&p.id) {
-                        Ok(Some(secret)) => (join_secret(&p.connection_url, &secret), false),
-                        _ => (p.connection_url.clone(), true),
+                        Ok(Some(secret)) => {
+                            let url = join_secret(&p.connection_url, &secret);
+                            self.known().insert(p.id.clone(), Some(secret));
+                            (url, false)
+                        }
+                        Ok(None) => {
+                            self.known().insert(p.id.clone(), None);
+                            (p.connection_url.clone(), true)
+                        }
+                        Err(_) => (p.connection_url.clone(), true),
                     }
                 } else {
+                    // 파일에 비밀번호 없음으로 저장된 접속은 저장소에도 없는 것으로 본다 (저장할 때마다 지우지 않도록)
+                    self.known().insert(p.id.clone(), None);
                     (p.connection_url.clone(), false)
                 };
                 ConnectionProfile {
@@ -361,6 +391,7 @@ impl Store {
 
     /// 접속 목록을 저장한다 (비밀번호는 자격 증명 저장소로). 저장소를 쓸 수 없으면 오류 메시지를 돌려주고,
     /// 그 접속은 비밀번호 없이 저장된다.
+    /// 자격 증명 저장소 호출은 느리므로(Windows 자격 증명 관리자 등) 알고 있는 값과 다를 때만 쓰거나 지운다.
     pub fn save_profiles(&self, profiles: &[ConnectionProfile], groups: &[String]) -> Result<Vec<String>, String> {
         let mut warnings = Vec::new();
         let mut persisted = Vec::new();
@@ -368,13 +399,35 @@ impl Store {
             let (stripped, secret) = split_secret(&p.connection_url);
             let mut has_secret = false;
             match &secret {
-                Some(s) => match self.secrets.set(&p.id, s) {
-                    Ok(()) => has_secret = true,
-                    Err(e) => warnings.push(format!("{}: could not save the password to the OS credential store ({e})", p.name)),
-                },
+                Some(s) => {
+                    let unchanged = matches!(self.known().get(&p.id), Some(Some(k)) if k == s);
+                    if unchanged {
+                        has_secret = true;
+                    } else {
+                        match self.secrets.set(&p.id, s) {
+                            Ok(()) => {
+                                has_secret = true;
+                                self.known().insert(p.id.clone(), Some(s.clone()));
+                            }
+                            Err(e) => {
+                                self.known().remove(&p.id);
+                                warnings.push(format!("{}: could not save the password to the OS credential store ({e})", p.name));
+                            }
+                        }
+                    }
+                }
                 // 비밀번호를 지운 접속은 저장소의 값도 지운다 (비밀번호가 없어서 missing 표시된 접속은 건드리지 않음)
                 None if !p.secret_missing => {
-                    let _ = self.secrets.delete(&p.id);
+                    if !matches!(self.known().get(&p.id), Some(None)) {
+                        match self.secrets.delete(&p.id) {
+                            Ok(()) => {
+                                self.known().insert(p.id.clone(), None);
+                            }
+                            Err(_) => {
+                                self.known().remove(&p.id);
+                            }
+                        }
+                    }
                 }
                 None => has_secret = true, // 저장소에는 아직 남아 있을 수 있으므로 표시 유지
             }
@@ -409,7 +462,14 @@ impl Store {
     }
 
     pub fn delete_secret(&self, id: &str) {
-        let _ = self.secrets.delete(id);
+        match self.secrets.delete(id) {
+            Ok(()) => {
+                self.known().insert(id.to_string(), None);
+            }
+            Err(_) => {
+                self.known().remove(id);
+            }
+        }
     }
 
     // ---- 스키마 캐시
@@ -599,6 +659,65 @@ mod tests {
         assert!(secrets.get("a").unwrap().is_some());
         store.save_profiles(&[profile("a", "mysql://u@h/d")], &[]).unwrap();
         assert!(secrets.get("a").unwrap().is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 쓰기/삭제 호출 횟수를 세는 자격 증명 저장소
+    #[derive(Default)]
+    struct CountingSecretStore {
+        inner: MemorySecretStore,
+        writes: std::sync::atomic::AtomicUsize,
+    }
+
+    impl SecretStore for CountingSecretStore {
+        fn get(&self, key: &str) -> Result<Option<String>, String> {
+            self.inner.get(key)
+        }
+        fn set(&self, key: &str, secret: &str) -> Result<(), String> {
+            self.writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.set(key, secret)
+        }
+        fn delete(&self, key: &str) -> Result<(), String> {
+            self.writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.delete(key)
+        }
+        fn name(&self) -> &'static str {
+            "counting"
+        }
+    }
+
+    #[test]
+    fn unchanged_secrets_are_not_rewritten() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let dir = temp_dir("skip");
+        let secrets = Arc::new(CountingSecretStore::default());
+        let store = Store::new(dir.clone(), secrets.clone());
+        let mut profiles: Vec<ConnectionProfile> =
+            (0..100).map(|i| profile(&format!("c{i}"), &format!("postgres://u:pw{i}@h/d"))).collect();
+        profiles.push(profile("nopw", "sqlite://x.db"));
+        store.save_profiles(&profiles, &[]).unwrap();
+        assert_eq!(secrets.writes.load(SeqCst), 101, "first save writes every secret and deletes the empty one");
+
+        // 같은 목록 다시 저장: 자격 증명 저장소 호출 없음
+        store.save_profiles(&profiles, &[]).unwrap();
+        assert_eq!(secrets.writes.load(SeqCst), 101);
+
+        // 한 접속의 비밀번호만 바꾸면 그 접속만 쓴다
+        profiles[5].connection_url = "postgres://u:changed@h/d".into();
+        store.save_profiles(&profiles, &[]).unwrap();
+        assert_eq!(secrets.writes.load(SeqCst), 102);
+        assert_eq!(secrets.get("c5").unwrap().as_deref(), Some("changed"));
+
+        // 새 Store 가 파일에서 로드한 뒤 저장해도 다시 쓰지 않는다
+        let store2 = Store::new(dir.clone(), secrets.clone());
+        let loaded = store2.load_profiles().unwrap();
+        store2.save_profiles(&loaded, &[]).unwrap();
+        assert_eq!(secrets.writes.load(SeqCst), 102);
+
+        // 지운 뒤 다시 저장하면 다시 쓴다
+        store2.delete_secret("c0");
+        store2.save_profiles(&profiles, &[]).unwrap();
+        assert_eq!(secrets.get("c0").unwrap().as_deref(), Some("pw0"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

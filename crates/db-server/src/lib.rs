@@ -291,7 +291,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
         desktop: cfg.desktop,
     };
     if store.is_some() {
-        persist_profiles(&state);
+        persist_profiles(&state).await;
         cache::load_persisted(&state);
     }
     // 유휴 시간이 지난 풀 연결을 주기적으로 닫는다 (DB 세션을 오래 붙잡지 않도록)
@@ -548,7 +548,7 @@ async fn update_layout(
         let cleaned: Vec<String> = req.groups.iter().map(|g| g.trim().to_string()).collect();
         *state.groups.lock().unwrap() = merge_groups(cleaned, &profiles);
     }
-    persist_profiles(&state);
+    persist_profiles(&state).await;
     Json(state.groups.lock().unwrap().clone())
 }
 
@@ -564,8 +564,21 @@ pub(crate) fn new_profile_id() -> String {
 }
 
 /// 접속 목록을 파일에 저장한다 (저장이 꺼져 있으면 아무 것도 하지 않음).
-pub(crate) fn persist_profiles(state: &AppState) {
+/// 자격 증명 저장소와 파일 쓰기는 블로킹 작업이므로 tokio 워커를 막지 않도록 블로킹 스레드에서 실행한다.
+pub(crate) async fn persist_profiles(state: &AppState) {
+    if state.store.is_none() {
+        return;
+    }
+    let state = state.clone();
+    if let Err(e) = tokio::task::spawn_blocking(move || persist_profiles_blocking(&state)).await {
+        eprintln!("warning: could not save connections: {e}");
+    }
+}
+
+fn persist_profiles_blocking(state: &AppState) {
     let Some(store) = &state.store else { return };
+    // 스냅샷을 뜨기 전에 잠가서 동시에 저장해도 나중 스냅샷이 마지막으로 쓰이게 한다
+    let _save = store.lock_save();
     let list = state.profiles.lock().unwrap().clone();
     let groups = state.groups.lock().unwrap().clone();
     let warnings = match store.save_profiles(&list, &groups) {
@@ -585,7 +598,7 @@ async fn create_connection(
     let profile = build_profile(new_profile_id(), input)?;
     ensure_group(&state, &profile.group);
     state.profiles.lock().unwrap().push(profile.clone());
-    persist_profiles(&state);
+    persist_profiles(&state).await;
     Ok(Json(profile))
 }
 
@@ -595,12 +608,17 @@ async fn update_connection(
     Json(input): Json<ProfileInput>,
 ) -> Result<Json<ConnectionProfile>, (StatusCode, String)> {
     let profile = build_profile(id.clone(), input)?;
-    let mut list = state.profiles.lock().unwrap();
-    match list.iter_mut().find(|p| p.id == id) {
-        Some(slot) => {
+    // 잠금은 블록 안에서만 잡는다 (await 를 넘어 들고 있으면 핸들러 future 가 Send 가 아니게 된다)
+    let old_url = {
+        let mut list = state.profiles.lock().unwrap();
+        list.iter_mut().find(|p| p.id == id).map(|slot| {
             let old_url = slot.connection_url.clone();
             *slot = profile.clone();
-            drop(list);
+            old_url
+        })
+    };
+    match old_url {
+        Some(old_url) => {
             ensure_group(&state, &profile.group);
             // 접속 주소/비밀번호가 바뀌면 이전 연결은 더 쓰지 않는다
             if old_url != profile.connection_url {
@@ -616,7 +634,7 @@ async fn update_connection(
                 }
             }
             cache::prune(&state, &profile);
-            persist_profiles(&state);
+            persist_profiles(&state).await;
             Ok(Json(profile))
         }
         None => Err((StatusCode::NOT_FOUND, "connection not found".into())),
@@ -627,17 +645,20 @@ async fn delete_connection(
     axum::extract::State(state): axum::extract::State<AppState>,
     Path(id): Path<String>,
 ) -> StatusCode {
-    let mut list = state.profiles.lock().unwrap();
-    let removed_url = list.iter().find(|p| p.id == id).map(|p| p.connection_url.clone());
-    let before = list.len();
-    list.retain(|p| p.id != id);
-    let deleted = list.len() < before;
-    // 같은 URL 을 쓰는 다른 프로필이 없으면 캐시 삭제
-    let still_used = removed_url
-        .as_ref()
-        .map(|u| list.iter().any(|p| cache::ukey(&p.connection_url) == cache::ukey(u)))
-        .unwrap_or(true);
-    drop(list);
+    // 잠금은 블록 안에서만 잡는다 (await 를 넘어 들고 있으면 핸들러 future 가 Send 가 아니게 된다)
+    let (removed_url, deleted, still_used) = {
+        let mut list = state.profiles.lock().unwrap();
+        let removed_url = list.iter().find(|p| p.id == id).map(|p| p.connection_url.clone());
+        let before = list.len();
+        list.retain(|p| p.id != id);
+        let deleted = list.len() < before;
+        // 같은 URL 을 쓰는 다른 프로필이 없으면 캐시 삭제
+        let still_used = removed_url
+            .as_ref()
+            .map(|u| list.iter().any(|p| cache::ukey(&p.connection_url) == cache::ukey(u)))
+            .unwrap_or(true);
+        (removed_url, deleted, still_used)
+    };
     if let (true, false, Some(url)) = (deleted, still_used, removed_url.clone()) {
         cache::drop_connection(&state, &url);
     }
@@ -652,7 +673,7 @@ async fn delete_connection(
             store.delete_cache(&id);
             store.delete_secret(&id);
         }
-        persist_profiles(&state);
+        persist_profiles(&state).await;
     }
     if deleted { StatusCode::NO_CONTENT } else { StatusCode::NOT_FOUND }
 }

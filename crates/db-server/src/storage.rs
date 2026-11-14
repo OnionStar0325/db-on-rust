@@ -342,7 +342,7 @@ pub async fn import_connections(
             result.created += 1;
         }
     }
-    persist_profiles(&state);
+    persist_profiles(&state).await;
     Ok(Json(result))
 }
 
