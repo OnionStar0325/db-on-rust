@@ -713,6 +713,7 @@ export default function App() {
 
   // 커밋/롤백하면 세션의 결과 커서도 닫히므로 더 불러오기를 끈다
   const dropSessionCursor = () => {
+    dropBuffer(fetchInfo.cursorId);
     if (fetchInfo.cursorId) setFetchInfo({ cursorId: null, hasMore: false, loading: false });
   };
 
@@ -904,9 +905,39 @@ export default function App() {
     };
   }, []);
 
+  // ---- 결과 커서 읽기와 미리 읽기 버퍼
+  // 화면에 다음 청크가 필요해지기 전에 한 청크를 미리 읽어 둔다(prefetch). 스크롤/키로 끝에 닿으면
+  // 버퍼의 행을 바로 붙이고 그다음 청크를 다시 미리 읽는다.
+  // 서버 커서는 순서대로 읽어야 하므로 같은 커서의 요청은 앞 요청이 끝난 뒤에 보낸다(chain).
+  type FetchChunk = { rows: { values: DataValue[] }[]; done: boolean; error: string | null };
+  const cursorChain = useRef(new Map<string, Promise<unknown>>());
+  const prefetched = useRef(new Map<string, Promise<FetchChunk>>());
+  const requestChunk = (cursorId: string, count: number | null): Promise<FetchChunk> => {
+    const prev = cursorChain.current.get(cursorId) ?? Promise.resolve();
+    const next = prev
+      .catch(() => undefined)
+      .then(async () => {
+        const res = await fetch('/api/query/fetch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ cursor_id: cursorId, count }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return (await res.json()) as FetchChunk;
+      });
+    cursorChain.current.set(cursorId, next);
+    return next;
+  };
+  const dropBuffer = (cursorId: string | null) => {
+    if (!cursorId) return;
+    prefetched.current.delete(cursorId);
+    cursorChain.current.delete(cursorId);
+  };
+
   // 서버 커서 정리 (실패해도 무시: 서버가 유휴 시간 후 자동 정리)
   const closeCursor = (id: string | null) => {
     if (!id) return;
+    dropBuffer(id);
     fetch('/api/query/close-cursor', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -922,15 +953,21 @@ export default function App() {
     if (!info.cursorId || info.loading || !queryResult) return;
     const tabId = activeTabId;
     const size = settings.exec.fetchSize;
+    const cursor = info.cursorId;
     setFetchInfo({ ...info, loading: true });
 
     try {
-      const res = await fetch('/api/query/fetch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cursor_id: info.cursorId, count: all || size <= 0 ? null : size }),
-      });
-      const data: { rows: { values: DataValue[] }[]; done: boolean; error: string | null } = await res.json();
+      // 미리 읽어 둔 청크가 있으면 그것부터 쓴다 (이미 도착했으면 기다리지 않음)
+      const buffered = prefetched.current.get(cursor);
+      prefetched.current.delete(cursor);
+      let data: FetchChunk | null = buffered ? await buffered.catch(() => null) : null;
+      if (!data) {
+        data = await requestChunk(cursor, all || size <= 0 ? null : size);
+      } else if (all && !data.done && !data.error) {
+        // 전부 가져오기: 버퍼 + 남은 행 전부
+        const rest = await requestChunk(cursor, null);
+        data = { rows: [...data.rows, ...rest.rows], done: rest.done, error: rest.error };
+      }
       const newRows = data.rows;
 
       if (data.error) {
@@ -968,6 +1005,18 @@ export default function App() {
       console.error('Fetch more failed:', err);
     }
   };
+
+  // 다음 청크가 남아 있으면 미리 읽어 둔다 (결과를 받은 직후, 버퍼를 쓴 직후, 탭을 다시 열었을 때).
+  // 청크 크기가 0(전부 한 번에)이면 커서가 없으므로 하지 않는다.
+  useEffect(() => {
+    const { cursorId, hasMore, loading } = fetchInfo;
+    const size = settings.exec.fetchSize;
+    if (!cursorId || !hasMore || loading || size <= 0 || prefetched.current.has(cursorId)) return;
+    const p = requestChunk(cursorId, size);
+    p.catch(() => undefined); // 실패는 버퍼를 쓸 때 처리 (그때 다시 요청)
+    prefetched.current.set(cursorId, p);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fetchInfo.cursorId, fetchInfo.hasMore, fetchInfo.loading, settings.exec.fetchSize]);
 
   // ---------------------------------------------------------------- 콘솔 탭
   // 활성 탭의 실시간 작업 상태(state)를 TabState 로 스냅샷

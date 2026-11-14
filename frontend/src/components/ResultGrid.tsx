@@ -32,8 +32,8 @@ const PAGE_STEP = 10;
 const ROWNUM_WIDTH = 44;
 /** 실제 행 높이를 재기 전 사용하는 추정값 (px) */
 const DEFAULT_ROW_HEIGHT = 29;
-/** 가상 스크롤: 화면 위/아래로 미리 그려 둘 행 수 */
-const OVERSCAN = 10;
+/** 가상 스크롤: 화면 위/아래로 미리 그려 둘 행 수의 최소값 (실제로는 한 화면 분량과 비교해 큰 쪽) */
+const OVERSCAN = 20;
 /** 한 번에 비교할 수 있는 최대 행 수 (팝업의 가로 칸 수) */
 const MAX_COMPARE = 50;
 
@@ -136,6 +136,126 @@ const typeHint = (dataType: string | Record<string, unknown>): DataValue => {
   return { type: 'Text', value: '' };
 };
 
+const NULL_VALUE: DataValue = { type: 'Null' };
+
+/** 행이 부르는 그리드 동작. 매 렌더 최신 함수로 바꿔 끼우는 ref 로 넘겨서 행의 props 를 안정적으로 유지한다 */
+interface RowHandlers {
+  pickByClick: (row: number, e: React.MouseEvent, fromRowNumber: boolean) => void;
+  select: (row: number, col: number) => void;
+  activeCol: () => number;
+  startEdit: (row: number, col: number) => void;
+  openCellMenu: (e: React.MouseEvent, row: number, col: number) => void;
+  setEditValue: (v: string) => void;
+  commitEdit: () => void;
+  cancelEdit: () => void;
+}
+
+interface GridRowProps {
+  rIdx: number;
+  displayIdx: number;
+  values: DataValue[];
+  columns: QueryResult['columns'];
+  dirtyCells: ResultGridProps['dirtyCells'];
+  isNew: boolean;
+  isDeleted: boolean;
+  isPicked: boolean;
+  /** 이 행이 선택 행이면 선택 컬럼, 아니면 null */
+  activeCol: number | null;
+  /** 이 행에서 편집 중인 컬럼, 아니면 null */
+  editCol: number | null;
+  /** 편집 중인 값 (이 행을 편집할 때만 의미 있음) */
+  editValue: string;
+  pickHint: string;
+  h: React.MutableRefObject<RowHandlers>;
+  /** 그릴 컬럼 인덱스 (가로 가상 스크롤). 같은 구간이면 같은 배열 객체 */
+  visibleCols: number[];
+  /** 그리지 않은 왼쪽/오른쪽 컬럼들의 너비 합 (빈 칸으로 채움) */
+  leftPad: number;
+  rightPad: number;
+}
+
+/**
+ * 결과 그리드의 한 행. props 가 같으면 다시 그리지 않는다.
+ * 스크롤로 그리기 구간이 바뀌면 새로 들어온 행만, 선택이 바뀌면 이전/새 선택 행만 다시 그린다.
+ */
+const GridRow = React.memo(function GridRow({
+  rIdx, displayIdx, values, columns, dirtyCells, isNew, isDeleted, isPicked, activeCol, editCol, editValue, pickHint, h,
+  visibleCols, leftPad, rightPad,
+}: GridRowProps) {
+  const isActiveRow = activeCol !== null;
+  return (
+    <tr
+      data-row={rIdx}
+      data-editing={editCol !== null ? '' : undefined}
+      aria-selected={isPicked || undefined}
+      className={`border-b border-jb-border/40 ${
+        isDeleted ? 'bg-red-950/30 line-through text-red-400' : isNew ? 'bg-emerald-950/30' : isPicked ? 'bg-jb-accent/15' : 'hover:bg-jb-hover/60'
+      }`}
+    >
+      <td
+        onClick={(e) => {
+          h.current.pickByClick(rIdx, e, true);
+          h.current.select(rIdx, h.current.activeCol());
+        }}
+        title={pickHint}
+        onContextMenu={(e) => h.current.openCellMenu(e, rIdx, h.current.activeCol())}
+        className={`p-1.5 border-r border-jb-border/40 text-center text-[10px] cursor-pointer ${
+          isPicked ? 'bg-jb-accent/30 text-jb-text font-bold' : 'bg-jb-panel/30'
+        } ${!isPicked && isActiveRow ? 'text-jb-accent font-bold' : !isPicked ? 'text-jb-muted' : ''}`}
+      >
+        {isNew ? '+' : isDeleted ? '−' : displayIdx + 1}
+      </td>
+      {leftPad > 0 && <td aria-hidden="true" style={{ padding: 0, border: 0 }} />}
+      {visibleCols.map((cIdx) => {
+        const cell = values[cIdx] ?? NULL_VALUE;
+        const colName = columns[cIdx].name;
+        const cellKey = `${rIdx}_${colName}`;
+        const isDirty = !isNew && !isDeleted && !!dirtyCells[cellKey];
+        const current = isDirty ? dirtyCells[cellKey].current : cell;
+        const isActive = activeCol === cIdx;
+
+        return (
+          <td
+            key={cIdx}
+            data-cell={`${rIdx}_${cIdx}`}
+            onClick={(e) => {
+              h.current.pickByClick(rIdx, e, false);
+              h.current.select(rIdx, cIdx);
+            }}
+            onDoubleClick={() => h.current.startEdit(rIdx, cIdx)}
+            onContextMenu={(e) => h.current.openCellMenu(e, rIdx, cIdx)}
+            className={`p-1.5 border-r border-jb-border/40 overflow-hidden text-ellipsis whitespace-nowrap cursor-cell ${
+              isDirty ? 'bg-amber-950/40 text-amber-300 font-semibold' : 'text-jb-text'
+            } ${isActive ? 'outline outline-2 -outline-offset-2 outline-jb-accent bg-jb-accent/10' : ''}`}
+          >
+            {editCol === cIdx ? (
+              <input
+                autoFocus
+                type="text"
+                value={editValue}
+                onChange={(e) => h.current.setEditValue(e.target.value)}
+                onBlur={() => h.current.commitEdit()}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === 'Enter') h.current.commitEdit();
+                  if (e.key === 'Escape') h.current.cancelEdit();
+                }}
+                className="w-full bg-jb-panel border border-jb-accent px-1 py-0.5 rounded text-white font-mono text-[11px] focus:outline-none"
+              />
+            ) : current.type === 'Null' ? (
+              <span className="text-jb-muted italic text-[10px]">null</span>
+            ) : (
+              // 툴팁(전체 값)은 마우스를 올렸을 때 붙인다 (그리드 onMouseOver). 모든 셀에 값 사본을 두지 않기 위해
+              <span>{textOf(current)}</span>
+            )}
+          </td>
+        );
+      })}
+      {rightPad > 0 && <td aria-hidden="true" style={{ padding: 0, border: 0 }} />}
+    </tr>
+  );
+});
+
 // props 가 같으면 다시 그리지 않는다 (상위 패널의 무관한 상태 변경과 분리)
 export const ResultGrid = React.memo(function ResultGrid({
   data, dirtyCells, onCellChange, onSelectCell, filterText, newRows, deletedRows, onNewRowChange, onActiveRowChange,
@@ -148,8 +268,13 @@ export const ResultGrid = React.memo(function ResultGrid({
 
   // ---- 가상 스크롤 상태: 보이는 구간의 행만 DOM 에 그린다 (모든 행 높이는 같다고 본다)
   const [rowHeight, setRowHeight] = useState(DEFAULT_ROW_HEIGHT);
-  const [firstRow, setFirstRow] = useState(0); // 스크롤 위치 기준 첫 번째로 보이는 행 (view 내 위치)
+  // 그리기 구간의 기준 행 (view 내 위치). 스크롤할 때마다 바꾸지 않고 블록(한 화면 분량) 단위로만 바꿔서,
+  // 위/아래에 미리 그려 둔 버퍼 안에서 스크롤하는 동안은 다시 그리지 않는다.
+  const [firstRow, setFirstRow] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(600);
+  const [viewportWidth, setViewportWidth] = useState(1200);
+  // 가로 그리기 구간의 기준 위치(px). 세로와 같이 블록(한 화면 너비) 단위로만 바꾼다
+  const [colBase, setColBase] = useState(0);
 
   const [widths, setWidths] = useState<Record<number, number>>({});
   const [sorts, setSorts] = useState<SortSpec[]>([]);
@@ -663,12 +788,46 @@ export const ResultGrid = React.memo(function ResultGrid({
 
   /* ---- 가상 스크롤 */
   const hasGrid = !!data && columns.length > 0;
+  /** 한 화면에 보이는 행 수 = 그리기 블록 크기이자 위/아래 버퍼 크기 */
+  const pageRows = Math.max(OVERSCAN, Math.ceil(viewportHeight / rowHeight));
+  const blockOf = (row: number) => Math.floor(row / pageRows) * pageRows;
 
-  // 보이는 영역 높이 추적 (패널 크기 조절 등)
+  // 가로 가상 스크롤: 컬럼 왼쪽 위치(표 기준 px). offs[i] = i 번째 컬럼의 왼쪽, offs[n] = 표 전체 너비
+  const colOffsets = useMemo(() => {
+    const offs = [ROWNUM_WIDTH];
+    for (let i = 0; i < columns.length; i++) offs.push(offs[i] + (widths[i] ?? DEFAULT_WIDTH));
+    return offs;
+  }, [columns, widths]);
+  /** 가로 블록 = 한 화면 너비 (그리기 단위이자 좌/우 버퍼 크기) */
+  const pageWidth = Math.max(200, viewportWidth);
+  const colBlockOf = (x: number) => Math.floor(x / pageWidth) * pageWidth;
+  // 그릴 컬럼 구간 [c0, c1): 기준 블록에서 왼쪽 한 화면, 오른쪽 세 화면 (실제 화면은 [기준, 기준 + 2화면) 안)
+  let c0 = 0;
+  let c1 = columns.length;
+  {
+    const x0 = colBase - pageWidth;
+    const x1 = colBase + pageWidth * 3;
+    while (c0 < columns.length && colOffsets[c0 + 1] <= x0) c0++;
+    c1 = c0;
+    while (c1 < columns.length && colOffsets[c1] < x1) c1++;
+    // 편집 중인 컬럼은 구간 밖으로 스크롤돼도 그린다 (입력창이 사라지지 않게)
+    if (editing) {
+      c0 = Math.min(c0, editing.col);
+      c1 = Math.max(c1, editing.col + 1);
+    }
+  }
+  const visibleCols = useMemo(() => Array.from({ length: Math.max(0, c1 - c0) }, (_, k) => c0 + k), [c0, c1]);
+  const leftPad = colOffsets[c0] - ROWNUM_WIDTH;
+  const rightPad = colOffsets[columns.length] - colOffsets[c1];
+
+  // 보이는 영역 크기 추적 (패널 크기 조절 등)
   useLayoutEffect(() => {
     const el = containerRef.current;
     if (!hasGrid || !el) return;
-    const update = () => setViewportHeight(el.clientHeight);
+    const update = () => {
+      setViewportHeight(el.clientHeight);
+      setViewportWidth(el.clientWidth);
+    };
     update();
     const ro = new ResizeObserver(update);
     ro.observe(el);
@@ -678,17 +837,41 @@ export const ResultGrid = React.memo(function ResultGrid({
   // 행 수/행 높이가 바뀌면(필터, 새 결과) 브라우저가 보정한 scrollTop 에 맞춰 구간을 다시 잡는다
   useLayoutEffect(() => {
     const el = containerRef.current;
-    if (el) setFirstRow(Math.floor(el.scrollTop / rowHeight));
-  }, [hasGrid, view.length, rowHeight]);
+    if (el) setFirstRow(blockOf(Math.floor(el.scrollTop / rowHeight)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasGrid, view.length, rowHeight, viewportHeight]);
 
-  // 실제 행 높이 측정. 편집 중인 행(입력창 때문에 높음)과 구간의 첫 행(border-collapse 로 반 픽셀 작음)은 제외
+  // 컬럼 구성/너비/화면 너비가 바뀌면(새 결과, 크기 조절) 브라우저가 보정한 scrollLeft 에 맞춰 가로 구간을 다시 잡는다
+  useLayoutEffect(() => {
+    const el = containerRef.current;
+    if (el) setColBase(colBlockOf(el.scrollLeft));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasGrid, colOffsets, pageWidth]);
+
+  // 실제 행 높이 측정. 편집 중인 행(입력창 때문에 높음)과 구간의 첫 행(border-collapse 로 반 픽셀 작음)은 제외.
+  // 측정은 강제 레이아웃을 일으키므로 매 렌더(스크롤)마다 하지 않고 결과/컬럼이 바뀔 때만 한다.
   useLayoutEffect(() => {
     const trs = containerRef.current?.querySelectorAll<HTMLElement>('tbody tr[data-row]:not([data-editing])');
     if (!trs || trs.length === 0) return;
     const tr = trs[trs.length > 1 ? 1 : 0];
     const h = tr.getBoundingClientRect().height;
     if (h > 0 && Math.abs(h - rowHeight) > 0.25) setRowHeight(h);
-  });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, columns, rows.length > 0]);
+
+  // 행 컴포넌트가 부르는 동작: ref 를 매 렌더 최신 함수로 갱신 (행 props 는 그대로 → 행을 다시 그리지 않음)
+  const rowHandlers = useRef<RowHandlers>(null as unknown as RowHandlers);
+  rowHandlers.current = {
+    pickByClick,
+    select,
+    activeCol: () => active?.col ?? 0,
+    startEdit,
+    openCellMenu,
+    setEditValue,
+    commitEdit,
+    cancelEdit,
+  };
+  const pickHint = t('grid.pickHint');
 
   /* ---- 렌더 */
   if (!data || columns.length === 0) {
@@ -703,10 +886,11 @@ export const ResultGrid = React.memo(function ResultGrid({
   const totalWidth = ROWNUM_WIDTH + columns.reduce((sum, _c, i) => sum + widthOf(i), 0);
   const isFiltered = filteredView.length !== rows.length;
 
-  // 그릴 구간 [start, end) 과 위/아래 빈 공간 높이
+  // 그릴 구간 [start, end) 과 위/아래 빈 공간 높이.
+  // first 는 블록 시작 행이므로 실제 화면은 [first, first + 블록 + 한 화면) 안에 있다. 그 위/아래로 한 화면씩 더 그린다.
   const rangeOf = (first: number) => {
-    const s = Math.max(0, Math.min(first, view.length) - OVERSCAN);
-    const e = Math.min(view.length, first + Math.ceil(viewportHeight / rowHeight) + OVERSCAN);
+    const s = Math.max(0, Math.min(first, view.length) - pageRows);
+    const e = Math.min(view.length, first + pageRows * 3);
     return [s, Math.max(s, e)] as const;
   };
   const [start, end] = rangeOf(firstRow);
@@ -719,9 +903,11 @@ export const ResultGrid = React.memo(function ResultGrid({
   if (editPos >= end) positions.push(editPos);
   const lastPos = positions.length ? positions[positions.length - 1] : -1;
   const bottomPad = (view.length - lastPos - 1) * rowHeight;
+  // 실제로 그리는 칸 수: 행 번호 + 왼쪽 빈 칸 + 보이는 컬럼 + 오른쪽 빈 칸
+  const renderedColCount = 1 + (leftPad > 0 ? 1 : 0) + visibleCols.length + (rightPad > 0 ? 1 : 0);
   const spacer = (rows: number) => (
     <tr aria-hidden="true">
-      <td colSpan={columns.length + 1} style={{ height: rows * rowHeight, padding: 0, border: 0 }} />
+      <td colSpan={renderedColCount} style={{ height: rows * rowHeight, padding: 0, border: 0 }} />
     </tr>
   );
 
@@ -734,27 +920,36 @@ export const ResultGrid = React.memo(function ResultGrid({
         ref={containerRef}
         tabIndex={0}
         onKeyDown={onKeyDown}
+        onMouseOver={(e) => {
+          const span = e.target as HTMLElement;
+          if (span.tagName === 'SPAN' && !span.title && span.parentElement?.dataset.cell) span.title = span.textContent ?? '';
+        }}
         className="flex-1 overflow-auto bg-jb-bg outline-none focus:outline-none"
         style={{ scrollPaddingTop: 28 }}
         onScroll={(e) => {
           const el = e.currentTarget;
-          const first = Math.floor(el.scrollTop / rowHeight);
-          setFirstRow(first);
-          // 아래쪽 끝에 가까워지면 다음 청크를 자동으로 가져온다
-          if (hasMore && !fetching && el.scrollHeight - el.scrollTop - el.clientHeight < 120) onFetchMore();
+          // 블록이 바뀔 때만 상태가 바뀌어 다시 그린다 (같은 값이면 React 가 렌더를 건너뜀)
+          setFirstRow(blockOf(Math.floor(el.scrollTop / rowHeight)));
+          setColBase(colBlockOf(el.scrollLeft));
+          // 아래쪽 끝까지 한 화면 정도 남으면 다음 청크를 붙인다 (미리 읽어 둔 버퍼가 있으면 바로 붙는다)
+          if (hasMore && !fetching && el.scrollHeight - el.scrollTop - el.clientHeight < Math.max(120, el.clientHeight)) onFetchMore();
         }}
       >
         <table className="border-collapse text-[11px] font-mono text-left" style={{ tableLayout: 'fixed', width: totalWidth }}>
           <colgroup>
             <col style={{ width: ROWNUM_WIDTH }} />
-            {columns.map((_c, i) => (
+            {leftPad > 0 && <col style={{ width: leftPad }} />}
+            {visibleCols.map((i) => (
               <col key={i} style={{ width: widthOf(i) }} />
             ))}
+            {rightPad > 0 && <col style={{ width: rightPad }} />}
           </colgroup>
           <thead ref={headRef} className="bg-jb-panel text-jb-muted sticky top-0 z-10 border-b border-jb-border shadow-sm">
             <tr>
               <th className="p-1.5 border-r border-jb-border text-center bg-jb-panel text-[10px]">#</th>
-              {columns.map((col, i) => {
+              {leftPad > 0 && <th aria-hidden="true" className="p-0 bg-jb-panel" />}
+              {visibleCols.map((i) => {
+                const col = columns[i];
                 const sortIdx = sorts.findIndex((s) => s.col === i);
                 const sort = sorts[sortIdx];
                 const filtered = !!filters[i];
@@ -818,86 +1013,36 @@ export const ResultGrid = React.memo(function ResultGrid({
                   </th>
                 );
               })}
+              {rightPad > 0 && <th aria-hidden="true" className="p-0 bg-jb-panel" />}
             </tr>
           </thead>
           <tbody>
             {positions.map((displayIdx, k) => {
               const rIdx = view[displayIdx];
               const gap = displayIdx - (k === 0 ? 0 : positions[k - 1] + 1); // 앞 행과의 사이(그리지 않는 행 수)
-              const rowIsNew = isNewRow(rIdx);
-              const rowIsDeleted = deletedRows.has(rIdx);
-              const rowIsPicked = picked.has(rIdx);
+              const editCol = editing?.row === rIdx ? editing.col : null;
               return (
-              <React.Fragment key={rIdx}>
-              {gap > 0 && spacer(gap)}
-              <tr
-                key={rIdx}
-                data-row={rIdx}
-                data-editing={editing?.row === rIdx ? '' : undefined}
-                aria-selected={rowIsPicked || undefined}
-                className={`border-b border-jb-border/40 ${
-                  rowIsDeleted ? 'bg-red-950/30 line-through text-red-400' : rowIsNew ? 'bg-emerald-950/30' : rowIsPicked ? 'bg-jb-accent/15' : 'hover:bg-jb-hover/60'
-                }`}
-              >
-                <td
-                  onClick={(e) => {
-                    pickByClick(rIdx, e, true);
-                    select(rIdx, active?.col ?? 0);
-                  }}
-                  title={t('grid.pickHint')}
-                  onContextMenu={(e) => openCellMenu(e, rIdx, active?.col ?? 0)}
-                  className={`p-1.5 border-r border-jb-border/40 text-center text-[10px] cursor-pointer ${
-                    rowIsPicked ? 'bg-jb-accent/30 text-jb-text font-bold' : 'bg-jb-panel/30'
-                  } ${!rowIsPicked && active?.row === rIdx ? 'text-jb-accent font-bold' : !rowIsPicked ? 'text-jb-muted' : ''}`}
-                >
-                  {rowIsNew ? '+' : rowIsDeleted ? '−' : displayIdx + 1}
-                </td>
-                {rowValues(rIdx).map((cell, cIdx) => {
-                  const colName = columns[cIdx].name;
-                  const cellKey = `${rIdx}_${colName}`;
-                  const isDirty = !rowIsNew && !rowIsDeleted && !!dirtyCells[cellKey];
-                  const current = isDirty ? dirtyCells[cellKey].current : cell;
-                  const isActive = active?.row === rIdx && active?.col === cIdx;
-                  const isEditing = editing?.row === rIdx && editing?.col === cIdx;
-
-                  return (
-                    <td
-                      key={cIdx}
-                      data-cell={`${rIdx}_${cIdx}`}
-                      onClick={(e) => {
-                        pickByClick(rIdx, e, false);
-                        select(rIdx, cIdx);
-                      }}
-                      onDoubleClick={() => startEdit(rIdx, cIdx)}
-                      onContextMenu={(e) => openCellMenu(e, rIdx, cIdx)}
-                      className={`p-1.5 border-r border-jb-border/40 overflow-hidden text-ellipsis whitespace-nowrap cursor-cell ${
-                        isDirty ? 'bg-amber-950/40 text-amber-300 font-semibold' : 'text-jb-text'
-                      } ${isActive ? 'outline outline-2 -outline-offset-2 outline-jb-accent bg-jb-accent/10' : ''}`}
-                    >
-                      {isEditing ? (
-                        <input
-                          autoFocus
-                          type="text"
-                          value={editValue}
-                          onChange={(e) => setEditValue(e.target.value)}
-                          onBlur={commitEdit}
-                          onKeyDown={(e) => {
-                            e.stopPropagation();
-                            if (e.key === 'Enter') commitEdit();
-                            if (e.key === 'Escape') cancelEdit();
-                          }}
-                          className="w-full bg-jb-panel border border-jb-accent px-1 py-0.5 rounded text-white font-mono text-[11px] focus:outline-none"
-                        />
-                      ) : current.type === 'Null' ? (
-                        <span className="text-jb-muted italic text-[10px]">null</span>
-                      ) : (
-                        <span title={textOf(current)}>{textOf(current)}</span>
-                      )}
-                    </td>
-                  );
-                })}
-              </tr>
-              </React.Fragment>
+                <React.Fragment key={rIdx}>
+                  {gap > 0 && spacer(gap)}
+                  <GridRow
+                    rIdx={rIdx}
+                    displayIdx={displayIdx}
+                    values={rowValues(rIdx)}
+                    columns={columns}
+                    dirtyCells={dirtyCells}
+                    isNew={isNewRow(rIdx)}
+                    isDeleted={deletedRows.has(rIdx)}
+                    isPicked={picked.has(rIdx)}
+                    activeCol={active?.row === rIdx ? active.col : null}
+                    editCol={editCol}
+                    editValue={editCol !== null ? editValue : ''}
+                    pickHint={pickHint}
+                    h={rowHandlers}
+                    visibleCols={visibleCols}
+                    leftPad={leftPad}
+                    rightPad={rightPad}
+                  />
+                </React.Fragment>
               );
             })}
             {bottomPad > 0 && spacer(view.length - lastPos - 1)}
