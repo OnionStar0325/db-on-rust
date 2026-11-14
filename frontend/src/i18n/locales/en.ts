@@ -25,6 +25,7 @@ export const en: Record<MessageKey, string> = {
   'editor.multiDb': 'Run on Multiple DBs',
   'editor.multiDbTitle': 'Run query on multiple databases at once',
   'editor.schema': 'Schema',
+  'editor.dismissError': 'Dismiss error',
   'editor.tx': 'Tx',
   'tx.auto': 'Auto-Commit',
   'tx.manual': 'Manual',

@@ -55,3 +55,17 @@ body {
     animation-iteration-count: infinite !important;
   }
 }
+
+/* 실행 오류 마킹: 실패한 문장 시작 앞의 표시와 줄 번호 옆 막대 (Editor.tsx 의 Monaco 장식) */
+.monaco-editor .sql-run-error-mark {
+  /* Monaco 토큰 색(.mtk*)보다 우선 */
+  color: theme('colors.jb.error') !important;
+  font-weight: 700;
+  margin-right: 4px;
+}
+
+.sql-run-error-line {
+  background: theme('colors.jb.error');
+  width: 3px !important;
+  margin-left: 3px;
+}

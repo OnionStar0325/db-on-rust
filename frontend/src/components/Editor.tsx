@@ -41,6 +41,8 @@ interface SqlEditorProps {
   /** 단축키/메뉴 액션 */
   onAction: (action: ActionId) => void;
   onSelectionChange: (info: SelectionInfo) => void;
+  /** 실행 오류 마킹: 실패한 문장의 문서 오프셋과 오류 메시지 */
+  errorMarks?: { offset: number; message: string }[] | null;
 }
 
 export const SqlEditor: React.FC<SqlEditorProps> = ({
@@ -50,6 +52,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
   connectionUrl,
   onAction,
   onSelectionChange,
+  errorMarks = null,
 }) => {
   const { t } = useI18n();
   const { settings } = useSettings();
@@ -162,6 +165,35 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
       applyingExternal.current = false;
     }
   }, [doc, ready]);
+
+  // ---- 실행 오류 마킹: 실패한 문장의 시작 앞에 표시 (마우스를 올리면 오류 메시지).
+  // 내용 교체(탭 전환) 뒤에 다시 그리고, 이후 편집에는 Monaco 장식이 함께 움직인다
+  const errorDecorations = useRef<any>(null);
+  useEffect(() => {
+    if (!ready) return;
+    const editor = editorRef.current;
+    const monaco = monacoRef.current;
+    const model = editor?.getModel();
+    if (!model) return;
+    errorDecorations.current ??= editor.createDecorationsCollection();
+    const length = model.getValueLength();
+    errorDecorations.current.set(
+      (errorMarks ?? [])
+        .filter((m) => m.offset >= 0 && m.offset <= length)
+        .map((m) => {
+          const pos = model.getPositionAt(m.offset);
+          return {
+            range: new monaco.Range(pos.lineNumber, pos.column, pos.lineNumber, model.getLineMaxColumn(pos.lineNumber)),
+            options: {
+              before: { content: '✖', inlineClassName: 'sql-run-error-mark' },
+              hoverMessage: { value: m.message },
+              linesDecorationsClassName: 'sql-run-error-line',
+              stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
+            },
+          };
+        }),
+    );
+  }, [errorMarks, doc, ready]);
 
   // ---- 키맵: 설정이 바뀔 때마다 액션 재등록
   useEffect(() => {

@@ -24,7 +24,7 @@ import { valuesEqual } from './utils/dataValue';
 import { TabBar, TabItem } from './components/TabBar';
 import { TabSwitcher } from './components/TabSwitcher';
 import { SchemaCacheModal } from './components/SchemaCacheModal';
-import { TabState, createTab, loadInitialTabs, multiSessionId, nextTabName, persistTabs, tabIdOfSession } from './tabs/tabs';
+import { RunError, TabState, createTab, loadInitialTabs, multiSessionId, nextTabName, persistTabs, tabIdOfSession } from './tabs/tabs';
 import { useStableCallback } from './utils/useStableCallback';
 import { onBeforeFlush } from './utils/clientState';
 import { useBlockBrowserContextMenu } from './components/ContextMenu';
@@ -405,9 +405,16 @@ export default function App() {
   }, [currentConnection?.id, currentConnection?.connection_url]);
 
   // 사이드바에서 테이블 더블 클릭 시 SELECT 템플릿 생성
+  // 오브젝트 트리 더블클릭(Quick Query): 지금 탭의 편집 내용을 지우지 않도록 새 탭(이름 = 테이블 이름)에 연다
   const handleTableDoubleClick = (tableName: string) => {
     const kind = currentConnection ? dbKindFromUrl(currentConnection.connection_url) : 'sqlite';
-    replaceSql(`-- Quick Query: ${tableName}\n${topRowsQuery(kind, tableName)};`);
+    const base = syncedTabs();
+    const short = tableName.split('.').pop() || tableName;
+    const used = new Set(base.map((x) => x.name));
+    let name = short;
+    for (let i = 1; used.has(name); i++) name = `${short}_${i}`;
+    const fresh = createTab(name, `-- Quick Query: ${tableName}\n${topRowsQuery(kind, tableName)};`, currentConnection?.id ?? null);
+    activate(fresh, [...base, fresh]);
   };
 
   // SQL 포맷팅. 선택 영역이 있으면 그 영역만 포맷팅한다
@@ -510,17 +517,34 @@ export default function App() {
     await runResolved(mode, text, {});
   };
 
+  /** 실행한 텍스트의 문서 내 시작 오프셋: 선택 영역 > 커서가 있는 문장 > 처음 나오는 위치. 없으면 null */
+  const locateRunText = (text: string, kind: DatabaseKind): number | null => {
+    const doc = sqlRef.current;
+    const { start, end, offset } = selectionRef.current;
+    if (start !== undefined && end !== undefined && doc.slice(start, end) === text) return start;
+    const at = statementAtOffset(doc, offset, splitOptionsFor(kind));
+    if (at && at.text === text) return at.start;
+    const i = doc.indexOf(text);
+    return i >= 0 ? i : null;
+  };
+  /** 앞쪽 공백 길이 (선택 영역이 공백/줄바꿈으로 시작하면 실제 문장 시작에 표시) */
+  const leadingSpace = (s: string) => s.length - s.trimStart().length;
+
   // variables: 변수 바인딩 모달에서 입력한 값 (변수명 → 값)
   const runResolved = async (mode: RunMode, text: string, variables: Record<string, string>) => {
     if (!currentConnection) return;
     const kind: DatabaseKind = dbKindFromUrl(currentConnection.connection_url);
 
-    const statements =
-      mode === 'script'
-        ? splitStatements(text, splitOptionsFor(kind)).map((s) => s.text)
-        : mode === 'explain'
+    const split = mode === 'script' ? splitStatements(text, splitOptionsFor(kind)) : null;
+    const statements = split
+      ? split.map((s) => s.text)
+      : mode === 'explain'
         ? [explainPlan(kind, text)?.main ?? text]
         : [text];
+    // 오류 마킹 위치: 실행한 텍스트가 문서의 어디서 시작하는지 (찾지 못하면 표시하지 않는다)
+    const runBase = locateRunText(text, kind);
+    const offsetOf = (i: number): number | undefined =>
+      runBase === null ? undefined : runBase + (split ? split[i].start : leadingSpace(text));
     const explainPre = mode === 'explain' ? explainPlan(kind, text)?.pre ?? [] : [];
     if (statements.length === 0) return;
 
@@ -551,6 +575,9 @@ export default function App() {
     const controller = new AbortController();
     abortRef.current = controller;
     setIsRunning(true);
+    // 새 실행: 이전 실행의 오류 표시를 지운다
+    setTabRunError(runTabId, null);
+    const errors: RunError[] = [];
 
     try {
       let last: QueryResult | null = null;
@@ -608,12 +635,13 @@ export default function App() {
         }
 
         if (failure) {
-          message.error(
-            mode === 'script'
-              ? t('app.scriptFailedTitle', { i: i + 1, n: statements.length })
-              : t('app.queryFailedTitle'),
-            failure,
-          );
+          // 팝업 대신 에디터 아래에 표시한다 (스크립트에서 계속 실행하면 오류가 쌓인다)
+          errors.push({
+            title: mode === 'script' ? t('app.scriptFailedTitle', { i: i + 1, n: statements.length }) : t('app.queryFailedTitle'),
+            detail: failure,
+            offset: offsetOf(i),
+          });
+          setTabRunError(runTabId, [...errors]);
           if (mode !== 'script' || settings.exec.scriptStopOnError) break;
         }
       }
@@ -648,12 +676,19 @@ export default function App() {
       }
     } catch (err) {
       // 사용자가 취소한 경우(AbortError)는 조용히 종료
-      if ((err as { name?: string })?.name !== 'AbortError') console.error('Execute query failed:', err);
+      if ((err as { name?: string })?.name !== 'AbortError') {
+        console.error('Execute query failed:', err);
+        setTabRunError(runTabId, [...errors, { title: t('app.queryFailedTitle'), detail: String(err) }]);
+      }
     } finally {
       setIsRunning(false);
       abortRef.current = null;
     }
   };
+
+  // 탭의 실행 오류 표시 (null = 지움)
+  const setTabRunError = (id: string, runError: RunError[] | null) =>
+    setTabs((prev) => prev.map((x) => (x.id === id && x.runError !== runError ? { ...x, runError } : x)));
 
   const handleCancel = () => abortRef.current?.abort();
 
@@ -1870,6 +1905,8 @@ export default function App() {
               onTxModeChange={changeTxMode}
               onCommit={() => endTx('commit')}
               onRollback={() => endTx('rollback')}
+              runError={activeTab?.runError ?? null}
+              onDismissError={() => setTabRunError(activeTabId, null)}
             />
           </div>
 

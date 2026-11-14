@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   Play,
   AlignLeft,
@@ -10,6 +10,8 @@ import {
   ScrollText,
   Check,
   Undo2,
+  AlertCircle,
+  X,
   Settings as SettingsIcon
 } from 'lucide-react';
 import { SqlEditor, SelectionInfo, EditorDoc } from './Editor';
@@ -43,6 +45,9 @@ interface EditorAreaProps {
   onTxModeChange: (mode: TxMode) => void;
   onCommit: () => void;
   onRollback: () => void;
+  /** 마지막 실행의 오류 (에디터 아래에 표시). 없으면 null */
+  runError?: { title: string; detail: string; offset?: number }[] | null;
+  onDismissError?: () => void;
 }
 
 export const EditorArea: React.FC<EditorAreaProps> = ({
@@ -63,6 +68,8 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
   onTxModeChange,
   onCommit,
   onRollback,
+  runError = null,
+  onDismissError,
 }) => {
   const { t } = useI18n();
   const { settings } = useSettings();
@@ -72,6 +79,14 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
     ? currentConnection.environment.level.toUpperCase()
     : 'CUSTOM';
   const multi = multiTargets !== null;
+  // 실행 오류 중 위치를 아는 것만 에디터에 마킹한다
+  const errorMarks = useMemo(
+    () =>
+      (runError ?? [])
+        .filter((e): e is typeof e & { offset: number } => typeof e.offset === 'number')
+        .map((e) => ({ offset: e.offset, message: `**${e.title}**\n\n${e.detail}` })),
+    [runError],
+  );
   const envOf = (c: ConnectionProfile) =>
     typeof c.environment.level === 'string' ? c.environment.level.toUpperCase() : c.environment.level.custom;
   // 상단 환경 뱃지: 일반 탭은 현재 접속, 멀티 탭은 대상들의 환경 (중복 제거)
@@ -266,7 +281,7 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
       )}
 
       {/* 3. 에디터 본문 */}
-      <div className="flex-1 w-full h-full relative overflow-hidden">
+      <div className={`flex-1 w-full relative overflow-hidden ${runError?.length ? 'min-h-0' : 'h-full'}`}>
         <SqlEditor
           doc={doc}
           onChange={onSqlChange}
@@ -274,8 +289,34 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
           connectionUrl={currentConnection?.connection_url}
           onAction={onAction}
           onSelectionChange={onSelectionChange}
+          errorMarks={errorMarks}
         />
       </div>
+
+      {/* 4. 실행 오류: 팝업 대신 에디터 아래에 둔다. X 로 지우고, 다음 실행 때 지워진다 */}
+      {runError && runError.length > 0 && (
+        <div role="alert" className="shrink-0 max-h-40 flex items-start gap-2 px-3 py-1.5 bg-jb-bg border-t-2 border-t-jb-error text-[11px]">
+          <AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0 text-jb-error" />
+          <div className="flex-1 min-w-0 overflow-auto max-h-36 space-y-1 select-text">
+            {runError.map((e, i) => (
+              <div key={i}>
+                <div className="font-semibold text-jb-error">{e.title}</div>
+                <pre className="whitespace-pre-wrap break-words font-mono text-jb-text">{e.detail}</pre>
+              </div>
+            ))}
+          </div>
+          {onDismissError && (
+            <button
+              onClick={onDismissError}
+              title={t('editor.dismissError')}
+              aria-label={t('editor.dismissError')}
+              className="p-0.5 shrink-0 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 };

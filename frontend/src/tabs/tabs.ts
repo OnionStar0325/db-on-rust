@@ -38,6 +38,16 @@ export interface TabState {
   multiView: MultiView;
   /** 멀티 DB 탭 수동 커밋: 대상 접속 ID 별 커밋하지 않은 변경 여부 (서버가 알려 준 값). txPending 은 이 중 하나라도 true */
   multiTxPending: Record<string, boolean>;
+  /** 마지막 실행의 오류 (에디터 아래에 표시, 다음 실행이나 X 버튼으로 지운다). 저장하지 않는다 */
+  runError: RunError[] | null;
+}
+
+/** 실행 오류 하나: 제목(쿼리 실패/스크립트 n번째 문장 실패)과 DB 오류 메시지 */
+export interface RunError {
+  title: string;
+  detail: string;
+  /** 실패한 문장의 문서 내 시작 오프셋 (에디터에 오류 마킹). 알 수 없으면 없음 */
+  offset?: number;
 }
 
 export type TabKind = 'sql' | 'multi';
@@ -89,6 +99,7 @@ export const createTab = (name: string, sql: string, connectionId: string | null
   multiRun: null,
   multiView: 'merged',
   multiTxPending: {},
+  runError: null,
 });
 
 interface PersistedTab {

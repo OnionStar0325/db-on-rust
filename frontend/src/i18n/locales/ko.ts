@@ -31,6 +31,7 @@ export const ko = {
   'editor.multiDb': '멀티 DB 동시실행',
   'editor.multiDbTitle': '다중 DB 동시 쿼리 실행',
   'editor.schema': 'Schema',
+  'editor.dismissError': '오류 지우기',
   'editor.tx': 'Tx',
   'tx.auto': '자동 커밋',
   'tx.manual': '수동 커밋',
