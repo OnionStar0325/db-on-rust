@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronRight,
   ChevronDown,
@@ -82,6 +82,8 @@ interface TreeSynonym {
 }
 interface TreeSchema {
   name: string;
+  /** 캐시 키 (갱신 요청에 사용). 이전 서버 응답에서는 없음 → name */
+  key?: string;
   tables: TreeTable[];
   /** 지원하지 않는 DB 나 이전 서버 응답에서는 없음 */
   routines?: TreeRoutine[];
@@ -94,6 +96,24 @@ interface TreeColumn {
   type_name: string;
   is_pk: boolean;
   nullable: boolean;
+}
+/** 캐시를 개별 갱신할 수 있는 트리 노드 (뷰는 table) */
+type ObjType = 'schema' | 'table' | 'routine' | 'synonym';
+interface ObjRef {
+  type: ObjType;
+  schema_key: string;
+  /** schema 는 스키마 표시 이름 */
+  name: string;
+  /** table 이면 컬럼 캐시를 지우는 데 쓰는 실제 스키마명 */
+  schema?: string;
+}
+interface RefreshResult {
+  type: ObjType;
+  schema_key: string;
+  name: string;
+  ok: boolean;
+  removed: boolean;
+  error: string | null;
 }
 type TreeState = { status: 'loading' } | { status: 'ok'; schemas: TreeSchema[] } | { status: 'error'; error: string };
 type ColumnState = { status: 'loading' } | { status: 'ok'; columns: TreeColumn[] } | { status: 'error'; error: string };
@@ -122,6 +142,31 @@ const ConnectionCombobox: React.FC<ComboProps> = ({ connections: unordered, grou
   const connections = useMemo(() => flattenSections(buildSections(unordered, groups)), [unordered, groups]);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  /** 펼친 목록의 위치: 입력칸보다 넓게, 사이드바 폭(좌우 8px 여백)까지 */
+  const [panel, setPanel] = useState<{ left: number; width: number } | null>(null);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const wrap = wrapRef.current;
+      const aside = wrap?.closest('aside');
+      if (!wrap || !aside) return setPanel(null);
+      const w = wrap.getBoundingClientRect();
+      const a = aside.getBoundingClientRect();
+      setPanel({ left: a.left + 8 - w.left, width: Math.max(w.width, a.width - 16) });
+    };
+    place();
+    window.addEventListener('resize', place);
+    // 사이드바 폭을 드래그로 바꾸는 경우
+    const ro = new ResizeObserver(place);
+    const aside = wrapRef.current?.closest('aside');
+    if (aside) ro.observe(aside);
+    return () => {
+      window.removeEventListener('resize', place);
+      ro.disconnect();
+    };
+  }, [open]);
 
   // 이름, URL, 환경(production 등)에서 부분 일치 (대소문자 무시)
   const filtered = useMemo(() => {
@@ -175,7 +220,7 @@ const ConnectionCombobox: React.FC<ComboProps> = ({ connections: unordered, grou
   };
 
   return (
-    <div className="relative flex-1 min-w-0">
+    <div ref={wrapRef} className="relative flex-1 min-w-0">
       <input
         ref={inputRef}
         value={open ? query : current?.name ?? ''}
@@ -193,7 +238,8 @@ const ConnectionCombobox: React.FC<ComboProps> = ({ connections: unordered, grou
       {open && (
         <div
           ref={listRef}
-          className="absolute z-30 left-0 right-0 mt-1 max-h-60 overflow-y-auto bg-jb-panel border border-jb-border rounded shadow-2xl"
+          style={panel ? { left: panel.left, width: panel.width } : undefined}
+          className={`absolute z-30 mt-1 max-h-60 overflow-y-auto bg-jb-panel border border-jb-border rounded shadow-2xl ${panel ? '' : 'left-0 right-0'}`}
         >
           {filtered.length === 0 ? (
             <div className="px-2 py-2 text-jb-muted text-[11px]">{t('sidebar.noMatch')}</div>
@@ -214,6 +260,8 @@ const ConnectionCombobox: React.FC<ComboProps> = ({ connections: unordered, grou
                   pick(c);
                 }}
                 onMouseEnter={() => setCursor(idx)}
+                title={`${c.name}
+${c.connection_url}`}
                 className={`flex items-center justify-between px-2 py-1.5 cursor-pointer ${idx === cursor ? 'bg-jb-accent/25' : ''}`}
               >
                 <div className="min-w-0">
@@ -271,6 +319,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const lastToken = useRef(reloadToken);
   /** 트리 노드 우클릭 메뉴 */
   const [treeMenu, setTreeMenu] = useState<ContextMenuState | null>(null);
+  /** 선택된 노드 (노드 id → 갱신 대상). 클릭: 하나만, Ctrl/⌘+클릭: 추가/제거, Shift+클릭: 범위 */
+  const [selected, setSelected] = useState<Record<string, ObjRef>>({});
+  const anchorRef = useRef<string | null>(null);
+  /** 캐시 갱신 중인 노드 id */
+  const [busyNodes, setBusyNodes] = useState<Record<string, boolean>>({});
+  /** 개별 갱신이 실패한 노드 id → 오류 */
+  const [nodeErrors, setNodeErrors] = useState<Record<string, string>>({});
 
   const conn = currentConnection;
   const key = conn ? cacheKeyOf(conn) : null;
@@ -314,6 +369,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, reloadToken]);
 
+  // 접속이 바뀌면 선택/오류 표시를 지운다 (노드 id 에 접속 키가 들어 있어 다른 접속에는 의미 없음)
+  useEffect(() => {
+    setSelected({});
+    setNodeErrors({});
+    anchorRef.current = null;
+  }, [key]);
+
   // 새로고침: 대상 스키마를 DB 에서 다시 읽어 캐시를 갱신한 뒤 트리를 갱신
   const refresh = async () => {
     if (!conn || !key) return;
@@ -341,7 +403,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const colKey = `${key}|col|${tbl.schema}|${tbl.name}`;
     toggle(nodeId);
     if (columns[colKey]) return;
+    loadColumns(tbl);
+  };
 
+  const loadColumns = (tbl: { schema: string; name: string }) => {
+    if (!conn || !key) return;
+    const colKey = `${key}|col|${tbl.schema}|${tbl.name}`;
     setColumns((prev) => ({ ...prev, [colKey]: { status: 'loading' } }));
     post<{ columns: TreeColumn[]; error: string | null }>('/api/schema/columns', {
       kind: dbKindFromUrl(conn.connection_url),
@@ -358,9 +425,100 @@ export const Sidebar: React.FC<SidebarProps> = ({
       .catch((err) => setColumns((prev) => ({ ...prev, [colKey]: { status: 'error', error: String(err) } })));
   };
 
+  /* ---- 노드 선택과 개별 캐시 갱신 */
+
+  /** 화면에 보이는 순서의 선택 가능한 노드 (Shift+클릭 범위 선택용). 렌더할 때 채운다 */
+  const visibleNodes: { id: string; ref: ObjRef }[] = [];
+
+  const selectNode = (e: React.MouseEvent, id: string, ref: ObjRef) => {
+    if (e.shiftKey && anchorRef.current) {
+      const a = visibleNodes.findIndex((n) => n.id === anchorRef.current);
+      const b = visibleNodes.findIndex((n) => n.id === id);
+      if (a >= 0 && b >= 0) {
+        const [from, to] = a < b ? [a, b] : [b, a];
+        setSelected(Object.fromEntries(visibleNodes.slice(from, to + 1).map((n) => [n.id, n.ref])));
+        return;
+      }
+    }
+    anchorRef.current = id;
+    if (e.ctrlKey || e.metaKey) {
+      setSelected((prev) => {
+        const next = { ...prev };
+        if (next[id]) delete next[id];
+        else next[id] = ref;
+        return next;
+      });
+    } else {
+      setSelected({ [id]: ref });
+    }
+  };
+
+  /** 클릭: 선택. Ctrl/⌘/Shift 가 없을 때만 펼치기/접기도 한다 */
+  const onNodeClick = (e: React.MouseEvent, id: string, ref: ObjRef, expand: () => void) => {
+    selectNode(e, id, ref);
+    if (!e.shiftKey && !e.ctrlKey && !e.metaKey) expand();
+  };
+
+  const refreshObjects = async (targets: { id: string; ref: ObjRef }[]) => {
+    if (!conn || !key || targets.length === 0) return;
+    const ids = targets.map((t) => t.id);
+    setBusyNodes((prev) => ({ ...prev, ...Object.fromEntries(ids.map((id) => [id, true])) }));
+    setNodeErrors((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => !ids.includes(id))));
+    try {
+      const data = await post<{ results: RefreshResult[] }>('/api/cache/refresh-objects', {
+        kind: dbKindFromUrl(conn.connection_url),
+        connection_url: conn.connection_url,
+        objects: targets.map(({ ref }) => ({ type: ref.type, schema_key: ref.schema_key, name: ref.name })),
+      });
+      // 실패한 노드에 오류 표시 (스키마 갱신 결과는 스키마 노드, 나머지는 같은 종류/이름의 노드)
+      const errors: Record<string, string> = {};
+      for (const t of targets) {
+        const r = data.results.find(
+          (x) => x.type === t.ref.type && x.schema_key.toLowerCase() === t.ref.schema_key.toLowerCase() && (t.ref.type === 'schema' || x.name === t.ref.name),
+        );
+        if (r && !r.ok && r.error) errors[t.id] = r.error;
+      }
+      setNodeErrors((prev) => ({ ...prev, ...errors }));
+      // 갱신한 테이블의 컬럼은 다시 읽는다 (펼쳐져 있으면 바로, 아니면 다음에 펼칠 때)
+      const refreshedSchemas = new Set(targets.filter((t) => t.ref.type === 'schema').map((t) => t.ref.name));
+      const tables = targets.filter((t) => t.ref.type === 'table').map((t) => ({ schema: t.ref.schema ?? '', name: t.ref.name }));
+      setColumns((prev) =>
+        Object.fromEntries(
+          Object.entries(prev).filter(([k]) => {
+            const [, , sch, name] = k.slice(key.length).split('|');
+            return !refreshedSchemas.has(sch) && !tables.some((t) => t.schema === sch && t.name === name);
+          }),
+        ),
+      );
+      for (const tbl of tables) {
+        if (expanded[`${key}|tbl|${tbl.schema}|${tbl.name}`]) loadColumns(tbl);
+      }
+      await loadTree(conn, true);
+    } catch (err) {
+      setNodeErrors((prev) => ({ ...prev, ...Object.fromEntries(ids.map((id) => [id, String(err)])) }));
+    } finally {
+      setBusyNodes((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => !ids.includes(id))));
+    }
+  };
+
+  /** 노드 우클릭: 선택 밖의 노드면 그 노드만 선택한다 */
+  const contextSelect = (id: string, ref: ObjRef): { id: string; ref: ObjRef }[] => {
+    if (selected[id]) return Object.entries(selected).map(([i, r]) => ({ id: i, ref: r }));
+    anchorRef.current = id;
+    setSelected({ [id]: ref });
+    return [{ id, ref }];
+  };
+
   /* ---- 우클릭 메뉴 */
   const copyText = (s: string) => navigator.clipboard?.writeText(s);
-  const refreshItem = (): MenuItem => ({ label: t('sidebar.refresh'), icon: RefreshCw, disabled: !conn || refreshing, onSelect: refresh });
+  const refreshItem = (): MenuItem => ({ label: t('tree.refreshAll'), icon: RefreshCw, disabled: !conn || refreshing, onSelect: refresh });
+  /** 선택한 노드(우클릭한 노드)의 캐시만 갱신 */
+  const refreshObjectItem = (targets: { id: string; ref: ObjRef }[]): MenuItem => ({
+    label: targets.length > 1 ? t('tree.refreshSelected', { n: targets.length }) : t('tree.refreshObject'),
+    icon: RefreshCw,
+    disabled: !conn || refreshing || targets.some((x) => busyNodes[x.id]),
+    onSelect: () => refreshObjects(targets),
+  });
   const openMenu = (e: React.MouseEvent, title: string, items: MenuItem[]) => {
     e.preventDefault();
     e.stopPropagation();
@@ -370,15 +528,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { label: t('ctx.copyName'), icon: Copy, onSelect: () => copyText(name) },
     { label: t('ctx.copyQualifiedName'), onSelect: () => copyText(`${schema}.${name}`) },
   ];
-  const tableMenu = (e: React.MouseEvent, tbl: TreeTable) =>
+  const tableMenu = (e: React.MouseEvent, tbl: TreeTable, id: string, ref: ObjRef) =>
     openMenu(e, `${tbl.is_view ? 'VIEW' : 'TABLE'} ${tbl.schema}.${tbl.name}`, [
       { label: t('ctx.quickQuery'), icon: Play, shortcut: t('ctx.doubleClick'), onSelect: () => onTableDoubleClick(tbl.name) },
       'separator',
       ...copyNameItems(tbl.schema, tbl.name),
       'separator',
+      refreshObjectItem(contextSelect(id, ref)),
       refreshItem(),
     ]);
-  const routineMenu = (e: React.MouseEvent, r: TreeRoutine) =>
+  const routineMenu = (e: React.MouseEvent, r: TreeRoutine, id: string, ref: ObjRef) =>
     openMenu(e, `${r.is_function ? 'FUNCTION' : 'PROCEDURE'} ${r.schema}.${r.name}`, [
       {
         label: t('ctx.openDefinition'),
@@ -389,10 +548,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
       'separator',
       ...copyNameItems(r.schema, r.name),
       'separator',
+      refreshObjectItem(contextSelect(id, ref)),
       refreshItem(),
     ]);
-  const plainMenu = (e: React.MouseEvent, title: string, name?: string) =>
-    openMenu(e, title, [...(name ? [{ label: t('ctx.copyName'), icon: Copy, onSelect: () => copyText(name) }, 'separator' as const] : []), refreshItem()]);
+  const plainMenu = (e: React.MouseEvent, title: string, name?: string, extra: MenuItem[] = []) =>
+    openMenu(e, title, [
+      ...(name ? [{ label: t('ctx.copyName'), icon: Copy, onSelect: () => copyText(name) }, 'separator' as const] : []),
+      ...extra,
+      refreshItem(),
+    ]);
+  /** 폴더(tables/views/...)는 그 스키마 전체를 갱신한다 */
+  const folderMenu = (e: React.MouseEvent, label: string, sch: TreeSchema) =>
+    plainMenu(e, label, undefined, [refreshObjectItem([schemaTarget(sch)])]);
+  const schemaKeyOf = (sch: TreeSchema) => sch.key ?? sch.name;
+  const schemaTarget = (sch: TreeSchema) => ({
+    id: `${key}|sch|${sch.name}`,
+    ref: { type: 'schema' as const, schema_key: schemaKeyOf(sch), name: sch.name },
+  });
+
+  /** 선택/갱신 중/오류 표시용 행 클래스와 아이콘 */
+  const selClass = (id: string) => (selected[id] ? 'bg-jb-accent/25' : 'hover:bg-jb-hover');
+  const nodeBadge = (id: string) =>
+    busyNodes[id] ? (
+      <Loader2 className="w-3 h-3 shrink-0 animate-spin text-jb-muted" />
+    ) : nodeErrors[id] ? (
+      <span title={t('tree.refreshFailed', { error: nodeErrors[id] })} className="shrink-0">
+        <AlertCircle className="w-3 h-3 text-jb-error" />
+      </span>
+    ) : null;
   // 커넥션 끊기: 열린 연결이 있을 때만
   const canDisconnect = !!conn && !!onDisconnect && connState === 'connected';
   const disconnect = () => {
@@ -417,23 +600,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   };
 
-  const renderTable = (tbl: TreeTable) => {
+  const renderTable = (tbl: TreeTable, sch: TreeSchema) => {
     if (!key) return null;
     const nodeId = `${key}|tbl|${tbl.schema}|${tbl.name}`;
     const colState = columns[`${key}|col|${tbl.schema}|${tbl.name}`];
     const open = !!expanded[nodeId];
+    const ref: ObjRef = { type: 'table', schema_key: schemaKeyOf(sch), name: tbl.name, schema: tbl.schema };
+    visibleNodes.push({ id: nodeId, ref });
     return (
       <div key={`${tbl.schema}.${tbl.name}`}>
         <div
-          onClick={() => toggleTable(tbl)}
+          onClick={(e) => onNodeClick(e, nodeId, ref, () => toggleTable(tbl))}
           onDoubleClick={() => onTableDoubleClick(tbl.name)}
-          onContextMenu={(e) => tableMenu(e, tbl)}
-          className="flex items-center justify-between px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer group"
+          onContextMenu={(e) => tableMenu(e, tbl, nodeId, ref)}
+          className={`flex items-center justify-between px-1.5 py-0.5 rounded cursor-pointer group ${selClass(nodeId)}`}
         >
           <div className="flex items-center space-x-1.5 min-w-0">
             {open ? <ChevronDown className="w-3 h-3 shrink-0 text-jb-muted" /> : <ChevronRight className="w-3 h-3 shrink-0 text-jb-muted" />}
             {tbl.is_view ? <Eye className="w-3.5 h-3.5 shrink-0 text-purple-400" /> : <Table2 className="w-3.5 h-3.5 shrink-0 text-cyan-400" />}
             <span className="font-semibold text-jb-text group-hover:text-jb-accent truncate">{mark(tbl.name)}</span>
+            {nodeBadge(nodeId)}
           </div>
           {colState?.status === 'ok' && <span className="ml-2 shrink-0 text-[10px] text-jb-muted">{colState.columns.length}</span>}
         </div>
@@ -477,14 +663,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   };
 
-  const renderFolder = (folderId: string, label: string, icon: string, all: TreeTable[]) => {
+  const renderFolder = (folderId: string, label: string, icon: string, all: TreeTable[], sch: TreeSchema) => {
     const tables = all.filter((x) => hit(x.name));
     if (tables.length === 0) return null;
     return (
       <div>
         <div
           onClick={() => toggle(folderId)}
-          onContextMenu={(e) => plainMenu(e, label)}
+          onContextMenu={(e) => folderMenu(e, label, sch)}
           className="flex items-center space-x-1 px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer text-jb-muted hover:text-jb-text"
         >
           {isOpen(folderId, true) ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
@@ -493,19 +679,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {label} ({tables.length})
           </span>
         </div>
-        {isOpen(folderId, true) && <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">{tables.map(renderTable)}</div>}
+        {isOpen(folderId, true) && (
+          <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">{tables.map((tbl) => renderTable(tbl, sch))}</div>
+        )}
       </div>
     );
   };
 
-  const renderRoutines = (folderId: string, all: TreeRoutine[]) => {
+  const renderRoutines = (folderId: string, all: TreeRoutine[], sch: TreeSchema) => {
     const routines = all.filter((r) => hit(r.name));
     if (routines.length === 0) return null;
     return (
       <div>
         <div
           onClick={() => toggle(folderId)}
-          onContextMenu={(e) => plainMenu(e, t('tree.routines'))}
+          onContextMenu={(e) => folderMenu(e, t('tree.routines'), sch)}
           className="flex items-center space-x-1 px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer text-jb-muted hover:text-jb-text"
         >
           {isOpen(folderId, true) ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
@@ -523,14 +711,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
               const params = r.params ?? [];
               const args = params.filter((p) => p.mode !== 'RETURN');
               const ret = params.find((p) => p.mode === 'RETURN');
+              const ref: ObjRef = { type: 'routine', schema_key: schemaKeyOf(sch), name: r.name };
+              visibleNodes.push({ id: nodeId, ref });
               return (
                 <div key={`${r.schema}.${r.name}`}>
                   <div
-                    onClick={() => toggle(nodeId)}
+                    onClick={(e) => onNodeClick(e, nodeId, ref, () => toggle(nodeId))}
                     onDoubleClick={() => onRoutineOpen({ schema: r.schema, name: r.name, is_function: r.is_function })}
-                    onContextMenu={(e) => routineMenu(e, r)}
+                    onContextMenu={(e) => routineMenu(e, r, nodeId, ref)}
                     title={`${r.is_function ? 'FUNCTION' : 'PROCEDURE'} ${r.schema}.${r.name}${r.valid ? '' : ` (${t('tree.invalid')})`}\n${t('tree.routineOpenHint')}`}
-                    className="flex items-center justify-between px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer group"
+                    className={`flex items-center justify-between px-1.5 py-0.5 rounded cursor-pointer group ${selClass(nodeId)}`}
                   >
                     <div className="flex items-center space-x-1.5 min-w-0">
                       {open ? <ChevronDown className="w-3 h-3 shrink-0 text-jb-muted" /> : <ChevronRight className="w-3 h-3 shrink-0 text-jb-muted" />}
@@ -541,6 +731,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       )}
                       <span className={`font-semibold truncate group-hover:text-jb-accent ${r.valid ? 'text-jb-text' : 'text-red-400 line-through'}`}>{mark(r.name)}</span>
                       {!r.valid && <AlertCircle className="w-3 h-3 text-red-400 shrink-0" />}
+                      {nodeBadge(nodeId)}
                     </div>
                     {r.params && <span className="ml-2 shrink-0 text-[10px] text-jb-muted">{args.length}</span>}
                   </div>
@@ -582,7 +773,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   };
 
-  const renderSynonyms = (folderId: string, all: TreeSynonym[]) => {
+  const renderSynonyms = (folderId: string, all: TreeSynonym[], sch: TreeSchema) => {
     // 시노님은 이름 또는 대상(OWNER.NAME)으로 찾는다
     const synonyms = all.filter((s) => hit(s.name) || hit(`${s.target_owner}.${s.target_name}`));
     if (synonyms.length === 0) return null;
@@ -590,7 +781,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div>
         <div
           onClick={() => toggle(folderId)}
-          onContextMenu={(e) => plainMenu(e, t('tree.synonyms'))}
+          onContextMenu={(e) => folderMenu(e, t('tree.synonyms'), sch)}
           className="flex items-center space-x-1 px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer text-jb-muted hover:text-jb-text"
         >
           {isOpen(folderId, true) ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
@@ -601,30 +792,39 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
         {isOpen(folderId, true) && (
           <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">
-            {synonyms.map((s) => (
+            {synonyms.map((s) => {
+              // 시노님은 개별 조회가 없어 그 스키마의 시노님 목록 전체를 다시 읽는다
+              const nodeId = `${folderId}|${s.owner}|${s.name}`;
+              const ref: ObjRef = { type: 'synonym', schema_key: schemaKeyOf(sch), name: s.name };
+              visibleNodes.push({ id: nodeId, ref });
+              return (
               <div
                 key={`${s.owner}.${s.name}`}
+                onClick={(e) => selectNode(e, nodeId, ref)}
                 onContextMenu={(e) =>
                   openMenu(e, `SYNONYM ${s.owner}.${s.name}`, [
                     ...copyNameItems(s.owner, s.name),
                     { label: t('ctx.copyTarget'), onSelect: () => copyText(`${s.target_owner}.${s.target_name}`) },
                     'separator',
+                    refreshObjectItem(contextSelect(nodeId, ref)),
                     refreshItem(),
                   ])
                 }
                 title={`${s.owner === 'PUBLIC' ? 'PUBLIC SYNONYM' : 'SYNONYM'} ${s.owner}.${s.name} → ${s.target_owner}.${s.target_name}`}
-                className="flex items-center justify-between pl-[18px] pr-1.5 py-0.5 hover:bg-jb-hover rounded cursor-default"
+                className={`flex items-center justify-between pl-[18px] pr-1.5 py-0.5 rounded cursor-default ${selClass(nodeId)}`}
               >
                 <div className="flex items-center space-x-1.5 min-w-0">
                   <Link2 className="w-3.5 h-3.5 text-teal-400 shrink-0" />
                   <span className="font-semibold text-jb-text truncate">{mark(s.name)}</span>
                   {s.owner === 'PUBLIC' && <span className="text-[9px] text-jb-muted">PUBLIC</span>}
+                  {nodeBadge(nodeId)}
                 </div>
                 <span className="text-[9px] text-jb-muted ml-2 truncate max-w-[45%] shrink-0">
                   {s.target_owner}.{s.target_name}
                 </span>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
@@ -784,14 +984,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <div className="px-1.5 py-1 text-jb-muted">{t('tree.empty')}</div>
                 ) : (
                   tree.schemas.map((sch) => {
-                    const schemaId = `${key}|sch|${sch.name}`;
+                    const { id: schemaId, ref: schemaRef } = schemaTarget(sch);
                     if (q && matchCount(sch) === 0) return null;
+                    visibleNodes.push({ id: schemaId, ref: schemaRef });
                     return (
                       <div key={sch.name}>
                         <div
-                          onClick={() => toggle(schemaId)}
-                          onContextMenu={(e) => plainMenu(e, `SCHEMA ${sch.name}`, sch.name)}
-                          className="flex items-center space-x-1 px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer text-jb-muted hover:text-jb-text"
+                          onClick={(e) => onNodeClick(e, schemaId, schemaRef, () => toggle(schemaId))}
+                          onContextMenu={(e) =>
+                            plainMenu(e, `SCHEMA ${sch.name}`, sch.name, [refreshObjectItem(contextSelect(schemaId, schemaRef))])
+                          }
+                          className={`flex items-center space-x-1 px-1.5 py-0.5 rounded cursor-pointer text-jb-muted hover:text-jb-text ${selClass(schemaId)}`}
                         >
                           {isOpen(schemaId, true) ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
                           <Folder className="w-3.5 h-3.5 shrink-0 text-amber-500/80" />
@@ -802,6 +1005,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             {sch.name}
                           </span>
                           {sch.error && <AlertCircle className="w-3 h-3 text-red-400 shrink-0" />}
+                          {nodeBadge(schemaId)}
                         </div>
                         {isOpen(schemaId) && sch.error && (
                           <div className="ml-6 mt-0.5 text-[10px] text-red-400 break-words">{sch.error}</div>
@@ -811,10 +1015,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         )}
                         {isOpen(schemaId, true) && (
                           <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">
-                            {renderFolder(`${schemaId}|tables`, t('tree.tables'), 'text-blue-400/80', sch.tables.filter((x) => !x.is_view))}
-                            {renderFolder(`${schemaId}|views`, t('tree.views'), 'text-purple-400/80', sch.tables.filter((x) => x.is_view))}
-                            {renderRoutines(`${schemaId}|routines`, sch.routines ?? [])}
-                            {renderSynonyms(`${schemaId}|synonyms`, sch.synonyms ?? [])}
+                            {renderFolder(`${schemaId}|tables`, t('tree.tables'), 'text-blue-400/80', sch.tables.filter((x) => !x.is_view), sch)}
+                            {renderFolder(`${schemaId}|views`, t('tree.views'), 'text-purple-400/80', sch.tables.filter((x) => x.is_view), sch)}
+                            {renderRoutines(`${schemaId}|routines`, sch.routines ?? [], sch)}
+                            {renderSynonyms(`${schemaId}|synonyms`, sch.synonyms ?? [], sch)}
                           </div>
                         )}
                       </div>

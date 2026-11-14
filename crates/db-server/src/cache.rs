@@ -373,10 +373,18 @@ fn spawn_background_load(state: &AppState, kind: DatabaseKind, url: &str) {
     let state = state.clone();
     let url = url.to_string();
     tokio::spawn(async move {
-        let _ = ensure_loaded(&state, kind, &url).await;
-        if let Some(c) = state.cache.lock().unwrap().get_mut(&key) {
-            c.loading.remove("*");
+        // 적재 도중 패닉이 나도 "*" 표시가 남아 계속 적재 중으로 보이지 않도록 drop 에서 지운다
+        struct ClearOnDrop(AppState, String);
+        impl Drop for ClearOnDrop {
+            fn drop(&mut self) {
+                let mut store = self.0.cache.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(c) = store.get_mut(&self.1) {
+                    c.loading.remove("*");
+                }
+            }
         }
+        let _clear = ClearOnDrop(state.clone(), key);
+        let _ = ensure_loaded(&state, kind, &url).await;
     });
 }
 
@@ -452,7 +460,10 @@ fn status_of(state: &AppState, kind: DatabaseKind, url: &str) -> CacheStatus {
             let tables: &[CachedTable] = entry.map(|e| e.tables.as_slice()).unwrap_or(&[]);
             StatusItem {
                 cached: entry.is_some(),
-                loading: conn.map(|c| c.loading.contains(&name) || c.loading.contains("*")).unwrap_or(false),
+                // 백그라운드 적재("*")는 아직 적재되지 않은 스키마만 읽으므로, 이미 적재된 스키마는 적재 중이 아니다
+                loading: conn
+                    .map(|c| c.loading.contains(&name) || (c.loading.contains("*") && entry.is_none()))
+                    .unwrap_or(false),
                 tables: tables.iter().filter(|t| !t.is_view).count(),
                 views: tables.iter().filter(|t| t.is_view).count(),
                 routines: entry.and_then(|e| e.routines.as_ref()).map_or(0, |r| r.len()),
@@ -546,7 +557,10 @@ pub struct TreeRoutine {
 
 #[derive(Serialize)]
 pub struct TreeSchema {
+    /// 표시 이름 (드라이버가 알려 준 실제 스키마명)
     name: String,
+    /// 캐시 키 (스키마 갱신/오브젝트 갱신 요청에 그대로 돌려준다)
+    key: String,
     tables: Vec<TreeTable>,
     routines: Vec<TreeRoutine>,
     synonyms: Vec<SynonymMeta>,
@@ -605,6 +619,7 @@ pub async fn schema_tree(State(state): State<AppState>, Json(req): Json<CacheReq
                 synonyms: entry.and_then(|e| e.synonyms.clone()).unwrap_or_default(),
                 error: entry.and_then(|e| e.error.clone()),
                 loaded_at_ms: entry.map(|e| e.loaded_at_ms).unwrap_or(0),
+                key: name,
                 name: display,
             }
         })
@@ -710,36 +725,223 @@ pub struct RoutineCacheUpdateResponse {
 /// 루틴 하나의 캐시(파라미터/상태/DDL 시각/정의)를 DB 기준으로 갱신한다. DB 에 없으면 캐시에서 뺀다.
 pub async fn routine_cache_update(State(state): State<AppState>, Json(req): Json<RoutineSourceRequest>) -> Json<RoutineCacheUpdateResponse> {
     let schema = norm(req.kind, &req.schema);
-    let work = async {
-        let mut provider = provider_for(&state, req.kind, &req.connection_url).await?;
-        let meta = provider.get_routines(&schema).await?.into_iter().find(|r| r.name == req.name);
+    let result = match provider_for(&state, req.kind, &req.connection_url).await {
+        Ok(mut provider) => refresh_routine(&state, provider.as_mut(), &req.connection_url, &schema, &req.name).await,
+        Err(e) => Err(e.to_string()),
+    };
+    if result.is_ok() {
+        persist_cache(&state, &req.connection_url);
+    }
+    match result {
+        Ok(_) => Json(RoutineCacheUpdateResponse { ok: true, error: None }),
+        Err(e) => Json(RoutineCacheUpdateResponse { ok: false, error: Some(e) }),
+    }
+}
+
+/// 오브젝트 하나를 갱신하는 데 허용하는 시간
+const OBJECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+async fn with_object_timeout<T>(work: impl std::future::Future<Output = Result<T, DbError>>) -> Result<T, String> {
+    match tokio::time::timeout(OBJECT_TIMEOUT, work).await {
+        Ok(r) => r.map_err(|e| e.to_string()),
+        Err(_) => Err(format!("timeout ({}s)", OBJECT_TIMEOUT.as_secs())),
+    }
+}
+
+/// 캐시 영역(`area`)의 `schema_key` 항목에서 루틴 하나를 DB 기준으로 바꾼다. 반환: DB 에서 사라져 캐시에서 뺐는지.
+async fn refresh_routine(
+    state: &AppState,
+    provider: &mut dyn SchemaProvider,
+    url: &str,
+    schema_key: &str,
+    name: &str,
+) -> Result<bool, String> {
+    let (meta, source) = with_object_timeout(async {
+        let meta = provider.get_routines(schema_key).await?.into_iter().find(|r| r.name == name);
         let source = match &meta {
             Some(m) => Some(provider.get_routine_source(&m.schema, &m.name, m.is_function).await?),
             None => None,
         };
-        Ok::<_, DbError>((meta, source))
+        Ok((meta, source))
+    })
+    .await?;
+    let key = area_key(state, url);
+    let mut store = state.cache.lock().unwrap();
+    let Some(routines) = store.get_mut(&key).and_then(|c| c.schemas.get_mut(schema_key)).and_then(|e| e.routines.as_mut()) else {
+        return Err(format!("{schema_key} is not cached"));
     };
-    let (meta, source) = match tokio::time::timeout(Duration::from_secs(30), work).await {
-        Ok(Ok(v)) => v,
-        Ok(Err(e)) => return Json(RoutineCacheUpdateResponse { ok: false, error: Some(e.to_string()) }),
-        Err(_) => return Json(RoutineCacheUpdateResponse { ok: false, error: Some("timeout (30s)".to_string()) }),
+    routines.retain(|r| r.name != name);
+    let removed = meta.is_none();
+    if let Some(m) = meta {
+        let mut r = convert_routines(vec![m]).remove(0);
+        r.source = source;
+        routines.push(r);
+        routines.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    }
+    Ok(removed)
+}
+
+/// 캐시된 테이블/뷰 하나의 컬럼과 PK 를 DB 에서 다시 읽는다. 컬럼이 없으면(삭제됨) 캐시에서 뺀다.
+async fn refresh_table(
+    state: &AppState,
+    provider: &mut dyn SchemaProvider,
+    url: &str,
+    schema_key: &str,
+    name: &str,
+) -> Result<bool, String> {
+    let key = area_key(state, url);
+    // 드라이버에 넘길 실제 스키마명과 뷰 여부는 캐시에 있는 값을 쓴다
+    let (schema, is_view) = {
+        let store = state.cache.lock().unwrap();
+        store
+            .get(&key)
+            .and_then(|c| c.schemas.get(schema_key))
+            .and_then(|e| e.tables.iter().find(|t| t.name == name))
+            .map(|t| (t.schema.clone(), t.is_view))
+            .ok_or_else(|| format!("{schema_key}.{name} is not cached"))?
     };
-    {
-        let key = area_key(&state, &req.connection_url);
-        let mut store = state.cache.lock().unwrap();
-        let Some(routines) = store.get_mut(&key).and_then(|c| c.schemas.get_mut(&schema)).and_then(|e| e.routines.as_mut()) else {
-            return Json(RoutineCacheUpdateResponse { ok: false, error: Some(format!("{schema} is not cached")) });
+    let columns = with_object_timeout(async {
+        let cols = provider.get_columns(&schema, name).await?;
+        // 드라이버마다 get_columns 의 PK 표시가 달라 PK 는 따로 읽어 맞춘다 (뷰는 PK 없음)
+        let pks = if is_view || cols.is_empty() { vec![] } else { provider.get_primary_keys(&schema, name).await.unwrap_or_default() };
+        Ok(cols
+            .into_iter()
+            .map(|c| CachedColumn {
+                is_pk: c.is_primary_key || pks.iter().any(|p| p == &c.name),
+                name: c.name,
+                type_name: c.raw_type_name,
+                nullable: c.is_nullable,
+            })
+            .collect::<Vec<_>>())
+    })
+    .await?;
+    let mut store = state.cache.lock().unwrap();
+    let Some(entry) = store.get_mut(&key).and_then(|c| c.schemas.get_mut(schema_key)) else {
+        return Err(format!("{schema_key} is not cached"));
+    };
+    if columns.is_empty() {
+        entry.tables.retain(|t| t.name != name);
+        return Ok(true);
+    }
+    if let Some(t) = entry.tables.iter_mut().find(|t| t.name == name) {
+        t.columns = columns;
+    }
+    Ok(false)
+}
+
+/// 스키마 하나의 시노님 목록을 DB 에서 다시 읽는다.
+async fn refresh_synonyms(state: &AppState, provider: &mut dyn SchemaProvider, url: &str, schema_key: &str) -> Result<(), String> {
+    let synonyms = with_object_timeout(provider.get_synonyms(schema_key)).await?;
+    let key = area_key(state, url);
+    let mut store = state.cache.lock().unwrap();
+    let Some(entry) = store.get_mut(&key).and_then(|c| c.schemas.get_mut(schema_key)) else {
+        return Err(format!("{schema_key} is not cached"));
+    };
+    entry.synonyms = Some(synonyms);
+    Ok(())
+}
+
+/// 갱신할 트리 노드
+#[derive(Deserialize, Clone)]
+pub struct ObjectRef {
+    /// "schema" | "table" | "routine" | "synonym" (뷰는 table)
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// 캐시 키 (트리 응답의 스키마 `key`)
+    pub schema_key: String,
+    /// 오브젝트 이름 (schema 는 무시)
+    #[serde(default)]
+    pub name: String,
+}
+
+#[derive(Deserialize)]
+pub struct RefreshObjectsRequest {
+    pub kind: DatabaseKind,
+    pub connection_url: String,
+    pub objects: Vec<ObjectRef>,
+}
+
+#[derive(Serialize)]
+pub struct RefreshObjectResult {
+    #[serde(rename = "type")]
+    kind: String,
+    schema_key: String,
+    name: String,
+    ok: bool,
+    /// DB 에서 사라져 캐시에서 뺐음
+    removed: bool,
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct RefreshObjectsResponse {
+    results: Vec<RefreshObjectResult>,
+}
+
+/// 트리에서 선택한 오브젝트만 캐시를 갱신한다.
+/// - schema: 스키마 전체 (`refresh_schema`). 같은 스키마의 다른 항목은 건너뛴다.
+/// - table: 컬럼/PK, routine: 파라미터/상태/정의, synonym: 그 스키마의 시노님 목록 (스키마당 한 번)
+pub async fn refresh_objects(State(state): State<AppState>, Json(req): Json<RefreshObjectsRequest>) -> Json<RefreshObjectsResponse> {
+    let url = &req.connection_url;
+    let objects: Vec<ObjectRef> = req
+        .objects
+        .into_iter()
+        .map(|o| ObjectRef { schema_key: norm(req.kind, &o.schema_key), ..o })
+        .collect();
+    let schemas: HashSet<String> = objects.iter().filter(|o| o.kind == "schema").map(|o| o.schema_key.clone()).collect();
+    let mut results = Vec::new();
+    let result = |o: &ObjectRef, r: Result<bool, String>| RefreshObjectResult {
+        kind: o.kind.clone(),
+        schema_key: o.schema_key.clone(),
+        name: o.name.clone(),
+        ok: r.is_ok(),
+        removed: *r.as_ref().unwrap_or(&false),
+        error: r.err(),
+    };
+
+    // 스키마 전체 갱신 (내부에서 캐시 파일 저장)
+    for s in &schemas {
+        let entry = refresh_schema(&state, req.kind, url, s).await;
+        let o = ObjectRef { kind: "schema".into(), schema_key: s.clone(), name: String::new() };
+        results.push(result(&o, entry.error.map_or(Ok(false), Err)));
+    }
+
+    let rest: Vec<&ObjectRef> = objects.iter().filter(|o| o.kind != "schema" && !schemas.contains(&o.schema_key)).collect();
+    if !rest.is_empty() {
+        let mut provider = match provider_for(&state, req.kind, url).await {
+            Ok(p) => Some(p),
+            Err(e) => {
+                let e = e.to_string();
+                results.extend(rest.iter().map(|o| result(o, Err(e.clone()))));
+                None
+            }
         };
-        routines.retain(|r| r.name != req.name);
-        if let Some(m) = meta {
-            let mut r = convert_routines(vec![m]).remove(0);
-            r.source = source;
-            routines.push(r);
-            routines.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        if let Some(provider) = provider.as_mut() {
+            let mut synonyms_done: HashMap<String, Result<bool, String>> = HashMap::new();
+            let mut seen = HashSet::new();
+            for o in rest {
+                if !seen.insert((o.kind.clone(), o.schema_key.clone(), o.name.clone())) {
+                    continue;
+                }
+                let r = match o.kind.as_str() {
+                    "table" => refresh_table(&state, provider.as_mut(), url, &o.schema_key, &o.name).await,
+                    "routine" => refresh_routine(&state, provider.as_mut(), url, &o.schema_key, &o.name).await,
+                    "synonym" => match synonyms_done.get(&o.schema_key) {
+                        Some(r) => r.clone(),
+                        None => {
+                            let r = refresh_synonyms(&state, provider.as_mut(), url, &o.schema_key).await.map(|_| false);
+                            synonyms_done.insert(o.schema_key.clone(), r.clone());
+                            r
+                        }
+                    },
+                    other => Err(format!("unknown object type: {other}")),
+                };
+                results.push(result(o, r));
+            }
+            persist_cache(&state, url);
         }
     }
-    persist_cache(&state, &req.connection_url);
-    Json(RoutineCacheUpdateResponse { ok: true, error: None })
+    Json(RefreshObjectsResponse { results })
 }
 
 #[derive(Deserialize)]

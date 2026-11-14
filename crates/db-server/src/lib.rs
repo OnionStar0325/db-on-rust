@@ -398,6 +398,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
         .route("/api/cache/status", post(cache::cache_status))
         .route("/api/cache/schemas", post(cache::available_schemas))
         .route("/api/cache/refresh", post(cache::cache_refresh))
+        .route("/api/cache/refresh-objects", post(cache::refresh_objects))
         .route("/api/cache/clear", post(cache::cache_clear))
         .route("/api/grid/apply", post(grid_apply))
         .with_state(state);

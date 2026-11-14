@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { X, RefreshCw, Trash2, Plus, ListPlus, Loader2, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { ConnectionProfile } from '../types';
 import { useI18n } from '../i18n';
@@ -82,9 +82,22 @@ export const SchemaCacheModal: React.FC<Props> = ({ isOpen, connection, onClose,
     loadStatus();
   }, [isOpen, loadStatus, connection?.id, connection?.cache_schemas?.join(',')]);
 
+  // 적재 중인 스키마가 있으면 끝날 때까지 상태를 다시 읽는다 (열 때 읽은 loading 값이 그대로 남지 않도록).
+  // 적재가 끝나면 사이드바 트리도 다시 읽게 한다.
+  const anyLoading = !!status?.schemas.some((s) => s.loading);
+  const wasLoading = useRef(false);
+  useEffect(() => {
+    if (wasLoading.current && !anyLoading) onChanged();
+    wasLoading.current = anyLoading;
+    if (!isOpen || !anyLoading) return;
+    const timer = window.setTimeout(loadStatus, 1000);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, anyLoading, status, loadStatus]);
+
   useEffect(() => {
     if (!isOpen) return;
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    const onKey =(e: KeyboardEvent) => e.key === 'Escape' && onClose();
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [isOpen, onClose]);
