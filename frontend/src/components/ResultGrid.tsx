@@ -820,6 +820,27 @@ export const ResultGrid = React.memo(function ResultGrid({
   const leftPad = colOffsets[c0] - ROWNUM_WIDTH;
   const rightPad = colOffsets[columns.length] - colOffsets[c1];
 
+  // 새 결과(새 SQL 실행)를 받으면 스크롤을 맨 위/왼쪽으로 되돌린다. 화면을 그리기 전에 처리한다.
+  // 더 불러오기(같은 columns 객체에 기존 행 객체를 그대로 두고 행만 붙임)와 탭 전환(stateKey 변경)은 위치를 유지한다.
+  const scrollData = useRef(data);
+  const scrollKey = useRef(stateKey);
+  useLayoutEffect(() => {
+    const prev = scrollData.current;
+    const sameTab = scrollKey.current === stateKey;
+    scrollData.current = data;
+    scrollKey.current = stateKey;
+    if (!data || prev === data || !sameTab) return;
+    const appended = !!prev && prev.columns === data.columns && (prev.rows.length === 0 || prev.rows[0] === data.rows[0]);
+    if (appended) return;
+    const el = containerRef.current;
+    if (el) {
+      el.scrollTop = 0;
+      el.scrollLeft = 0;
+    }
+    setFirstRow(0);
+    setColBase(0);
+  }, [data, stateKey]);
+
   // 보이는 영역 크기 추적 (패널 크기 조절 등)
   useLayoutEffect(() => {
     const el = containerRef.current;
