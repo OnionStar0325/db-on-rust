@@ -1,3 +1,4 @@
+use crate::util::{percent_decode, text_or_json};
 use async_trait::async_trait;
 use db_core::{
     BoundValue, ColumnMeta, ColumnType, DataValue, DatabaseKind, DbConnection, DbDriver, DbError,
@@ -81,24 +82,6 @@ pub struct MssqlTarget {
     /// encrypt=disable 이면 암호화를 아예 쓰지 않음
     pub no_encryption: bool,
     pub trust_cert: bool,
-}
-
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// `mssql://사용자:비밀번호@호스트:포트/데이터베이스?encrypt=true&trustServerCertificate=true&auth=ntlm&domain=CORP`
@@ -289,9 +272,8 @@ fn mssql_type_of(raw: &str) -> ColumnType {
         ColumnType::Uuid
     } else if t.contains("binary") || t == "image" || t.contains("varbin") {
         ColumnType::Blob
-    } else if t == "xml" {
-        ColumnType::Text
     } else {
+        // xml 을 포함한 나머지는 텍스트
         ColumnType::Text
     }
 }
@@ -525,7 +507,7 @@ impl DbConnection for MssqlConnection {
             .await
             .map_err(|e| DbError::QueryError(format!("MSSQL execute statement error: {}", e)))?;
 
-        let affected = res.rows_affected().into_iter().sum();
+        let affected = res.rows_affected().iter().sum();
         Ok(affected)
     }
 
@@ -552,15 +534,6 @@ impl DbConnection for MssqlConnection {
             .await?;
         Ok(())
     }
-}
-
-fn text_or_json(s: String) -> DataValue {
-    if (s.starts_with('{') && s.ends_with('}')) || (s.starts_with('[') && s.ends_with(']')) {
-        if let Ok(j) = serde_json::from_str(&s) {
-            return DataValue::Json(j);
-        }
-    }
-    DataValue::Text(s)
 }
 
 /// DECIMAL/NUMERIC → 정밀도를 잃지 않는 값 (i64 범위 정수 → Int, 짧은 소수 → Float, 그 외 문자열)

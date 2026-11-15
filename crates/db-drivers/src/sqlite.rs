@@ -84,17 +84,7 @@ fn sqlite_row_to_data(row: &rusqlite::Row<'_>, ncols: usize) -> Result<RowData, 
             ValueRef::Null => DataValue::Null,
             ValueRef::Integer(v) => DataValue::Int(v),
             ValueRef::Real(v) => DataValue::Float(v),
-            ValueRef::Text(v) => {
-                let text = String::from_utf8_lossy(v).to_string();
-                if (text.starts_with('{') && text.ends_with('}')) || (text.starts_with('[') && text.ends_with(']')) {
-                    match serde_json::from_str(&text) {
-                        Ok(json_obj) => DataValue::Json(json_obj),
-                        Err(_) => DataValue::Text(text),
-                    }
-                } else {
-                    DataValue::Text(text)
-                }
-            }
+            ValueRef::Text(v) => crate::util::text_or_json(String::from_utf8_lossy(v).to_string()),
             ValueRef::Blob(v) => DataValue::Bytes(v.to_vec()),
         };
         values.push(data_val);

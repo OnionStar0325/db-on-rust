@@ -13,8 +13,6 @@ export const en: Record<MessageKey, string> = {
   'sidebar.refresh': 'Refresh',
   'sidebar.activeDataSource': 'Active Data Source',
 
-  'editor.newConsole': 'Open new query console',
-  'editor.connectionTitle': 'Connection: {name}',
   'editor.run': 'Run',
   'editor.running': 'Running...',
   'editor.runTitle': 'Run query ({key})',
@@ -22,8 +20,6 @@ export const en: Record<MessageKey, string> = {
   'editor.formatTitle': 'Format SQL ({key})',
   'editor.variables': 'Variables',
   'editor.variablesTitle': 'Extract and fill binding variables (:var, $var, #{var})',
-  'editor.multiDb': 'Run on Multiple DBs',
-  'editor.multiDbTitle': 'Run query on multiple databases at once',
   'editor.schema': 'Schema',
   'editor.dismissError': 'Dismiss error',
   'editor.tx': 'Tx',
@@ -80,7 +76,6 @@ export const en: Record<MessageKey, string> = {
   'export.saved': 'Saved {n} row(s).\n{path}',
   'export.failed': 'Export failed',
   'status.eol': 'Editor line endings',
-  'bottom.consoleQuery': '[QUERY] Executed in {ms}ms, returned {rows} row(s).',
   'bottom.consoleGrid': '[GRID] {n} cell(s) modified in the local transaction buffer. Click Apply to generate SQL.',
 
   'right.openTitle': 'Open inspector panel (JSON View / Script)',
@@ -138,16 +133,10 @@ export const en: Record<MessageKey, string> = {
   'multi.editTargets': 'Change targets',
   'multi.editTargetsTitle': 'Change the target DBs this multi tab runs on',
   'multi.explainUnsupported': 'Explain Plan is not available in a multi tab.',
-  'multi.emptySql': '-- SQL is empty.',
   'multi.pickTargets': 'Select target connections:',
-  'multi.run': 'Run on {n} selected DB(s)',
 
-  'json.title': 'JSON VIEW',
 
   'app.noVariables': 'No binding variables detected. (:var, $var, #{var} supported)',
-  'app.queryFailed': 'Query failed: {error}',
-  'app.multiDone': 'Multi-DB query finished! Collected results from {n} target DB(s).',
-  'app.applyDone': 'Changes were committed to the database.',
 
   'ds.title': 'Connection Manager',
   'ds.new': 'New Connection',
@@ -253,9 +242,6 @@ export const en: Record<MessageKey, string> = {
   'app.confirmDml': 'You are about to run a data-changing query on [{env}]. Continue?\n\n{sql}',
   'app.confirmNoWhere': 'UPDATE/DELETE without a WHERE clause may change every row. Continue?\n\n{sql}',
   'app.explainUnsupported': 'This database does not support Explain.',
-  'app.scriptFailed': 'Script statement {i}/{n} failed: {error}',
-  'app.scriptDone': 'Script finished: {n} statement(s)',
-  'app.cancelled': 'Execution was cancelled.',
 
   'grid.menu': 'Column menu',
   'grid.resizeHint': 'Drag: resize / Double-click: auto-fit',

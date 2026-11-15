@@ -7,6 +7,7 @@ import { ACTION_IDS, parseKeybinding } from '../settings/keymap';
 import { toMonacoSnippet } from '../settings/liveTemplate';
 import { registerSqlLanguage, SQL_LANGUAGE_ID } from './sqlLanguage';
 import { splitOptionsFor, statementAtOffset } from '../utils/sqlStatements';
+import { postJson } from '../utils/api';
 
 export interface SelectionInfo {
   /** 커서의 문서 오프셋 */
@@ -96,16 +97,11 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
       validateAbort.current = controller;
       const url = connectionUrlRef.current;
       try {
-        const res = await fetch('/api/sql/validate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            sql: model.getValue(),
-            kind: url ? dbKindFromUrl(url) : 'custom',
-            connection_url: url ?? null,
-          }),
-          signal: controller.signal,
-        });
+        const res = await postJson(
+          '/api/sql/validate',
+          { sql: model.getValue(), kind: url ? dbKindFromUrl(url) : 'custom', connection_url: url ?? null },
+          controller.signal,
+        );
         if (!res.ok) return;
         const data: { markers: { line: number; start_col: number; end_col: number; message: string }[] } =
           await res.json();
@@ -296,16 +292,12 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
 
         const url = connectionUrlRef.current;
         try {
-          const res = await fetch('/api/autocomplete', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              kind: url ? dbKindFromUrl(url) : 'custom',
-              connection_url: url ?? null,
-              sql,
-              offset,
-              limit: 300,
-            }),
+          const res = await postJson('/api/autocomplete', {
+            kind: url ? dbKindFromUrl(url) : 'custom',
+            connection_url: url ?? null,
+            sql,
+            offset,
+            limit: 300,
           });
           if (!res.ok) return { suggestions: [] };
           const items: { label: string; kind: string; detail?: string; insert_text?: string; sort: string }[] = await res.json();

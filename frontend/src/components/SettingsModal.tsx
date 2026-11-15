@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { X, Plus, Trash2, RotateCcw } from 'lucide-react';
 import { useI18n, MessageKey } from '../i18n';
-import { ActionId, ExecOptions, LiveTemplate, useSettings } from '../settings';
+import { ActionId, LiveTemplate, useSettings } from '../settings';
 import { ACTION_IDS, comboFromEvent } from '../settings/keymap';
 import { StorageTab } from './StorageTab';
 

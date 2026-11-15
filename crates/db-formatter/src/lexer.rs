@@ -140,7 +140,7 @@ pub(crate) fn tokenize(src: &str, dialect: &dyn Dialect) -> Option<Vec<Token>> {
 fn merge(tokens: Vec<Token>) -> Vec<Token> {
     let mut out: Vec<Token> = Vec::with_capacity(tokens.len());
     let mut i = 0;
-    let glued = |k: usize| tokens.get(k).map_or(false, |t| t.ws.is_empty());
+    let glued = |k: usize| tokens.get(k).is_some_and(|t| t.ws.is_empty());
     let first_char = |k: usize| tokens.get(k).and_then(|t| t.text.chars().next());
 
     while i < tokens.len() {
@@ -191,8 +191,8 @@ fn merge(tokens: Vec<Token>) -> Vec<Token> {
             }
         }
         // `:name`, `:1`, `&var`, `&&var`, `@p`, `@@version`
-        let name_next = glued(i + 1) && first_char(i + 1).map_or(false, is_name_char);
-        let word_next = glued(i + 1) && first_char(i + 1).map_or(false, is_name_start);
+        let name_next = glued(i + 1) && first_char(i + 1).is_some_and(is_name_char);
+        let word_next = glued(i + 1) && first_char(i + 1).is_some_and(is_name_start);
         if (t.text == ":" && name_next)
             || (matches!(t.text.as_str(), "&" | "&&") && word_next)
             || (matches!(t.text.as_str(), "@" | "@@") && name_next)

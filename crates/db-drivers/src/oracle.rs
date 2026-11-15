@@ -13,6 +13,7 @@
 //!   경로는 tnsnames.ora 파일 또는 그 파일이 있는 디렉터리. 접속할 때 앱이 그 파일에서 별칭을 찾아
 //!   연결 기술자로 바꿔 Oracle Client 에 넘긴다 (접속마다 다른 파일을 쓸 수 있다).
 
+use crate::util::percent_decode;
 use async_trait::async_trait;
 use db_core::{DatabaseKind, DbConnection, DbDriver, DbError, SchemaProvider};
 
@@ -27,24 +28,6 @@ pub struct OracleTarget {
     pub connect_string: String,
     /// TNS 별칭일 때 tnsnames.ora 위치 (`?tns_admin=`). 없으면 Oracle Client 기본 위치에서 찾는다
     pub tns_admin: Option<String>,
-}
-
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// TNS 별칭으로 볼 수 있는 이름인지 (tnsnames.ora 의 net_service_name: 영숫자, `_`, `.`, `-`)
@@ -384,6 +367,7 @@ impl DbDriver for OracleDriver {
 #[cfg(feature = "oracle")]
 mod native {
     use super::{normalize_oracle_sql, parse_oracle_url};
+    use crate::util::text_or_json;
     use async_trait::async_trait;
     use db_core::{
         BoundValue, ColumnMeta, ColumnType, DataValue, DbConnection, DbError, QueryResult, RowCursor,
@@ -450,15 +434,6 @@ mod native {
             is_primary_key: false,
             comment: None,
         }
-    }
-
-    fn text_or_json(s: String) -> DataValue {
-        if (s.starts_with('{') && s.ends_with('}')) || (s.starts_with('[') && s.ends_with(']')) {
-            if let Ok(j) = serde_json::from_str(&s) {
-                return DataValue::Json(j);
-            }
-        }
-        DataValue::Text(s)
     }
 
     fn convert_row(row: &oracle::Row) -> Result<RowData, DbError> {

@@ -28,6 +28,7 @@ import { RunError, TabState, createTab, loadInitialTabs, multiSessionId, nextTab
 import { useStableCallback } from './utils/useStableCallback';
 import { onBeforeFlush } from './utils/clientState';
 import { useBlockBrowserContextMenu } from './components/ContextMenu';
+import { postJson } from './utils/api';
 
 const DEFAULT_SQL = '-- Query Console\n';
 
@@ -156,12 +157,6 @@ export default function App() {
       setSql(sqlRef.current);
     }, SQL_COMMIT_DELAY);
   }, []);
-
-  // 대기 중인 입력을 렌더용 상태에 즉시 반영
-  const flushSql = () => {
-    cancelSqlCommit();
-    setSql(sqlRef.current);
-  };
 
   // 에디터 내용을 바깥에서 교체
   const replaceSql = (text: string) => {
@@ -328,12 +323,8 @@ export default function App() {
   const handleTestDataSource = async (kind: DatabaseKind, url: string): Promise<string | null> => {
     const sql = kind === 'oracle' ? 'SELECT 1 FROM DUAL' : 'SELECT 1';
     try {
-      const res = await fetch('/api/query/execute', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        // 접속 테스트는 커넥션 풀을 거치지 않고 실제로 새로 연결해 본다
-        body: JSON.stringify({ targets: [{ id: 'test', kind, connection_url: url, sql }], no_pool: true }),
-      });
+      // 접속 테스트는 커넥션 풀을 거치지 않고 실제로 새로 연결해 본다
+      const res = await postJson('/api/query/execute', { targets: [{ id: 'test', kind, connection_url: url, sql }], no_pool: true });
       if (!res.ok) return t('ds.errServer', { status: res.status });
       const data = await res.json();
       const o = data.outcomes?.[0];
@@ -384,14 +375,9 @@ export default function App() {
     }
     setCurrentSchema(undefined);
     const controller = new AbortController();
-    fetch('/api/query/execute', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
-      body: JSON.stringify({
-        targets: [{ id: currentConnection.id, kind, connection_url: currentConnection.connection_url, sql: sqlText }],
-      }),
-    })
+    postJson('/api/query/execute', {
+      targets: [{ id: currentConnection.id, kind, connection_url: currentConnection.connection_url, sql: sqlText }],
+    }, controller.signal)
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         const o = d?.outcomes?.[0];
@@ -424,14 +410,10 @@ export default function App() {
     const ranged =
       !!selectedText.trim() && start !== undefined && end !== undefined && full.slice(start, end) === selectedText;
     try {
-      const res = await fetch('/api/query/format', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          sql: ranged ? selectedText : full,
-          kind: currentConnection ? dbKindFromUrl(currentConnection.connection_url) : undefined,
-          mode: settings.editor.formatMode,
-        }),
+      const res = await postJson('/api/query/format', {
+        sql: ranged ? selectedText : full,
+        kind: currentConnection ? dbKindFromUrl(currentConnection.connection_url) : undefined,
+        mode: settings.editor.formatMode,
       });
       if (!res.ok) return;
       const data = await res.json();
@@ -450,11 +432,7 @@ export default function App() {
   // 변수 바인딩 추출 확인
   const handleCheckVariables = async () => {
     try {
-      const res = await fetch('/api/variables/extract', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sql: sqlRef.current }),
-      });
+      const res = await postJson('/api/variables/extract', { sql: sqlRef.current });
       if (res.ok) {
         const data = await res.json();
         if (data.variables && data.variables.length > 0) {
@@ -497,11 +475,7 @@ export default function App() {
 
     // 변수 바인딩 감지 시 모달 (입력 후 같은 실행을 이어서 수행)
     try {
-      const varRes = await fetch('/api/variables/extract', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sql: text }),
-      });
+      const varRes = await postJson('/api/variables/extract', { sql: text });
       if (varRes.ok) {
         const varData = await varRes.json();
         if (varData.variables && varData.variables.length > 0) {
@@ -586,25 +560,20 @@ export default function App() {
       let ranDdl = false;
       for (let i = 0; i < statements.length; i++) {
         let failure: string | null = null;
-        const res = await fetch('/api/query/execute', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            targets: [
-              {
-                id: currentConnection.id,
-                kind,
-                connection_url: currentConnection.connection_url,
-                sql: statements[i],
-                pre_statements: explainPre,
-                variables,
-              },
-            ],
-            fetch_size: settings.exec.fetchSize > 0 ? settings.exec.fetchSize : undefined,
-            tx_session: txSession,
-          }),
-        });
+        const res = await postJson('/api/query/execute', {
+          targets: [
+            {
+              id: currentConnection.id,
+              kind,
+              connection_url: currentConnection.connection_url,
+              sql: statements[i],
+              pre_statements: explainPre,
+              variables,
+            },
+          ],
+          fetch_size: settings.exec.fetchSize > 0 ? settings.exec.fetchSize : undefined,
+          tx_session: txSession,
+        }, controller.signal);
 
         if (!res.ok) {
           failure = `HTTP ${res.status}`;
@@ -648,11 +617,7 @@ export default function App() {
 
       // 스키마가 바뀌었을 수 있으므로 캐시를 백그라운드로 갱신하고 트리를 다시 읽는다
       if (ranDdl) {
-        fetch('/api/cache/refresh', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ kind, connection_url: currentConnection.connection_url }),
-        })
+        postJson('/api/cache/refresh', { kind, connection_url: currentConnection.connection_url })
           .then(() => setCacheVersion((v) => v + 1))
           .catch(() => undefined);
       }
@@ -699,11 +664,7 @@ export default function App() {
   type TxResponse = { open: boolean; pending: boolean; error: string | null };
   const txRequest = async (action: 'commit' | 'rollback' | 'close', body: Record<string, unknown>): Promise<TxResponse> => {
     try {
-      const res = await fetch(`/api/tx/${action}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
+      const res = await postJson(`/api/tx/${action}`, body);
       if (!res.ok) return { open: true, pending: true, error: `HTTP ${res.status}` };
       return await res.json();
     } catch (err) {
@@ -859,11 +820,7 @@ export default function App() {
         targets: x.kind === 'multi' ? x.multiTargets : null,
       }));
       const ids = sent.flatMap((s) => (s.targets ? s.targets.map((c) => multiSessionId(s.id, c)) : [s.id]));
-      fetch('/api/tx/heartbeat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ client_id: clientId, session_ids: ids }),
-      })
+      postJson('/api/tx/heartbeat', { client_id: clientId, session_ids: ids })
         .then((r) => (r.ok ? r.json() : null))
         .then((m: Record<string, boolean> | null) => {
           if (!m || stopped) return;
@@ -917,11 +874,7 @@ export default function App() {
     const next = prev
       .catch(() => undefined)
       .then(async () => {
-        const res = await fetch('/api/query/fetch', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ cursor_id: cursorId, count }),
-        });
+        const res = await postJson('/api/query/fetch', { cursor_id: cursorId, count });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return (await res.json()) as FetchChunk;
       });
@@ -938,11 +891,7 @@ export default function App() {
   const closeCursor = (id: string | null) => {
     if (!id) return;
     dropBuffer(id);
-    fetch('/api/query/close-cursor', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ cursor_id: id }),
-    }).catch(() => undefined);
+    postJson('/api/query/close-cursor', { cursor_id: id }).catch(() => undefined);
   };
 
   // 다음 청크 가져오기. all=true 이면 남은 행 전부.
@@ -1111,11 +1060,7 @@ export default function App() {
     const conn = currentConnection;
     if (!conn) return;
     try {
-      const res = await fetch('/api/schema/routine-source', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kind: dbKindFromUrl(conn.connection_url), connection_url: conn.connection_url, ...r }),
-      });
+      const res = await postJson('/api/schema/routine-source', { kind: dbKindFromUrl(conn.connection_url), connection_url: conn.connection_url, ...r });
       type SourceResponse = {
         source: string | null;
         cached_source?: string | null;
@@ -1134,11 +1079,7 @@ export default function App() {
       } else if (data.differs) {
         // 캐시된 정의가 DB 와 다름: 캐시를 DB 기준으로 갱신할지 묻는다 (탭에는 DB 정의를 연다)
         if (window.confirm(t('app.routineCacheDiffers', { name: `${r.schema}.${r.name}` }))) {
-          const up = await fetch('/api/schema/routine-cache-update', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ kind: dbKindFromUrl(conn.connection_url), connection_url: conn.connection_url, ...r }),
-          })
+          const up = await postJson('/api/schema/routine-cache-update', { kind: dbKindFromUrl(conn.connection_url), connection_url: conn.connection_url, ...r })
             .then((x) => x.json() as Promise<{ ok: boolean; error: string | null }>)
             .catch((err) => ({ ok: false, error: String(err) }));
           if (up.ok) setCacheVersion((v) => v + 1);
@@ -1274,11 +1215,7 @@ export default function App() {
     if (!currentConnection || isRunning) return;
     let alive = true;
     const load = () =>
-      fetch('/api/pool/status', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ connection_url: currentConnection.connection_url }),
-      })
+      postJson('/api/pool/status', { connection_url: currentConnection.connection_url })
         .then((r) => (r.ok ? (r.json() as Promise<PoolStatus>) : null))
         .then((p) => alive && setPoolStatus(p))
         .catch(() => alive && setPoolStatus(null));
@@ -1305,11 +1242,7 @@ export default function App() {
     type DisconnectResponse = { disconnected: boolean; pending_sessions: string[]; busy_sessions: string[]; closed_sessions: string[] };
     const request = async (force: boolean): Promise<DisconnectResponse | null> => {
       try {
-        const res = await fetch('/api/pool/disconnect', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ connection_url: conn.connection_url, force }),
-        });
+        const res = await postJson('/api/pool/disconnect', { connection_url: conn.connection_url, force });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return (await res.json()) as DisconnectResponse;
       } catch (err) {
@@ -1460,12 +1393,7 @@ export default function App() {
       tx_pending?: boolean | null;
     };
     const post = (body: unknown) =>
-      fetch('/api/query/execute', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify(body),
-      });
+      postJson('/api/query/execute', body, controller.signal);
     const targetDto = (c: ConnectionProfile, sql: string) => ({
       id: c.id,
       kind: dbKindFromUrl(c.connection_url),
@@ -1544,11 +1472,7 @@ export default function App() {
           targets
             .filter((c) => ddlDone.has(c.id))
             .map((c) =>
-              fetch('/api/cache/refresh', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ kind: dbKindFromUrl(c.connection_url), connection_url: c.connection_url }),
-              }).catch(() => undefined),
+              postJson('/api/cache/refresh', { kind: dbKindFromUrl(c.connection_url), connection_url: c.connection_url }).catch(() => undefined),
             ),
         ).then(() => setCacheVersion((v) => v + 1));
       }
@@ -1592,14 +1516,10 @@ export default function App() {
   const loadGridContext = async (sqlText: string) => {
     if (!currentConnection) return;
     try {
-      const res = await fetch('/api/grid/context', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          sql: sqlText,
-          kind: dbKindFromUrl(currentConnection.connection_url),
-          connection_url: currentConnection.connection_url,
-        }),
+      const res = await postJson('/api/grid/context', {
+        sql: sqlText,
+        kind: dbKindFromUrl(currentConnection.connection_url),
+        connection_url: currentConnection.connection_url,
       });
       if (res.ok) setGridContext(await res.json());
     } catch {
@@ -1700,16 +1620,12 @@ export default function App() {
     // 수동 커밋 모드: 탭의 세션 트랜잭션 안에서 실행하고 커밋하지 않는다
     const tab = tabs.find((x) => x.id === activeTabId);
     const txSession = !dryRun && tab && txModeOf(tab, currentConnection) === 'manual' ? tab.id : undefined;
-    const res = await fetch('/api/grid/apply', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        kind: dbKindFromUrl(currentConnection!.connection_url),
-        connection_url: currentConnection!.connection_url,
-        diffs,
-        dry_run: dryRun,
-        tx_session: txSession,
-      }),
+    const res = await postJson('/api/grid/apply', {
+      kind: dbKindFromUrl(currentConnection!.connection_url),
+      connection_url: currentConnection!.connection_url,
+      diffs,
+      dry_run: dryRun,
+      tx_session: txSession,
     });
     const data = (await res.json()) as {
       statements: { sql: string; affected: number }[];

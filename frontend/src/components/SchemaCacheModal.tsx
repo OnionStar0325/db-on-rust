@@ -3,6 +3,7 @@ import { X, RefreshCw, Trash2, Plus, ListPlus, Loader2, AlertCircle, CheckCircle
 import { ConnectionProfile } from '../types';
 import { useI18n } from '../i18n';
 import { dbKindFromUrl } from '../utils/dbKind';
+import { postJson } from '../utils/api';
 
 interface StatusItem {
   name: string;
@@ -54,11 +55,7 @@ export const SchemaCacheModal: React.FC<Props> = ({ isOpen, connection, onClose,
 
   const call = useCallback(
     async (path: string, extra: Record<string, unknown> = {}) => {
-      const res = await fetch(path, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kind, connection_url: connection?.connection_url, ...extra }),
-      });
+      const res = await postJson(path, { kind, connection_url: connection?.connection_url, ...extra });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return res.json();
     },

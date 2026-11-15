@@ -500,7 +500,7 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                 }
             }
         }
-        if cur.prefix.len() >= 1 {
+        if !cur.prefix.is_empty() {
             for (schema, entry) in ctx.schemas.iter() {
                 for t in &entry.tables {
                     if let Some(m) = matches_prefix(&t.name, &cur.prefix) {

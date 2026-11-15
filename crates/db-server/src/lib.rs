@@ -6,11 +6,9 @@ pub mod store;
 pub mod validate;
 
 use axum::{
-    extract::Json,
-    extract::State,
+    extract::{Json, Path, State},
     middleware::{self, Next},
     response::Response,
-    extract::Path,
     http::StatusCode,
     routing::{get, post, put},
     Router,
@@ -127,6 +125,24 @@ async fn request_guard(State(cfg): State<Arc<ServerConfig>>, req: axum::extract:
     next.run(req).await
 }
 
+/// 처음 실행할 때 보여 주는 샘플 접속 (옵션은 모두 기본값)
+fn sample_profile(id: &str, name: &str, level: EnvironmentLevel, url: &str) -> ConnectionProfile {
+    ConnectionProfile {
+        id: id.to_string(),
+        name: name.to_string(),
+        environment: EnvironmentTheme::preset(level),
+        connection_url: url.to_string(),
+        read_only: false,
+        cache_schemas: vec![],
+        shared_cache: None,
+        pool_max: None,
+        pool_idle_secs: None,
+        manual_commit: false,
+        secret_missing: false,
+        group: None,
+    }
+}
+
 /// 상태를 만들고 모든 API 와 정적 UI 를 묶은 라우터를 반환한다.
 pub async fn build_app(cfg: ServerConfig) -> Router {
     let _ = std::fs::create_dir_all(&cfg.data_dir);
@@ -179,76 +195,11 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
     }
 
     let profiles = vec![
-        ConnectionProfile {
-            id: "conn-local-sqlite".to_string(),
-            name: "Local SQLite (Live Native)".to_string(),
-            environment: EnvironmentTheme::preset(EnvironmentLevel::Development),
-            connection_url: demo_url.clone(),
-            read_only: false,
-            cache_schemas: vec![],
-            shared_cache: None,
-            pool_max: None,
-            pool_idle_secs: None,
-            manual_commit: false,
-            secret_missing: false,
-            group: None,
-        },
-        ConnectionProfile {
-            id: "conn-local-mssql".to_string(),
-            name: "Local MSSQL Server (TDS)".to_string(),
-            environment: EnvironmentTheme::preset(EnvironmentLevel::Local),
-            connection_url: "mssql://localhost:1433/db".to_string(),
-            read_only: false,
-            cache_schemas: vec![],
-            shared_cache: None,
-            pool_max: None,
-            pool_idle_secs: None,
-            manual_commit: false,
-            secret_missing: false,
-            group: None,
-        },
-        ConnectionProfile {
-            id: "conn-prod-pg".to_string(),
-            name: "Production PG (운영)".to_string(),
-            environment: EnvironmentTheme::preset(EnvironmentLevel::Production),
-            connection_url: "postgres://prod-db:5432/main".to_string(),
-            read_only: false,
-            cache_schemas: vec![],
-            shared_cache: None,
-            pool_max: None,
-            pool_idle_secs: None,
-            manual_commit: false,
-            secret_missing: false,
-            group: None,
-        },
-        ConnectionProfile {
-            id: "conn-stage-mysql".to_string(),
-            name: "Staging MySQL (검증)".to_string(),
-            environment: EnvironmentTheme::preset(EnvironmentLevel::Staging),
-            connection_url: "mysql://staging:3306/app".to_string(),
-            read_only: false,
-            cache_schemas: vec![],
-            shared_cache: None,
-            pool_max: None,
-            pool_idle_secs: None,
-            manual_commit: false,
-            secret_missing: false,
-            group: None,
-        },
-        ConnectionProfile {
-            id: "conn-local-oracle".to_string(),
-            name: "Local Oracle XE".to_string(),
-            environment: EnvironmentTheme::preset(EnvironmentLevel::Local),
-            connection_url: "oracle://localhost:1521/xe".to_string(),
-            read_only: false,
-            cache_schemas: vec![],
-            shared_cache: None,
-            pool_max: None,
-            pool_idle_secs: None,
-            manual_commit: false,
-            secret_missing: false,
-            group: None,
-        },
+        sample_profile("conn-local-sqlite", "Local SQLite (Live Native)", EnvironmentLevel::Development, &demo_url),
+        sample_profile("conn-local-mssql", "Local MSSQL Server (TDS)", EnvironmentLevel::Local, "mssql://localhost:1433/db"),
+        sample_profile("conn-prod-pg", "Production PG (운영)", EnvironmentLevel::Production, "postgres://prod-db:5432/main"),
+        sample_profile("conn-stage-mysql", "Staging MySQL (검증)", EnvironmentLevel::Staging, "mysql://staging:3306/app"),
+        sample_profile("conn-local-oracle", "Local Oracle XE", EnvironmentLevel::Local, "oracle://localhost:1521/xe"),
     ];
 
     // 파일 저장: 저장된 접속 목록이 있으면 그것을 쓰고, 처음이면 데모 SQLite 접속만 만들어 저장한다.
@@ -412,7 +363,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
 }
 
 async fn get_connections(
-    axum::extract::State(state): axum::extract::State<AppState>,
+    State(state): State<AppState>,
 ) -> Json<Vec<ConnectionProfile>> {
     Json(state.profiles.lock().unwrap().clone())
 }
@@ -445,26 +396,24 @@ pub(crate) struct ProfileInput {
     manual_commit: bool,
 }
 
+/// 앞뒤 공백을 뺀 값. 비어 있으면 None
+fn trimmed(value: &Option<String>) -> Option<String> {
+    value.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(String::from)
+}
+
 pub(crate) fn build_profile(id: String, input: ProfileInput) -> Result<ConnectionProfile, (StatusCode, String)> {
     if input.name.trim().is_empty() || input.connection_url.trim().is_empty() {
         return Err((StatusCode::BAD_REQUEST, "name and connection_url are required".into()));
     }
-    let level = match input.level.to_lowercase().as_str() {
-        "production" => EnvironmentLevel::Production,
-        "staging" => EnvironmentLevel::Staging,
-        "development" => EnvironmentLevel::Development,
-        "local" => EnvironmentLevel::Local,
-        other => EnvironmentLevel::Custom(other.to_string()),
-    };
     Ok(ConnectionProfile {
         id,
         name: input.name.trim().to_string(),
-        environment: EnvironmentTheme::preset(level),
+        environment: EnvironmentTheme::preset(store::level_from(&input.level)),
         connection_url: input.connection_url.trim().to_string(),
         read_only: input.read_only,
         secret_missing: false,
-        group: input.group.as_deref().map(str::trim).filter(|g| !g.is_empty()).map(String::from),
-        shared_cache: input.shared_cache.as_deref().map(str::trim).filter(|g| !g.is_empty()).map(String::from),
+        group: trimmed(&input.group),
+        shared_cache: trimmed(&input.shared_cache),
         pool_max: input.pool_max.map(|n| n.clamp(1, 50)),
         pool_idle_secs: input.pool_idle_secs.map(|n| n.clamp(10, 86_400)),
         manual_commit: input.manual_commit,
@@ -505,7 +454,7 @@ pub(crate) fn ensure_group(state: &AppState, group: &Option<String>) {
     }
 }
 
-async fn get_groups(axum::extract::State(state): axum::extract::State<AppState>) -> Json<Vec<String>> {
+async fn get_groups(State(state): State<AppState>) -> Json<Vec<String>> {
     Json(state.groups.lock().unwrap().clone())
 }
 
@@ -527,7 +476,7 @@ struct LayoutRequest {
 /// 그룹 순서와 접속의 그룹/순서를 한 번에 바꾼다 (드래그앤드롭, 그룹 이름 변경/삭제).
 /// 요청에 없는 접속은 뒤에 그대로 붙인다. 변경된 그룹 목록을 돌려준다.
 async fn update_layout(
-    axum::extract::State(state): axum::extract::State<AppState>,
+    State(state): State<AppState>,
     Json(req): Json<LayoutRequest>,
 ) -> Json<Vec<String>> {
     {
@@ -537,7 +486,7 @@ async fn update_layout(
         for item in &req.items {
             if let Some(pos) = remaining.iter().position(|p| p.id == item.id) {
                 let mut p = remaining.remove(pos);
-                p.group = item.group.as_deref().map(str::trim).filter(|g| !g.is_empty()).map(String::from);
+                p.group = trimmed(&item.group);
                 ordered.push(p);
             }
         }
@@ -593,7 +542,7 @@ fn persist_profiles_blocking(state: &AppState) {
 }
 
 async fn create_connection(
-    axum::extract::State(state): axum::extract::State<AppState>,
+    State(state): State<AppState>,
     Json(input): Json<ProfileInput>,
 ) -> Result<Json<ConnectionProfile>, (StatusCode, String)> {
     let profile = build_profile(new_profile_id(), input)?;
@@ -604,7 +553,7 @@ async fn create_connection(
 }
 
 async fn update_connection(
-    axum::extract::State(state): axum::extract::State<AppState>,
+    State(state): State<AppState>,
     Path(id): Path<String>,
     Json(input): Json<ProfileInput>,
 ) -> Result<Json<ConnectionProfile>, (StatusCode, String)> {
@@ -643,7 +592,7 @@ async fn update_connection(
 }
 
 async fn delete_connection(
-    axum::extract::State(state): axum::extract::State<AppState>,
+    State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> StatusCode {
     // 잠금은 블록 안에서만 잡는다 (await 를 넘어 들고 있으면 핸들러 future 가 Send 가 아니게 된다)
@@ -696,7 +645,7 @@ struct FormatResponse {
 }
 
 async fn format_sql(
-    axum::extract::State(state): axum::extract::State<AppState>,
+    State(state): State<AppState>,
     Json(payload): Json<FormatRequest>,
 ) -> Json<FormatResponse> {
     let mode = match payload.mode.as_deref() {
@@ -721,7 +670,7 @@ struct ExtractResponse {
 }
 
 async fn extract_variables(
-    axum::extract::State(state): axum::extract::State<AppState>,
+    State(state): State<AppState>,
     Json(payload): Json<ExtractRequest>,
 ) -> Json<ExtractResponse> {
     let binder = state.binder.lock().unwrap();
@@ -778,6 +727,17 @@ struct OutcomeDto {
     tx_pending: Option<bool>,
 }
 
+impl OutcomeDto {
+    /// 성공. 커서가 있으면 더 가져올 행이 남아 있다
+    fn ok(target_id: String, data: db_core::QueryResult, executed_sql: Option<String>, cursor_id: Option<String>, tx_pending: Option<bool>) -> Self {
+        Self { target_id, success: true, data: Some(data), error: None, executed_sql, has_more: cursor_id.is_some(), cursor_id, tx_pending }
+    }
+
+    fn fail(target_id: String, error: String, executed_sql: Option<String>, tx_pending: Option<bool>) -> Self {
+        Self { target_id, success: false, data: None, error: Some(error), executed_sql, cursor_id: None, has_more: false, tx_pending }
+    }
+}
+
 /// 접속 URL 의 풀 설정: 프로필(비밀번호를 뺀 URL 이 같은 것)의 값, 없으면 기본
 pub(crate) fn pool_config(state: &AppState, url: &str) -> PoolConfig {
     let key = cache::ukey(url);
@@ -814,7 +774,7 @@ struct PoolStatusResponse {
 }
 
 /// 접속 하나의 커넥션 풀 상태 (아직 쓰지 않았으면 0)
-async fn pool_status(axum::extract::State(state): axum::extract::State<AppState>, Json(req): Json<PoolRequest>) -> Json<PoolStatusResponse> {
+async fn pool_status(State(state): State<AppState>, Json(req): Json<PoolRequest>) -> Json<PoolStatusResponse> {
     let cfg = pool_config(&state, &req.connection_url);
     let s = state.pool.stats(&req.connection_url);
     Json(PoolStatusResponse {
@@ -879,13 +839,13 @@ async fn pool_disconnect(State(state): State<AppState>, Json(req): Json<Disconne
 }
 
 /// 접속 하나의 풀을 비운다 (유휴 연결 종료, 사용 중인 연결은 끝나면 닫힘)
-async fn pool_close(axum::extract::State(state): axum::extract::State<AppState>, Json(req): Json<PoolRequest>) -> StatusCode {
+async fn pool_close(State(state): State<AppState>, Json(req): Json<PoolRequest>) -> StatusCode {
     state.pool.close(&req.connection_url);
     StatusCode::NO_CONTENT
 }
 
 async fn execute_query(
-    axum::extract::State(state): axum::extract::State<AppState>,
+    State(state): State<AppState>,
     Json(payload): Json<ExecuteRequest>,
 ) -> Json<ExecutionResponse> {
     let cancel_token = CancellationToken::new();
@@ -919,29 +879,13 @@ async fn execute_query(
     if let Some(sid) = payload.tx_session.as_deref() {
         let outcome = match <[QueryTarget; 1]>::try_from(query_targets) {
             Ok([target]) => execute_in_session(&state, sid, target, payload.fetch_size).await,
-            Err(_) => OutcomeDto {
-                target_id: String::new(),
-                success: false,
-                data: None,
-                error: Some("a manual-commit session runs on exactly one connection".into()),
-                executed_sql: None,
-                cursor_id: None,
-                has_more: false,
-                tx_pending: None,
-            },
+            Err(_) => OutcomeDto::fail(String::new(), "a manual-commit session runs on exactly one connection".into(), None, None),
         };
         return Json(ExecutionResponse { outcomes: vec![outcome] });
     }
 
-    let executed: HashMap<String, String> =
-        query_targets
-            .iter()
-            .map(|t| {
-                // 로그에는 선행 문장도 함께 보여준다
-                let all: Vec<&str> = t.pre.iter().map(|p| p.as_str()).chain(std::iter::once(t.sql.as_str())).collect();
-                (t.id.clone(), all.join(";\n"))
-            })
-            .collect();
+    // 로그에는 선행 문장도 함께 보여준다
+    let executed: HashMap<String, String> = query_targets.iter().map(|t| (t.id.clone(), executed_sql_of(t))).collect();
 
     // 청크 페칭: 대상이 하나이고 fetch_size 가 지정되면 커서로 첫 청크만 읽는다
     if let (Some(size), [target]) = (payload.fetch_size.filter(|n| *n > 0), query_targets.as_slice()) {
@@ -950,27 +894,9 @@ async fn execute_query(
         let outcome = match execute_first_chunk_pooled(&state.factory, Some(&state.pool), target, size, cancel_token).await {
             Ok((data, cursor)) => {
                 let cursor_id = cursor.map(|c| register_cursor(&state, &target.connection_url, c));
-                OutcomeDto {
-                    target_id: target.id.clone(),
-                    success: true,
-                    data: Some(data),
-                    error: None,
-                    executed_sql,
-                    has_more: cursor_id.is_some(),
-                    cursor_id,
-                    tx_pending: None,
-                }
+                OutcomeDto::ok(target.id.clone(), data, executed_sql, cursor_id, None)
             }
-            Err(e) => OutcomeDto {
-                target_id: target.id.clone(),
-                success: false,
-                data: None,
-                error: Some(e.to_string()),
-                executed_sql,
-                cursor_id: None,
-                has_more: false,
-                tx_pending: None,
-            },
+            Err(e) => OutcomeDto::fail(target.id.clone(), e.to_string(), executed_sql, None),
         };
         return Json(ExecutionResponse { outcomes: vec![outcome] });
     }
@@ -982,26 +908,8 @@ async fn execute_query(
         .map(|o| {
             let executed_sql = executed.get(&o.target_id).cloned();
             match o.result {
-                Ok(qr) => OutcomeDto {
-                    target_id: o.target_id,
-                    success: true,
-                    data: Some(qr),
-                    error: None,
-                    executed_sql,
-                    cursor_id: None,
-                    has_more: false,
-                    tx_pending: None,
-                },
-                Err(e) => OutcomeDto {
-                    target_id: o.target_id,
-                    success: false,
-                    data: None,
-                    error: Some(e.to_string()),
-                    executed_sql,
-                    cursor_id: None,
-                    has_more: false,
-                    tx_pending: None,
-                },
+                Ok(qr) => OutcomeDto::ok(o.target_id, qr, executed_sql, None, None),
+                Err(e) => OutcomeDto::fail(o.target_id, e.to_string(), executed_sql, None),
             }
         })
         .collect();
@@ -1024,16 +932,7 @@ fn close_session_cursor(state: &AppState, s: &mut TxSession) {
 
 async fn execute_in_session(state: &AppState, sid: &str, target: QueryTarget, fetch_size: Option<usize>) -> OutcomeDto {
     let executed_sql = Some(executed_sql_of(&target));
-    let fail = |e: String, pending: Option<bool>| OutcomeDto {
-        target_id: target.id.clone(),
-        success: false,
-        data: None,
-        error: Some(e),
-        executed_sql: executed_sql.clone(),
-        cursor_id: None,
-        has_more: false,
-        tx_pending: pending,
-    };
+    let fail = |e: String, pending: Option<bool>| OutcomeDto::fail(target.id.clone(), e, executed_sql.clone(), pending);
     let session = match state.tx.open(&state.factory, sid, target.kind, &target.connection_url).await {
         Ok(s) => s,
         Err(e) => {
@@ -1056,16 +955,7 @@ async fn execute_in_session(state: &AppState, sid: &str, target: QueryTarget, fe
         Ok((data, cursor)) => {
             let cursor_id = cursor.map(|c| register_cursor(state, &target.connection_url, c));
             s.cursor_id = cursor_id.clone();
-            OutcomeDto {
-                target_id: target.id.clone(),
-                success: true,
-                data: Some(data),
-                error: None,
-                executed_sql,
-                has_more: cursor_id.is_some(),
-                cursor_id,
-                tx_pending: Some(s.pending),
-            }
+            OutcomeDto::ok(target.id.clone(), data, executed_sql, cursor_id, Some(s.pending))
         }
         Err(e) => fail(e.to_string(), Some(s.pending)),
     }
@@ -1093,10 +983,15 @@ struct TxResponse {
     error: Option<String>,
 }
 
+impl TxResponse {
+    /// 세션이 없거나 닫힘
+    const CLOSED: Self = Self { open: false, pending: false, error: None };
+}
+
 /// 수동 커밋 세션 커밋 (세션은 수동 모드로 계속 열려 있다)
 async fn tx_commit(State(state): State<AppState>, Json(req): Json<TxRequest>) -> Json<TxResponse> {
     let Some(session) = state.tx.get(&req.session_id) else {
-        return Json(TxResponse { open: false, pending: false, error: None });
+        return Json(TxResponse::CLOSED);
     };
     let mut s = session.lock().await;
     close_session_cursor(&state, &mut s);
@@ -1107,7 +1002,7 @@ async fn tx_commit(State(state): State<AppState>, Json(req): Json<TxRequest>) ->
 /// 수동 커밋 세션 롤백. 롤백이 실패하면(연결 끊김 등) 세션을 닫는다: 연결이 닫히면 DB 가 롤백한다.
 async fn tx_rollback(State(state): State<AppState>, Json(req): Json<TxRequest>) -> Json<TxResponse> {
     let Some(session) = state.tx.get(&req.session_id) else {
-        return Json(TxResponse { open: false, pending: false, error: None });
+        return Json(TxResponse::CLOSED);
     };
     let mut s = session.lock().await;
     close_session_cursor(&state, &mut s);
@@ -1124,7 +1019,7 @@ async fn tx_rollback(State(state): State<AppState>, Json(req): Json<TxRequest>) 
 /// 수동 커밋 세션을 닫는다 (자동 커밋으로 전환, 탭 닫기). `commit` 이 true 인데 커밋이 실패하면 세션을 남긴다.
 async fn tx_close(State(state): State<AppState>, Json(req): Json<TxCloseRequest>) -> Json<TxResponse> {
     let Some(session) = state.tx.get(&req.session_id) else {
-        return Json(TxResponse { open: false, pending: false, error: None });
+        return Json(TxResponse::CLOSED);
     };
     let mut s = session.lock().await;
     close_session_cursor(&state, &mut s);
@@ -1138,7 +1033,7 @@ async fn tx_close(State(state): State<AppState>, Json(req): Json<TxCloseRequest>
     }
     drop(s);
     state.tx.remove(&req.session_id);
-    Json(TxResponse { open: false, pending: false, error: None })
+    Json(TxResponse::CLOSED)
 }
 
 #[derive(Deserialize)]
@@ -1217,7 +1112,7 @@ struct ValidateResponse {
 }
 
 async fn validate_sql(
-    axum::extract::State(state): axum::extract::State<AppState>,
+    State(state): State<AppState>,
     Json(req): Json<ValidateRequest>,
 ) -> Json<ValidateResponse> {
     // 바인딩 변수는 같은 길이의 더미 값으로 가려 위치를 보존
@@ -1249,7 +1144,7 @@ struct GridContextResponse {
 
 /// 결과를 만든 SQL 이 단일 테이블 SELECT 인지 판별하고, 테이블과 PK 를 돌려준다.
 async fn grid_context(
-    axum::extract::State(state): axum::extract::State<AppState>,
+    State(state): State<AppState>,
     Json(req): Json<GridContextRequest>,
 ) -> Json<GridContextResponse> {
     let masked = state.binder.lock().unwrap().mask_variables(&req.sql);
@@ -1350,7 +1245,7 @@ fn apply_error(statements: Vec<ExecutedStatement>, msg: impl Into<String>) -> Js
 /// 그리드 변경을 SQL 로 만들어 하나의 트랜잭션으로 실행한다.
 /// 각 UPDATE 는 정확히 1행에 반영되어야 하며, 아니면 전체 롤백한다.
 async fn grid_apply(
-    axum::extract::State(state): axum::extract::State<AppState>,
+    State(state): State<AppState>,
     Json(req): Json<GridApplyRequest>,
 ) -> Json<GridApplyResponse> {
     let mut sqls = Vec::new();
@@ -1473,7 +1368,7 @@ struct FetchResponse {
 }
 
 async fn fetch_more(
-    axum::extract::State(state): axum::extract::State<AppState>,
+    State(state): State<AppState>,
     Json(req): Json<FetchRequest>,
 ) -> Json<FetchResponse> {
     let cursor = {
@@ -1495,28 +1390,24 @@ async fn fetch_more(
 
     let mut guard = cursor.lock().await;
     let mut rows: Vec<RowData> = Vec::new();
-    #[allow(unused_assignments)]
-    let mut done = false;
     let mut error = None;
 
     // count 가 없으면 남은 행을 큰 청크로 반복해서 전부 가져온다
     let chunk = req.count.map(|c| c.clamp(1, 1_000_000)).unwrap_or(5_000);
-    loop {
+    let done = loop {
         match guard.fetch(chunk).await {
             Ok((mut got, finished)) => {
                 rows.append(&mut got);
-                done = finished;
                 if finished || req.count.is_some() {
-                    break;
+                    break finished;
                 }
             }
             Err(e) => {
                 error = Some(e.to_string());
-                done = true;
-                break;
+                break true;
             }
         }
-    }
+    };
     drop(guard);
 
     if done {
@@ -1531,7 +1422,7 @@ struct CloseCursorRequest {
 }
 
 async fn close_cursor(
-    axum::extract::State(state): axum::extract::State<AppState>,
+    State(state): State<AppState>,
     Json(req): Json<CloseCursorRequest>,
 ) -> StatusCode {
     state.cursors.lock().unwrap().remove(&req.cursor_id);

@@ -9,7 +9,7 @@ import {
   ChevronLeft,
   Search
 } from 'lucide-react';
-import { DataValue, SelectedCell } from '../types';
+import { SelectedCell } from '../types';
 import { makeMatcher, recordToJsonLines } from '../utils/recordJson';
 import { useI18n } from '../i18n';
 

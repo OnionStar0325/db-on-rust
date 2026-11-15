@@ -309,18 +309,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
-name = "bb8"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "457d7ed3f888dfd2c7af56d4975cade43c622f74bdcddfed6d4352f57acc6310"
-dependencies = [
- "futures-util",
- "parking_lot",
- "portable-atomic",
- "tokio",
-]
-
-[[package]]
 name = "bit-set"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -870,15 +858,12 @@ name = "db-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "chrono",
- "futures",
  "regex",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
- "uuid",
 ]
 
 [[package]]
@@ -898,7 +883,6 @@ name = "db-drivers"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "bb8",
  "chrono",
  "db-core",
  "futures",
@@ -906,9 +890,7 @@ dependencies = [
  "oracle",
  "rusqlite",
  "rustls 0.23.46",
- "serde",
  "serde_json",
- "thiserror 2.0.21",
  "tiberius",
  "tokio",
  "tokio-postgres",
@@ -920,9 +902,7 @@ dependencies = [
 name = "db-formatter"
 version = "0.1.0"
 dependencies = [
- "regex",
  "sqlparser",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -941,7 +921,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlparser",
- "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "tower-http",
@@ -3124,12 +3103,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "portable-atomic"
-version = "1.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
-
-[[package]]
 name = "postgres-protocol"
 version = "0.6.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4785,9 +4758,7 @@ version = "1.29.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bed99139f7dac9b5cfe5f17be4d66dc7079a34dee1d74bcc77217119240e267c"
 dependencies = [
- "getrandom 0.4.3",
  "js-sys",
- "serde_core",
  "wasm-bindgen",
 ]
 

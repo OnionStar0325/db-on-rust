@@ -10,13 +10,14 @@
 //! - 프로시저/함수는 정의(소스)도 캐시한다: 처음 열 때 저장하고, 다음에 열 때 DB 정의와 비교한다.
 
 use axum::extract::{Json, State};
-use db_core::{DatabaseKind, DbError, RoutineMeta, RoutineParam, SchemaProvider, SynonymMeta, TableMeta};
+use db_core::{ColumnMeta, DatabaseKind, DbError, RoutineMeta, RoutineParam, SchemaProvider, SynonymMeta, TableMeta};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::store::now_ms;
 use crate::{validate, AppState};
 
 const LOAD_TIMEOUT: Duration = Duration::from_secs(180);
@@ -117,13 +118,6 @@ fn shared_file_id(key: &str) -> String {
     format!("shared-{safe}-{:08x}", h.finish() as u32)
 }
 
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
 /// 스키마 이름 정규화 (Oracle 은 대소문자 무시 → 대문자)
 fn norm(kind: DatabaseKind, name: &str) -> String {
     let t = name.trim();
@@ -168,6 +162,12 @@ pub async fn resolve_targets(state: &AppState, kind: DatabaseKind, url: &str) ->
     Ok(dedup_norm(kind, provider.get_schemas(&db).await?))
 }
 
+impl From<ColumnMeta> for CachedColumn {
+    fn from(c: ColumnMeta) -> Self {
+        Self { name: c.name, type_name: c.raw_type_name, is_pk: c.is_primary_key, nullable: c.is_nullable }
+    }
+}
+
 fn convert(tables: Vec<TableMeta>) -> Vec<CachedTable> {
     let mut out: Vec<CachedTable> = tables
         .into_iter()
@@ -175,16 +175,7 @@ fn convert(tables: Vec<TableMeta>) -> Vec<CachedTable> {
             name: t.name,
             schema: t.schema,
             is_view: t.is_view,
-            columns: t
-                .columns
-                .into_iter()
-                .map(|c| CachedColumn {
-                    name: c.name,
-                    type_name: c.raw_type_name,
-                    is_pk: c.is_primary_key,
-                    nullable: c.is_nullable,
-                })
-                .collect(),
+            columns: t.columns.into_iter().map(CachedColumn::from).collect(),
         })
         .collect();
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
@@ -259,6 +250,14 @@ pub async fn refresh_schema(state: &AppState, kind: DatabaseKind, url: &str, sch
     conn.loading.remove(&schema);
 
     let previous = conn.schemas.get(&schema).cloned();
+    // 실패: 이전 내용은 유지하고 오류만 기록한다
+    let failed = |error: String| SchemaEntry {
+        tables: previous.as_ref().map(|p| p.tables.clone()).unwrap_or_default(),
+        routines: previous.as_ref().and_then(|p| p.routines.clone()),
+        synonyms: previous.as_ref().and_then(|p| p.synonyms.clone()),
+        loaded_at_ms: previous.as_ref().map(|p| p.loaded_at_ms).unwrap_or(0),
+        error: Some(error),
+    };
     let entry = match loaded {
         Ok(Ok((tables, routines, synonyms))) => {
             let mut errors = Vec::new();
@@ -279,20 +278,8 @@ pub async fn refresh_schema(state: &AppState, kind: DatabaseKind, url: &str, sch
             let error = (!errors.is_empty()).then(|| errors.join("; "));
             SchemaEntry { tables: convert(tables), routines, synonyms, loaded_at_ms: now_ms(), error }
         }
-        Ok(Err(e)) => SchemaEntry {
-            tables: previous.as_ref().map(|p| p.tables.clone()).unwrap_or_default(),
-            routines: previous.as_ref().and_then(|p| p.routines.clone()),
-            synonyms: previous.as_ref().and_then(|p| p.synonyms.clone()),
-            loaded_at_ms: previous.as_ref().map(|p| p.loaded_at_ms).unwrap_or(0),
-            error: Some(e.to_string()),
-        },
-        Err(_) => SchemaEntry {
-            tables: previous.as_ref().map(|p| p.tables.clone()).unwrap_or_default(),
-            routines: previous.as_ref().and_then(|p| p.routines.clone()),
-            synonyms: previous.as_ref().and_then(|p| p.synonyms.clone()),
-            loaded_at_ms: previous.as_ref().map(|p| p.loaded_at_ms).unwrap_or(0),
-            error: Some(format!("timeout ({}s)", LOAD_TIMEOUT.as_secs())),
-        },
+        Ok(Err(e)) => failed(e.to_string()),
+        Err(_) => failed(format!("timeout ({}s)", LOAD_TIMEOUT.as_secs())),
     };
     conn.schemas.insert(schema, entry.clone());
     drop(store);
@@ -806,11 +793,11 @@ async fn refresh_table(
         let pks = if is_view || cols.is_empty() { vec![] } else { provider.get_primary_keys(&schema, name).await.unwrap_or_default() };
         Ok(cols
             .into_iter()
-            .map(|c| CachedColumn {
-                is_pk: c.is_primary_key || pks.iter().any(|p| p == &c.name),
-                name: c.name,
-                type_name: c.raw_type_name,
-                nullable: c.is_nullable,
+            .map(|c| {
+                let pk = pks.iter().any(|p| p == &c.name);
+                let mut col = CachedColumn::from(c);
+                col.is_pk |= pk;
+                col
             })
             .collect::<Vec<_>>())
     })
@@ -980,13 +967,7 @@ pub async fn schema_columns(State(state): State<AppState>, Json(req): Json<Colum
         provider.get_columns(&req.schema, &req.table).await
     };
     match tokio::time::timeout(Duration::from_secs(10), work).await {
-        Ok(Ok(cols)) => Json(ColumnsResponse {
-            columns: cols
-                .into_iter()
-                .map(|c| CachedColumn { name: c.name, type_name: c.raw_type_name, is_pk: c.is_primary_key, nullable: c.is_nullable })
-                .collect(),
-            error: None,
-        }),
+        Ok(Ok(cols)) => Json(ColumnsResponse { columns: cols.into_iter().map(CachedColumn::from).collect(), error: None }),
         Ok(Err(e)) => Json(ColumnsResponse { columns: vec![], error: Some(e.to_string()) }),
         Err(_) => Json(ColumnsResponse { columns: vec![], error: Some("timeout (10s)".to_string()) }),
     }

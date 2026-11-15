@@ -195,8 +195,8 @@ fn write_tok(t: &Token, out: &mut String, binds: &mut Vec<String>) {
     out.push_str(if t.ws.is_empty() { "" } else { " " });
     // `?`·`$1`·`:name` 은 sqlparser 가 자리표시자로 이해하지만, 나머지 형태는 바꿔 넣는다
     let plain = t.text == "?"
-        || t.text.strip_prefix('$').map_or(false, |r| r.chars().all(|c| c.is_ascii_digit()))
-        || t.text.strip_prefix(':').map_or(false, |r| r.chars().all(|c| c.is_alphanumeric() || c == '_'));
+        || t.text.strip_prefix('$').is_some_and(|r| r.chars().all(|c| c.is_ascii_digit()))
+        || t.text.strip_prefix(':').is_some_and(|r| r.chars().all(|c| c.is_alphanumeric() || c == '_'));
     if t.kind == Kind::Bind && !plain {
         out.push_str(&format!("{BIND_MARK}{}", binds.len()));
         binds.push(t.text.clone());
@@ -279,7 +279,7 @@ fn is_query(nodes: &[Node]) -> bool {
     nodes
         .iter()
         .find(|n| !is_comment(n))
-        .map_or(false, |n| is_word(n, "SELECT") || is_word(n, "WITH"))
+        .is_some_and(|n| is_word(n, "SELECT") || is_word(n, "WITH"))
 }
 
 /// 최상위 쉼표로 나눈다.
@@ -861,25 +861,24 @@ impl Fmt<'_> {
     fn select_clause(&self, header: &str, body: &[Node], base: usize) -> Vec<String> {
         let mut head = header.to_string();
         let mut i = 0;
-        loop {
-            let Some(n) = body.get(i) else { break };
+        while let Some(n) = body.get(i) {
             let u = word_upper(n).unwrap_or_default();
             if is_comment(n) && matches!(n, Node::Tok(t) if t.kind == Kind::BlockComment) {
                 head = format!("{head} {}", self.inline(&body[i..=i]));
                 i += 1;
             } else if matches!(u.as_str(), "DISTINCT" | "ALL" | "UNIQUE" | "SQL_CALC_FOUND_ROWS" | "SQL_NO_CACHE" | "STRAIGHT_JOIN") {
                 let mut j = i + 1;
-                if u == "DISTINCT" && body.get(j).map_or(false, |x| is_word(x, "ON")) && matches!(body.get(j + 1), Some(Node::Group(_))) {
+                if u == "DISTINCT" && body.get(j).is_some_and(|x| is_word(x, "ON")) && matches!(body.get(j + 1), Some(Node::Group(_))) {
                     j += 2;
                 }
                 head = format!("{head} {}", self.inline(&body[i..j]));
                 i = j;
             } else if u == "TOP" {
                 let mut j = (i + 2).min(body.len());
-                if body.get(j).map_or(false, |x| is_word(x, "PERCENT")) {
+                if body.get(j).is_some_and(|x| is_word(x, "PERCENT")) {
                     j += 1;
                 }
-                if body.get(j).map_or(false, |x| is_word(x, "WITH")) && body.get(j + 1).map_or(false, |x| is_word(x, "TIES")) {
+                if body.get(j).is_some_and(|x| is_word(x, "WITH")) && body.get(j + 1).is_some_and(|x| is_word(x, "TIES")) {
                     j += 2;
                 }
                 head = format!("{head} {}", self.inline(&body[i..j]));
@@ -1228,7 +1227,7 @@ fn match_clause(nodes: &[Node], i: usize, prev_key: Option<&str>, stmt: &str) ->
         "WHERE" | "HAVING" | "LIMIT" | "OFFSET" | "FETCH" | "RETURNING" | "SET" => one(&w0),
         "FOR" if prev_word.as_deref() != Some("VALUE") => one("FOR"),
         "INTO" if prev_key == Some("SELECT") => one("INTO"),
-        "VALUES" if prev_key.map_or(false, |k| k.starts_with("INSERT")) => one("VALUES"),
+        "VALUES" if prev_key.is_some_and(|k| k.starts_with("INSERT")) => one("VALUES"),
         "GROUP" | "ORDER" | "CONNECT" if is(1, "BY") => Some((2, format!("{w0} BY"))),
         "START" if is(1, "WITH") => Some((2, "START WITH".into())),
         "UNION" | "INTERSECT" | "EXCEPT" | "MINUS" => {

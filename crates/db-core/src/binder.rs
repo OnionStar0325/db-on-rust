@@ -117,6 +117,7 @@ impl VariableBinder {
     /// - 빈 문자열 / "null" → NULL
     /// - 숫자 → 숫자 리터럴
     /// - 그 외 → 작은따옴표 이스케이프된 문자열 (MSSQL은 N'' 접두)
+    ///
     /// 값이 없는 변수는 원본 그대로 둔다.
     pub fn inline_literals(
         &self,

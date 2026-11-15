@@ -6,6 +6,7 @@ pub mod pool;
 pub mod postgres;
 pub mod sqlite;
 pub mod tx_session;
+mod util;
 
 pub use factory::{
     alters_session, execute_first_chunk, execute_first_chunk_pooled, DriverFactory, ExecutionOutcome, ParallelQueryExecutor,

@@ -19,8 +19,6 @@ export const ko = {
   'sidebar.activeDataSource': 'Active Data Source',
 
   // 에디터
-  'editor.newConsole': '새 쿼리 콘솔 열기',
-  'editor.connectionTitle': '연결: {name}',
   'editor.run': '실행',
   'editor.running': '실행 중...',
   'editor.runTitle': '쿼리 실행 ({key})',
@@ -28,8 +26,6 @@ export const ko = {
   'editor.formatTitle': 'SQL 포맷팅 ({key})',
   'editor.variables': '변수 바인딩',
   'editor.variablesTitle': '바인딩 변수 추출 및 입력 (:var, $var, #{var})',
-  'editor.multiDb': '멀티 DB 동시실행',
-  'editor.multiDbTitle': '다중 DB 동시 쿼리 실행',
   'editor.schema': 'Schema',
   'editor.dismissError': '오류 지우기',
   'editor.tx': 'Tx',
@@ -87,7 +83,6 @@ export const ko = {
   'export.saved': '{n}행을 저장했습니다.\n{path}',
   'export.failed': '내보내기 실패',
   'status.eol': '에디터 줄바꿈 방식',
-  'bottom.consoleQuery': '[QUERY] {ms}ms 소요, {rows}개 행 반환.',
   'bottom.consoleGrid': '[GRID] 로컬 트랜잭션 버퍼에서 {n}개 셀이 수정되었습니다. Apply를 눌러 SQL을 생성하세요.',
 
   // 우측 인스펙터
@@ -150,18 +145,12 @@ export const ko = {
   'multi.editTargets': '대상 변경',
   'multi.editTargetsTitle': '이 멀티 탭에서 실행할 대상 DB를 바꿉니다',
   'multi.explainUnsupported': '멀티 탭에서는 Explain Plan을 실행할 수 없습니다.',
-  'multi.emptySql': '-- SQL이 비어 있습니다.',
   'multi.pickTargets': '대상 커넥션 선택:',
-  'multi.run': '선택한 {n}개 DB 동시 실행',
 
   // JSON 모달
-  'json.title': 'JSON VIEW',
 
   // App 메시지
   'app.noVariables': '감지된 바인딩 변수가 없습니다. (:var, $var, #{var} 지원)',
-  'app.queryFailed': '쿼리 실행 실패: {error}',
-  'app.multiDone': '멀티 DB 동시 쿼리 완료! 총 {n}개 대상 DB 결과 수집됨.',
-  'app.applyDone': '데이터베이스에 성공적으로 커밋되었습니다!',
 
   // Connection Manager
   'ds.title': 'Connection Manager',
@@ -268,9 +257,6 @@ export const ko = {
   'app.confirmDml': '[{env}] 환경에서 변경 쿼리를 실행합니다. 계속할까요?\n\n{sql}',
   'app.confirmNoWhere': 'WHERE 절이 없는 UPDATE/DELETE 입니다. 모든 행이 변경될 수 있습니다. 계속할까요?\n\n{sql}',
   'app.explainUnsupported': '이 DB는 Explain 실행을 지원하지 않습니다.',
-  'app.scriptFailed': '스크립트 {i}/{n}번째 문장 실패: {error}',
-  'app.scriptDone': '스크립트 실행 완료: {n}개 문장',
-  'app.cancelled': '실행이 취소되었습니다.',
 
   'grid.menu': '컬럼 메뉴',
   'grid.resizeHint': '드래그: 너비 조절 / 더블클릭: 자동 맞춤',

@@ -208,7 +208,7 @@ fn build_export(state: &AppState, include_passwords: bool) -> serde_json::Value 
     serde_json::json!({
         "format": EXPORT_FORMAT,
         "version": 1,
-        "exported_at_ms": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0),
+        "exported_at_ms": crate::store::now_ms(),
         "includes_passwords": include_passwords,
         "connections": entries,
     })

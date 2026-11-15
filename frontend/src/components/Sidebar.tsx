@@ -30,6 +30,7 @@ import { ConnState, ConnectionProfile } from '../types';
 import { useI18n } from '../i18n';
 import { dbKindFromUrl } from '../utils/dbKind';
 import { buildSections, flattenSections } from '../utils/groups';
+import { postJson } from '../utils/api';
 
 interface SidebarProps {
   connections: ConnectionProfile[];
@@ -332,11 +333,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const tree = key ? trees[key] : undefined;
 
   const post = async <T,>(path: string, body: unknown): Promise<T> => {
-    const res = await fetch(path, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
+    const res = await postJson(path, body);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();
   };
@@ -663,22 +660,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   };
 
+  /** 폴더(tables/views/procedures/synonyms) 머리글: 펼침 화살표, 폴더 아이콘, "이름 (개수)" */
+  const folderHeader = (folderId: string, label: string, icon: string, count: number, sch: TreeSchema) => (
+    <div
+      onClick={() => toggle(folderId)}
+      onContextMenu={(e) => folderMenu(e, label, sch)}
+      className="flex items-center space-x-1 px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer text-jb-muted hover:text-jb-text"
+    >
+      {isOpen(folderId, true) ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
+      <Folder className={`w-3.5 h-3.5 shrink-0 ${icon}`} />
+      <span className="truncate">
+        {label} ({count})
+      </span>
+    </div>
+  );
+
   const renderFolder = (folderId: string, label: string, icon: string, all: TreeTable[], sch: TreeSchema) => {
     const tables = all.filter((x) => hit(x.name));
     if (tables.length === 0) return null;
     return (
       <div>
-        <div
-          onClick={() => toggle(folderId)}
-          onContextMenu={(e) => folderMenu(e, label, sch)}
-          className="flex items-center space-x-1 px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer text-jb-muted hover:text-jb-text"
-        >
-          {isOpen(folderId, true) ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
-          <Folder className={`w-3.5 h-3.5 shrink-0 ${icon}`} />
-          <span className="truncate">
-            {label} ({tables.length})
-          </span>
-        </div>
+        {folderHeader(folderId, label, icon, tables.length, sch)}
         {isOpen(folderId, true) && (
           <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">{tables.map((tbl) => renderTable(tbl, sch))}</div>
         )}
@@ -691,17 +693,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (routines.length === 0) return null;
     return (
       <div>
-        <div
-          onClick={() => toggle(folderId)}
-          onContextMenu={(e) => folderMenu(e, t('tree.routines'), sch)}
-          className="flex items-center space-x-1 px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer text-jb-muted hover:text-jb-text"
-        >
-          {isOpen(folderId, true) ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
-          <Folder className="w-3.5 h-3.5 shrink-0 text-orange-400/80" />
-          <span className="truncate">
-            {t('tree.routines')} ({routines.length})
-          </span>
-        </div>
+        {folderHeader(folderId, t('tree.routines'), 'text-orange-400/80', routines.length, sch)}
         {isOpen(folderId, true) && (
           <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">
             {routines.map((r) => {
@@ -779,17 +771,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (synonyms.length === 0) return null;
     return (
       <div>
-        <div
-          onClick={() => toggle(folderId)}
-          onContextMenu={(e) => folderMenu(e, t('tree.synonyms'), sch)}
-          className="flex items-center space-x-1 px-1.5 py-0.5 hover:bg-jb-hover rounded cursor-pointer text-jb-muted hover:text-jb-text"
-        >
-          {isOpen(folderId, true) ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
-          <Folder className="w-3.5 h-3.5 shrink-0 text-teal-400/80" />
-          <span className="truncate">
-            {t('tree.synonyms')} ({synonyms.length})
-          </span>
-        </div>
+        {folderHeader(folderId, t('tree.synonyms'), 'text-teal-400/80', synonyms.length, sch)}
         {isOpen(folderId, true) && (
           <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">
             {synonyms.map((s) => {

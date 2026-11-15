@@ -30,14 +30,14 @@ pub(crate) fn attach(tokens: Vec<Token>) -> Vec<Token> {
 
     for mut t in tokens {
         // 바로 앞 출력 토큰이 주석을 받을 수 있는지 (사이에 다른 주석이 끼면 순서가 바뀌므로 안 됨)
-        let prev_holds = out.last().map_or(false, |p| can_trail(p.kind));
+        let prev_holds = out.last().is_some_and(|p| can_trail(p.kind));
 
         if t.kind == Kind::BlockComment {
             let in_statement = out
                 .iter()
                 .rev()
                 .find(|x| !matches!(x.kind, Kind::LineComment | Kind::BlockComment))
-                .map_or(false, |x| x.kind != Kind::Semi);
+                .is_some_and(|x| x.kind != Kind::Semi);
             if !in_statement {
                 out.push(t);
             } else if pending.is_empty() && prev_holds && !t.ws.contains('\n') {
@@ -58,7 +58,7 @@ pub(crate) fn attach(tokens: Vec<Token>) -> Vec<Token> {
         }
         out.push(t);
     }
-    let prev_holds = out.last().map_or(false, |p| can_trail(p.kind));
+    let prev_holds = out.last().is_some_and(|p| can_trail(p.kind));
     flush(&mut out, &mut pending, prev_holds);
     out
 }

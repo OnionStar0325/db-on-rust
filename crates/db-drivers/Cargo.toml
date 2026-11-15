@@ -14,11 +14,8 @@ tokio = { workspace = true }
 tokio-util = { workspace = true }
 async-trait = { workspace = true }
 futures = { workspace = true }
-serde = { workspace = true }
 serde_json = { workspace = true }
-thiserror = { workspace = true }
 chrono = { workspace = true }
-bb8 = "0.9"
 
 # SQLite 네이티브 (외부 의존성 없는 bundled 모드)
 rusqlite = { version = "0.33", features = ["bundled", "chrono", "serde_json"] }

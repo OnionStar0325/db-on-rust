@@ -1,5 +1,6 @@
 import { DataValue } from '../types';
 import { rawOf, textOf } from './dataValue';
+import { postJson } from './api';
 
 export type ExportFormat = 'csv' | 'json';
 
@@ -53,11 +54,7 @@ export type SaveExt = ExportFormat | 'md';
 /** 텍스트 파일 저장. 저장 위치 규칙은 saveExport 와 같다 */
 export const saveTextFile = async (name: string, format: SaveExt, content: string): Promise<string | null> => {
   if (await isDesktop()) {
-    const res = await fetch('/api/export/save-file', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, ext: format, content }),
-    });
+    const res = await postJson('/api/export/save-file', { name, ext: format, content });
     if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
     return ((await res.json()) as { path: string }).path;
   }

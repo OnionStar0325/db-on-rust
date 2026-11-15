@@ -40,7 +40,6 @@ regex = "1.11"
 sqlparser = { version = "0.55", features = ["visitor"] }
 thiserror = "2.0"
 chrono = { version = "0.4", features = ["serde"] }
-uuid = { version = "1.11", features = ["v4", "serde"] }
 
 # 내부 크레이트
 db-core = { path = "crates/db-core" }
