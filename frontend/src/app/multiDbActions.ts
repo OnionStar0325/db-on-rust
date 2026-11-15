@@ -1,0 +1,198 @@
+import { multiSessionId } from '../tabs/tabs';
+import type { ConnectionProfile, MultiDbResult, QueryResult } from '../types';
+import { dbTimeOf } from '../types';
+import { postJson } from '../utils/api';
+import { dbKindFromUrl } from '../utils/dbKind';
+import { isMutating, isUnboundedWrite, splitOptionsFor, splitStatements, statementAtOffset } from '../utils/sqlStatements';
+import { preview, txModeOf } from './helpers';
+import type { RunMode } from './helpers';
+import type { AppState } from './state';
+import type { TxActions } from './txActions';
+
+// ---- 멀티 DB 탭: 대상 DB 들에 같은 SQL 을 병렬로 실행한다 (자동 커밋, 커넥션 풀 사용)
+export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPending' | 'txRequest'>) {
+  const {
+    t, message, settings, tabs, setTabs, activeTabId, isRunning, setIsRunning, abortRef, selectionRef, sqlRef,
+    multiTargetsOf, setTargetPickerOpen, setMultiRun, setCacheVersion, log, setMultiPending, txRequest,
+  } = s;
+
+  const handleRunMultiDb = async (mode: RunMode) => {
+    if (isRunning) return;
+    const tab = tabs.find((x) => x.id === activeTabId);
+    if (mode === 'explain') {
+      message.warning(t('multi.explainUnsupported'));
+      return;
+    }
+    const targets = multiTargetsOf(tab);
+    if (targets.length === 0) {
+      message.warning(t('multi.noTargets'));
+      setTargetPickerOpen(true);
+      return;
+    }
+    const { selectedText } = selectionRef.current;
+    const text = selectedText.trim()
+      ? selectedText
+      : mode === 'script'
+        ? sqlRef.current
+        : statementAtOffset(sqlRef.current, selectionRef.current.offset, splitOptionsFor(dbKindFromUrl(targets[0].connection_url)))?.text ?? '';
+    if (!text.trim()) {
+      message.warning(t('app.nothingToRun'));
+      return;
+    }
+
+    // 대상별 실행 문장 (스크립트는 대상 DB 의 문법으로 나눈다)
+    const plans = targets.map((c) => ({
+      c,
+      statements: mode === 'script' ? splitStatements(text, splitOptionsFor(dbKindFromUrl(c.connection_url))).map((s) => s.text) : [text],
+    }));
+
+    // 위험 쿼리 확인: WHERE 없는 UPDATE/DELETE, 확인이 필요한 환경(운영 등)의 DML
+    const allStatements = [...new Set(plans.flatMap((p) => p.statements))];
+    if (settings.exec.warnNoWhere) {
+      for (const st of allStatements) {
+        if (isUnboundedWrite(st) && !window.confirm(t('app.confirmNoWhere', { sql: preview(st) }))) return;
+      }
+    }
+    if (settings.exec.confirmDml) {
+      const guarded = plans.filter((p) => p.c.environment.require_confirmation_for_dml && p.statements.some(isMutating));
+      if (guarded.length > 0) {
+        const env = guarded
+          .map((p) => `${p.c.name} (${typeof p.c.environment.level === 'string' ? p.c.environment.level : p.c.environment.level.custom})`)
+          .join(', ');
+        const st = guarded[0].statements.find(isMutating) ?? text;
+        if (!window.confirm(t('app.confirmDml', { env, sql: preview(st) }))) return;
+      }
+    }
+
+    // 수동 커밋: 대상마다 전용 세션에서 실행한다 (서버 세션은 접속 하나에만 묶이므로 대상별로 따로 요청)
+    const manual = !!tab && txModeOf(tab, null) === 'manual';
+    const tabId = activeTabId;
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setIsRunning(true);
+    type Outcome = {
+      target_id: string;
+      success: boolean;
+      data?: QueryResult | null;
+      error?: string | null;
+      executed_sql?: string;
+      tx_pending?: boolean | null;
+    };
+    const post = (body: unknown) =>
+      postJson('/api/query/execute', body, controller.signal);
+    const targetDto = (c: ConnectionProfile, sql: string) => ({
+      id: c.id,
+      kind: dbKindFromUrl(c.connection_url),
+      connection_url: c.connection_url,
+      sql,
+    });
+    /** 한 차례 실행: 대상 ID 별 응답 (HTTP 오류면 error 만 채운다) */
+    const runBatch = async (batch: { c: ConnectionProfile; sql: string }[]): Promise<Map<string, Outcome>> => {
+      const out = new Map<string, Outcome>();
+      const fail = (id: string, error: string): Outcome => ({ target_id: id, success: false, error });
+      if (manual) {
+        await Promise.all(
+          batch.map(async ({ c, sql }) => {
+            const res = await post({ targets: [targetDto(c, sql)], tx_session: multiSessionId(tabId, c.id) });
+            const o: Outcome | undefined = res.ok ? (await res.json()).outcomes?.[0] : undefined;
+            out.set(c.id, o ? { ...o, target_id: c.id } : fail(c.id, res.ok ? t('ds.errUnknown') : `HTTP ${res.status}`));
+          }),
+        );
+        const pending = Object.fromEntries(
+          [...out.values()].filter((o) => typeof o.tx_pending === 'boolean').map((o) => [o.target_id, !!o.tx_pending]),
+        );
+        if (Object.keys(pending).length > 0) setMultiPending(tabId, pending);
+        return out;
+      }
+      const res = await post({ targets: batch.map(({ c, sql }) => targetDto(c, sql)) });
+      const outcomes: Outcome[] = res.ok ? (await res.json()).outcomes ?? [] : [];
+      for (const { c } of batch) {
+        out.set(c.id, outcomes.find((x) => x.target_id === c.id) ?? fail(c.id, res.ok ? t('ds.errUnknown') : `HTTP ${res.status}`));
+      }
+      return out;
+    };
+    // 대상별 마지막 결과 (실행하지 못한 대상은 실패)
+    const final = new Map<string, { data: QueryResult | null; error: string | null }>();
+    const ddlDone = new Set<string>();
+    try {
+      const rounds = Math.max(...plans.map((p) => p.statements.length));
+      const stopped = new Set<string>();
+      for (let i = 0; i < rounds; i++) {
+        const batch = plans.filter((p) => i < p.statements.length && !stopped.has(p.c.id));
+        if (batch.length === 0) break;
+        const outcomes = await runBatch(batch.map((p) => ({ c: p.c, sql: p.statements[i] })));
+        for (const p of batch) {
+          const o = outcomes.get(p.c.id);
+          const ok = !!o?.success && !!o.data;
+          const executed = `-- [${p.c.name}]\n${o?.executed_sql ?? p.statements[i]}`;
+          if (ok) {
+            final.set(p.c.id, { data: o!.data!, error: null });
+            log({ kind: 'query', sql: executed, ms: dbTimeOf(o!.data!), rows: o!.data!.total_rows, affected: o!.data!.affected_rows });
+            if (/^\s*(create|alter|drop|truncate|rename|comment)\b/i.test(p.statements[i])) ddlDone.add(p.c.id);
+          } else {
+            const error = o?.error ?? t('ds.errUnknown');
+            final.set(p.c.id, { data: null, error });
+            log({ kind: 'error', sql: executed, error });
+            if (mode !== 'script' || settings.exec.scriptStopOnError) stopped.add(p.c.id);
+          }
+        }
+      }
+
+      // 대상 순서대로 (결과가 없는 대상은 실패로 표시)
+      const results: MultiDbResult[] = targets.map((c) => {
+        const r = final.get(c.id);
+        return {
+          connectionId: c.id,
+          connectionName: c.name,
+          color: c.environment.primary_color,
+          success: !!r?.data,
+          data: r?.data ?? null,
+          error: r?.data ? null : r?.error ?? t('ds.errUnknown'),
+        };
+      });
+      setMultiRun({ sql: text, time: new Date().toLocaleTimeString(), results });
+
+      // DDL 이면 성공한 대상의 캐시를 갱신 (공용 캐시를 쓰는 대상은 그 공용 영역이 갱신된다)
+      if (ddlDone.size > 0) {
+        Promise.all(
+          targets
+            .filter((c) => ddlDone.has(c.id))
+            .map((c) =>
+              postJson('/api/cache/refresh', { kind: dbKindFromUrl(c.connection_url), connection_url: c.connection_url }).catch(() => undefined),
+            ),
+        ).then(() => setCacheVersion((v) => v + 1));
+      }
+    } catch (err) {
+      // 사용자가 취소한 경우(AbortError)는 조용히 종료
+      if ((err as { name?: string })?.name !== 'AbortError') message.error(t('app.queryFailedTitle'), String(err));
+    } finally {
+      setIsRunning(false);
+      abortRef.current = null;
+    }
+  };
+
+  // 멀티 DB 탭의 대상 변경. 커밋하지 않은 변경이 있으면 막는다 (먼저 커밋/롤백)
+  const editMultiTargets = () => {
+    if (tabs.find((x) => x.id === activeTabId)?.txPending) {
+      message.warning(t('multi.pendingBlocksTargets'));
+      return;
+    }
+    setTargetPickerOpen(true);
+  };
+  const setMultiTargets = (ids: string[]) => {
+    const tab = tabs.find((x) => x.id === activeTabId);
+    if (!tab) return;
+    if (tab.txPending) {
+      message.warning(t('multi.pendingBlocksTargets'));
+      return;
+    }
+    // 빠진 대상의 수동 커밋 세션은 닫는다 (대기 변경이 없으므로 잃는 것이 없다)
+    for (const c of tab.multiTargets.filter((c) => !ids.includes(c))) void txRequest('close', { session_id: multiSessionId(tab.id, c) });
+    setTabs((prev) => prev.map((x) => (x.id === tab.id ? { ...x, multiTargets: ids, multiTxPending: {} } : x)));
+  };
+
+  return { handleRunMultiDb, editMultiTargets, setMultiTargets };
+}
+
+export type MultiDbActions = ReturnType<typeof createMultiDbActions>;

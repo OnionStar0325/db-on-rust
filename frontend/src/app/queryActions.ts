@@ -1,0 +1,298 @@
+import type { RunError } from '../tabs/tabs';
+import type { DatabaseKind, QueryResult } from '../types';
+import { dbTimeOf } from '../types';
+import { postJson } from '../utils/api';
+import { dbKindFromUrl } from '../utils/dbKind';
+import { fitSelection } from '../utils/formatSelection';
+import { isMutating, isUnboundedWrite, splitOptionsFor, splitStatements, statementAtOffset } from '../utils/sqlStatements';
+import type { CursorActions } from './cursorActions';
+import { explainPlan, preview, txModeOf } from './helpers';
+import type { RunMode } from './helpers';
+import type { MultiDbActions } from './multiDbActions';
+import type { AppState } from './state';
+import type { TxActions } from './txActions';
+
+/** 에디터의 SQL 을 다루는 동작: 포맷, 변수 추출, 실행(문장/스크립트/Explain), 취소 */
+export function createQueryActions(
+  s: AppState & Pick<CursorActions, 'closeCursor'> & Pick<TxActions, 'setTabTx'> & Pick<MultiDbActions, 'handleRunMultiDb'>,
+) {
+  const {
+    t, message, settings, tabs, setTabs, activeTabId, currentConnection, sqlRef, selectionRef, replaceSql, replaceSqlRange,
+    pendingRun, abortRef, lastRun, isRunning, setIsRunning, setResultSeq, log, setVariableModal, setCacheVersion,
+    fetchInfo, setFetchInfo, setQueryResult, setGridContext, setSelectedCellData, setDirtyCells, setNewRows, setDeletedRows,
+    setApplySql, setApplyError, closeCursor, setTabTx, handleRunMultiDb,
+  } = s;
+
+  // SQL 포맷팅. 선택 영역이 있으면 그 영역만 포맷팅한다
+  const handleFormat = async () => {
+    const full = sqlRef.current;
+    const { selectedText, start, end } = selectionRef.current;
+    const ranged =
+      !!selectedText.trim() && start !== undefined && end !== undefined && full.slice(start, end) === selectedText;
+    try {
+      const res = await postJson('/api/query/format', {
+        sql: ranged ? selectedText : full,
+        kind: currentConnection ? dbKindFromUrl(currentConnection.connection_url) : undefined,
+        mode: settings.editor.formatMode,
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      // 응답을 기다리는 동안 내용이 바뀌었으면 엉뚱한 곳을 덮어쓰지 않도록 버린다
+      if (sqlRef.current !== full) return;
+      if (ranged) {
+        replaceSqlRange(start!, end!, fitSelection(full, start!, selectedText, data.formatted));
+      } else {
+        replaceSql(data.formatted);
+      }
+    } catch (err) {
+      console.error('Format failed:', err);
+    }
+  };
+
+  // 변수 바인딩 추출 확인
+  const handleCheckVariables = async () => {
+    try {
+      const res = await postJson('/api/variables/extract', { sql: sqlRef.current });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.variables && data.variables.length > 0) {
+          setVariableModal({ isOpen: true, variables: data.variables });
+        } else {
+          message.info(t('app.noVariables'));
+        }
+      }
+    } catch (err) {
+      console.error('Extract variables failed:', err);
+    }
+  };
+
+  // ---- 쿼리 실행 (DataGrip 방식): 선택 영역 > 커서가 있는 문장 / 스크립트 전체 / Explain
+  const resolveRunText = (mode: RunMode): string => {
+    const { selectedText, offset } = selectionRef.current;
+    const sql = sqlRef.current;
+    if (selectedText.trim()) return selectedText;
+    if (mode === 'script') return sql;
+    const kind = currentConnection ? dbKindFromUrl(currentConnection.connection_url) : null;
+    return statementAtOffset(sql, offset, splitOptionsFor(kind))?.text ?? '';
+  };
+
+  const handleRun = async (mode: RunMode = 'statement') => {
+    // 멀티 DB 탭은 대상 DB 들에 실행한다
+    if (tabs.find((x) => x.id === activeTabId)?.kind === 'multi') {
+      await handleRunMultiDb(mode);
+      return;
+    }
+    if (!currentConnection || isRunning) return;
+    const text = resolveRunText(mode);
+    if (!text.trim()) {
+      message.warning(t('app.nothingToRun'));
+      return;
+    }
+    if (mode === 'explain' && !explainPlan(dbKindFromUrl(currentConnection.connection_url), text)) {
+      message.warning(t('app.explainUnsupported'));
+      return;
+    }
+
+    // 변수 바인딩 감지 시 모달 (입력 후 같은 실행을 이어서 수행)
+    try {
+      const varRes = await postJson('/api/variables/extract', { sql: text });
+      if (varRes.ok) {
+        const varData = await varRes.json();
+        if (varData.variables && varData.variables.length > 0) {
+          pendingRun.current = { mode, text };
+          setVariableModal({ isOpen: true, variables: varData.variables });
+          return;
+        }
+      }
+    } catch {
+      // 변수 검출 실패 시 그대로 실행
+    }
+
+    await runResolved(mode, text, {});
+  };
+
+  /** 실행한 텍스트의 문서 내 시작 오프셋: 선택 영역 > 커서가 있는 문장 > 처음 나오는 위치. 없으면 null */
+  const locateRunText = (text: string, kind: DatabaseKind): number | null => {
+    const doc = sqlRef.current;
+    const { start, end, offset } = selectionRef.current;
+    if (start !== undefined && end !== undefined && doc.slice(start, end) === text) return start;
+    const at = statementAtOffset(doc, offset, splitOptionsFor(kind));
+    if (at && at.text === text) return at.start;
+    const i = doc.indexOf(text);
+    return i >= 0 ? i : null;
+  };
+  /** 앞쪽 공백 길이 (선택 영역이 공백/줄바꿈으로 시작하면 실제 문장 시작에 표시) */
+  const leadingSpace = (s: string) => s.length - s.trimStart().length;
+
+  // variables: 변수 바인딩 모달에서 입력한 값 (변수명 → 값)
+  const runResolved = async (mode: RunMode, text: string, variables: Record<string, string>) => {
+    if (!currentConnection) return;
+    const kind: DatabaseKind = dbKindFromUrl(currentConnection.connection_url);
+
+    const split = mode === 'script' ? splitStatements(text, splitOptionsFor(kind)) : null;
+    const statements = split
+      ? split.map((s) => s.text)
+      : mode === 'explain'
+        ? [explainPlan(kind, text)?.main ?? text]
+        : [text];
+    // 오류 마킹 위치: 실행한 텍스트가 문서의 어디서 시작하는지 (찾지 못하면 표시하지 않는다)
+    const runBase = locateRunText(text, kind);
+    const offsetOf = (i: number): number | undefined =>
+      runBase === null ? undefined : runBase + (split ? split[i].start : leadingSpace(text));
+    const explainPre = mode === 'explain' ? explainPlan(kind, text)?.pre ?? [] : [];
+    if (statements.length === 0) return;
+
+    // 위험 쿼리 확인 (운영 환경 DML, WHERE 없는 UPDATE/DELETE)
+    if (mode !== 'explain') {
+      const env = currentConnection.environment;
+      const envName = typeof env.level === 'string' ? env.level : env.level.custom;
+      for (const st of statements) {
+        if (settings.exec.warnNoWhere && isUnboundedWrite(st) && !window.confirm(t('app.confirmNoWhere', { sql: preview(st) }))) {
+          return;
+        }
+        if (
+          settings.exec.confirmDml &&
+          env.require_confirmation_for_dml &&
+          isMutating(st) &&
+          !window.confirm(t('app.confirmDml', { env: envName, sql: preview(st) }))
+        ) {
+          return;
+        }
+      }
+    }
+
+    // 수동 커밋 모드: 이 탭의 전용 세션에서 실행한다 (커넥션 풀을 쓰지 않음)
+    const runTabId = activeTabId;
+    const runTab = tabs.find((x) => x.id === runTabId);
+    const txSession = runTab && txModeOf(runTab, currentConnection) === 'manual' ? runTabId : undefined;
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setIsRunning(true);
+    // 새 실행: 이전 실행의 오류 표시를 지운다
+    setTabRunError(runTabId, null);
+    const errors: RunError[] = [];
+
+    try {
+      let last: QueryResult | null = null;
+      let lastSql = '';
+      let lastCursor: string | null = null;
+      let ranDdl = false;
+      for (let i = 0; i < statements.length; i++) {
+        let failure: string | null = null;
+        const res = await postJson('/api/query/execute', {
+          targets: [
+            {
+              id: currentConnection.id,
+              kind,
+              connection_url: currentConnection.connection_url,
+              sql: statements[i],
+              pre_statements: explainPre,
+              variables,
+            },
+          ],
+          fetch_size: settings.exec.fetchSize > 0 ? settings.exec.fetchSize : undefined,
+          tx_session: txSession,
+        }, controller.signal);
+
+        if (!res.ok) {
+          failure = `HTTP ${res.status}`;
+        } else {
+          const first = (await res.json()).outcomes?.[0];
+          if (typeof first?.tx_pending === 'boolean') setTabTx(runTabId, { txPending: first.tx_pending });
+          const executedSql: string = first?.executed_sql ?? statements[i];
+          if (first?.success && first.data) {
+            last = first.data;
+            if (/^\s*(create|alter|drop|truncate|rename|comment)\b/i.test(statements[i])) ranDdl = true;
+            // 스크립트에서 이전 문장의 커서는 결과가 버려지므로 닫는다
+            if (lastCursor && lastCursor !== first.cursor_id) closeCursor(lastCursor);
+            lastCursor = first.cursor_id ?? null;
+            lastSql = statements[i];
+            lastRun.current = { text: statements[i], variables };
+            log({
+              kind: 'query',
+              sql: executedSql,
+              // Console Output 에는 순수 쿼리 수행 시간 (DB 동작 시간)
+              ms: dbTimeOf(first.data),
+              rows: first.data.total_rows,
+              affected: first.data.affected_rows,
+            });
+          } else {
+            failure = first?.error ?? t('ds.errUnknown');
+            log({ kind: 'error', sql: executedSql, error: failure ?? '' });
+          }
+        }
+
+        if (failure) {
+          // 팝업 대신 에디터 아래에 표시한다 (스크립트에서 계속 실행하면 오류가 쌓인다)
+          errors.push({
+            title: mode === 'script' ? t('app.scriptFailedTitle', { i: i + 1, n: statements.length }) : t('app.queryFailedTitle'),
+            detail: failure,
+            offset: offsetOf(i),
+          });
+          setTabRunError(runTabId, [...errors]);
+          if (mode !== 'script' || settings.exec.scriptStopOnError) break;
+        }
+      }
+
+      // 스키마가 바뀌었을 수 있으므로 캐시를 백그라운드로 갱신하고 트리를 다시 읽는다
+      if (ranDdl) {
+        postJson('/api/cache/refresh', { kind, connection_url: currentConnection.connection_url })
+          .then(() => setCacheVersion((v) => v + 1))
+          .catch(() => undefined);
+      }
+
+      if (last) {
+        // 이전 결과의 커서는 더 이상 필요 없다
+        if (fetchInfo.cursorId && fetchInfo.cursorId !== lastCursor) closeCursor(fetchInfo.cursorId);
+        setFetchInfo({ cursorId: lastCursor, hasMore: !!lastCursor, loading: false });
+        setQueryResult(last);
+        // 조회문(컬럼이 있는 결과)을 받으면 하단 패널을 결과 그리드로 전환한다 (콘솔을 보고 있어도)
+        if (last.columns.length > 0) setResultSeq((n) => n + 1);
+        // 새 결과: JSON View 를 비우고, 그리드가 선택을 유지하면 그 셀의 새 값으로 다시 채운다
+        setSelectedCellData(null);
+        setDirtyCells({});
+        setNewRows([]);
+        setDeletedRows(new Set());
+        setApplySql(null);
+        setApplyError(null);
+        setGridContext(null);
+        if (mode !== 'explain') loadGridContext(lastSql);
+      }
+    } catch (err) {
+      // 사용자가 취소한 경우(AbortError)는 조용히 종료
+      if ((err as { name?: string })?.name !== 'AbortError') {
+        console.error('Execute query failed:', err);
+        setTabRunError(runTabId, [...errors, { title: t('app.queryFailedTitle'), detail: String(err) }]);
+      }
+    } finally {
+      setIsRunning(false);
+      abortRef.current = null;
+    }
+  };
+
+  // 탭의 실행 오류 표시 (null = 지움)
+  const setTabRunError = (id: string, runError: RunError[] | null) =>
+    setTabs((prev) => prev.map((x) => (x.id === id && x.runError !== runError ? { ...x, runError } : x)));
+
+  const handleCancel = () => abortRef.current?.abort();
+
+  // 결과를 만든 SQL 이 단일 테이블 SELECT 인지, PK 는 무엇인지 서버에 문의
+  const loadGridContext = async (sqlText: string) => {
+    if (!currentConnection) return;
+    try {
+      const res = await postJson('/api/grid/context', {
+        sql: sqlText,
+        kind: dbKindFromUrl(currentConnection.connection_url),
+        connection_url: currentConnection.connection_url,
+      });
+      if (res.ok) setGridContext(await res.json());
+    } catch {
+      setGridContext(null);
+    }
+  };
+
+  return { handleFormat, handleCheckVariables, resolveRunText, handleRun, runResolved, setTabRunError, handleCancel, loadGridContext };
+}
+
+export type QueryActions = ReturnType<typeof createQueryActions>;

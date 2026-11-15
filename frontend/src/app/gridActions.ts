@@ -1,0 +1,228 @@
+import type { CellDiff, DataValue, RecordField, RowDiff } from '../types';
+import { postJson } from '../utils/api';
+import { valuesEqual } from '../utils/dataValue';
+import { dbKindFromUrl } from '../utils/dbKind';
+import { txModeOf } from './helpers';
+import type { QueryActions } from './queryActions';
+import type { AppState } from './state';
+import type { TxActions } from './txActions';
+
+/** 결과 그리드 편집: 셀 수정/행 추가/행 삭제를 모아 SQL 로 미리 보고(Dry-Run) DB 에 적용한다 */
+export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx'> & Pick<QueryActions, 'runResolved'>) {
+  const {
+    t, tabs, activeTabId, currentConnection, queryResult, gridContext, dirtyCells, setDirtyCells, newRows, setNewRows,
+    deletedRows, setDeletedRows, setSelectedCellData, setApplySql, setApplyError, pendingCount, editable, handleRevert,
+    isRightPanelOpen, setIsRightPanelOpen, setApplyModalOpen, lastRun, log, setTabTx, runResolved,
+  } = s;
+
+  // 그리드 셀 변경 핸들러
+  const handleCellChange = (rowIndex: number, colName: string, originalVal: DataValue, newVal: DataValue) => {
+    const key = `${rowIndex}_${colName}`;
+    const nextDirty = { ...dirtyCells };
+    if (valuesEqual(originalVal, newVal)) delete nextDirty[key]; // 원래 값으로 되돌리면 변경 대상에서 제외
+    else nextDirty[key] = { original: originalVal, current: newVal };
+    setDirtyCells(nextDirty);
+
+    // 변경된 셀을 우측 패널의 선택값으로도 동기화
+    setSelectedCellData((prev) =>
+      prev
+        ? { colName, value: newVal, record: prev.record.map((f) => (f.name === colName ? { ...f, value: newVal } : f)) }
+        : prev,
+    );
+  };
+
+  // 셀 클릭 시 우측 패널(JSON View / Script)과 실시간 연동
+  const handleSelectCell = (colName: string, value: DataValue, record: RecordField[], refresh?: boolean) => {
+    setSelectedCellData({ colName, value, record });
+    // 새 결과로 같은 셀을 다시 알린 경우에는 닫아 둔 패널을 열지 않는다
+    if (!refresh && !isRightPanelOpen) {
+      setIsRightPanelOpen(true);
+    }
+  };
+
+  // 대기 중인 변경(DELETE → UPDATE → INSERT 순)을 diff 로 변환
+  // WHERE 는 PK, PK 를 모르면 행 전체의 원본 값(Json/Bytes 제외)
+  const buildDiffs = (): { diffs: RowDiff[]; error: string | null } => {
+    if (!queryResult || !gridContext?.table) return { diffs: [], error: t('app.notEditable') };
+
+    const cols = queryResult.columns;
+    const colIndex = (name: string) => cols.findIndex((c) => c.name.toLowerCase() === name.toLowerCase());
+    const pkNames = gridContext.primary_keys.map((pk) => cols[colIndex(pk)]?.name).filter(Boolean) as string[];
+    const pkComplete = gridContext.primary_keys.length > 0 && pkNames.length === gridContext.primary_keys.length;
+    // 키 컬럼이 있는 테이블인데 결과에 일부만 있으면 행을 특정할 수 없다
+    if (gridContext.primary_keys.length > 0 && !pkComplete) {
+      return { diffs: [], error: t('grid.keyMissing', { keys: gridContext.primary_keys.filter((pk) => colIndex(pk) < 0).join(', ') }) };
+    }
+
+    const keyOf = (original: DataValue[]): Record<string, DataValue> | null => {
+      const keyCols = pkComplete
+        ? pkNames
+        : cols.filter((_, i) => original[i].type !== 'Json' && original[i].type !== 'Bytes').map((c) => c.name);
+      if (keyCols.length === 0) return null;
+      return Object.fromEntries(keyCols.map((n) => [n, original[colIndex(n)]]));
+    };
+
+    const base = { table_name: gridContext.table, schema_name: gridContext.schema ?? undefined };
+    const diffs: RowDiff[] = [];
+
+    // DELETE
+    for (const row of [...deletedRows].sort((x, y) => x - y)) {
+      const original = queryResult.rows[row]?.values;
+      if (!original) continue;
+      const pk = keyOf(original);
+      if (!pk) return { diffs: [], error: t('app.notEditable') };
+      diffs.push({ ...base, action: 'Delete', primary_keys: pk, changed_cells: [], insert_values: {} });
+    }
+
+    // UPDATE (삭제 예정 행의 수정은 무시)
+    const byRow = new Map<number, CellDiff[]>();
+    for (const [key, item] of Object.entries(dirtyCells)) {
+      const sep = key.indexOf('_'); // 행 번호는 숫자이므로 첫 '_' 이후가 컬럼명 (컬럼명에 '_' 가능)
+      const row = Number(key.slice(0, sep));
+      if (deletedRows.has(row)) continue;
+      const cells = byRow.get(row) ?? [];
+      cells.push({ column_name: key.slice(sep + 1), original_value: item.original, new_value: item.current });
+      byRow.set(row, cells);
+    }
+    for (const [row, cells] of byRow) {
+      const original = queryResult.rows[row]?.values;
+      if (!original) continue;
+      const pk = keyOf(original);
+      if (!pk) return { diffs: [], error: t('app.notEditable') };
+      diffs.push({ ...base, action: 'Update', primary_keys: pk, changed_cells: cells, insert_values: {} });
+    }
+
+    // INSERT (NULL 인 컬럼은 생략해서 DB 기본값/자동 증가가 적용되게 함)
+    for (const values of newRows) {
+      const insert: Record<string, DataValue> = {};
+      cols.forEach((c, i) => {
+        if (values[i] && values[i].type !== 'Null') insert[c.name] = values[i];
+      });
+      diffs.push({ ...base, action: 'Insert', primary_keys: {}, changed_cells: [], insert_values: insert });
+    }
+
+    return { diffs, error: null };
+  };
+
+  const callGridApply = async (diffs: RowDiff[], dryRun: boolean) => {
+    // 수동 커밋 모드: 탭의 세션 트랜잭션 안에서 실행하고 커밋하지 않는다
+    const tab = tabs.find((x) => x.id === activeTabId);
+    const txSession = !dryRun && tab && txModeOf(tab, currentConnection) === 'manual' ? tab.id : undefined;
+    const res = await postJson('/api/grid/apply', {
+      kind: dbKindFromUrl(currentConnection!.connection_url),
+      connection_url: currentConnection!.connection_url,
+      diffs,
+      dry_run: dryRun,
+      tx_session: txSession,
+    });
+    const data = (await res.json()) as {
+      statements: { sql: string; affected: number }[];
+      committed: boolean;
+      error: string | null;
+      tx_pending?: boolean;
+    };
+    if (txSession && typeof data.tx_pending === 'boolean') setTabTx(txSession, { txPending: data.tx_pending });
+    return data;
+  };
+
+  // Apply SQL 역생성 (미리보기)
+  const triggerApplySqlGeneration = async () => {
+    if (!queryResult || !currentConnection) return;
+    if (pendingCount === 0) {
+      setApplySql(null);
+      setApplyError(null);
+      return;
+    }
+
+    const { diffs, error } = buildDiffs();
+    if (error) {
+      setApplySql(null);
+      setApplyError(error);
+      return;
+    }
+
+    try {
+      const data = await callGridApply(diffs, true);
+      setApplySql(data.error ? null : data.statements.map((s) => s.sql).join('\n'));
+      setApplyError(data.error);
+    } catch (err) {
+      setApplyError(String(err));
+    }
+  };
+
+  // Add row: 빈 행을 맨 아래에 추가
+  const handleAddRow = () => {
+    if (!queryResult || !editable) return;
+    setNewRows((prev) => [...prev, queryResult.columns.map((): DataValue => ({ type: 'Null' }))]);
+  };
+
+  // Delete selected row: 새 행이면 제거, 기존 행이면 삭제 표시 토글
+  const handleDeleteRow = (row: number | null) => {
+    if (row === null || !queryResult || !editable) return;
+    const originalCount = queryResult.rows.length;
+    if (row >= originalCount) {
+      setNewRows((prev) => prev.filter((_, i) => i !== row - originalCount));
+    } else {
+      setDeletedRows((prev) => {
+        const next = new Set(prev);
+        if (next.has(row)) next.delete(row);
+        else next.add(row);
+        return next;
+      });
+    }
+  };
+
+  // Apply 버튼 클릭 시 모달 열기
+  const handleApplyClick = () => {
+    if (pendingCount === 0) return;
+    setApplyModalOpen(true);
+  };
+
+  // Apply 확정: 실제로 DB 에 반영 (트랜잭션, 행마다 정확히 1행 반영되어야 커밋)
+  const handleConfirmApply = async () => {
+    if (!queryResult || !currentConnection) return;
+    const { diffs, error } = buildDiffs();
+    if (error) {
+      setApplyError(error);
+      return;
+    }
+
+    try {
+      const data = await callGridApply(diffs, false);
+      // 수동 커밋 세션: 오류가 없으면 반영됐지만 커밋 대기
+      const inSession = typeof data.tx_pending === 'boolean';
+      const applied = data.committed || (inSession && !data.error);
+      data.statements.forEach((s) =>
+        log({
+          kind: applied ? 'apply' : 'error',
+          sql: s.sql,
+          affected: s.affected,
+          error: applied ? undefined : '',
+          uncommitted: applied && !data.committed ? true : undefined,
+        }),
+      );
+      if (data.error) {
+        log({ kind: 'error', sql: '', error: data.error });
+        setApplyError(data.error);
+        return; // 모달을 열어 둔 채 오류 표시 (롤백됨)
+      }
+
+      setApplyModalOpen(false);
+      // 자동 증가 ID 등 DB 의 실제 상태를 보여주기 위해 마지막 쿼리를 다시 실행
+      if (lastRun.current) {
+        await runResolved('statement', lastRun.current.text, lastRun.current.variables);
+      } else {
+        handleRevert();
+      }
+    } catch (err) {
+      setApplyError(String(err));
+    }
+  };
+
+  return {
+    handleCellChange, handleSelectCell, buildDiffs, callGridApply, triggerApplySqlGeneration,
+    handleAddRow, handleDeleteRow, handleApplyClick, handleConfirmApply,
+  };
+}
+
+export type GridActions = ReturnType<typeof createGridActions>;

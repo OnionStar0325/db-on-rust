@@ -1,0 +1,216 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { Dispatch, RefObject, SetStateAction } from 'react';
+import type { EditorDoc } from '../components/Editor';
+import type { useMessage } from '../components/MessageDialog';
+import type { TFunction } from '../i18n';
+import type { ActionId, Settings } from '../settings';
+import { comboFromEvent } from '../settings/keymap';
+import { multiSessionId } from '../tabs/tabs';
+import type { TabState, loadInitialTabs } from '../tabs/tabs';
+import type { ConnectionProfile } from '../types';
+import { postJson } from '../utils/api';
+import { dbKindFromUrl } from '../utils/dbKind';
+import { SQL_COMMIT_DELAY, currentSchemaQuery } from './helpers';
+
+/**
+ * 에디터 SQL 상태.
+ * sqlRef: 에디터의 최신 내용. 키 입력마다 갱신되지만 리렌더를 일으키지 않는다. 실행/포맷 등 핸들러는 항상 이것을 읽는다.
+ * sql: 렌더용 스냅샷 (탭 미리보기, 탭 저장, 멀티 DB 모달). 입력이 멈춘 뒤(SQL_COMMIT_DELAY) 갱신된다.
+ * editorDoc: 바깥에서 에디터 내용을 교체할 때(탭 전환, 포맷, 빠른 조회) 사용. rev 가 바뀔 때만 에디터에 반영된다.
+ */
+export function useEditorSql(initialSql: string) {
+  const sqlRef = useRef<string>(initialSql);
+  const [sql, setSql] = useState<string>(initialSql);
+  const [editorDoc, setEditorDoc] = useState<EditorDoc>({ text: initialSql, rev: 0 });
+  const sqlTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const cancelSqlCommit = () => {
+    if (sqlTimer.current) clearTimeout(sqlTimer.current);
+    sqlTimer.current = null;
+  };
+
+  // 에디터 입력: ref 는 즉시, 렌더용 상태는 디바운스
+  const handleSqlChange = useCallback((text: string) => {
+    sqlRef.current = text;
+    if (sqlTimer.current) clearTimeout(sqlTimer.current);
+    sqlTimer.current = setTimeout(() => {
+      sqlTimer.current = null;
+      setSql(sqlRef.current);
+    }, SQL_COMMIT_DELAY);
+  }, []);
+
+  // 에디터 내용을 바깥에서 교체
+  const replaceSql = (text: string) => {
+    cancelSqlCommit();
+    sqlRef.current = text;
+    setSql(text);
+    setEditorDoc((d) => ({ text, rev: d.rev + 1 }));
+  };
+
+  // 에디터 내용의 [start, end) 범위만 바깥에서 교체 (선택 영역 포맷팅)
+  const replaceSqlRange = (start: number, end: number, text: string) => {
+    cancelSqlCommit();
+    const full = sqlRef.current.slice(0, start) + text + sqlRef.current.slice(end);
+    sqlRef.current = full;
+    setSql(full);
+    setEditorDoc((d) => ({ text: full, rev: d.rev + 1, edit: { start, end, text } }));
+  };
+
+  useEffect(() => cancelSqlCommit, []);
+
+  return { sqlRef, sql, editorDoc, handleSqlChange, replaceSql, replaceSqlRange };
+}
+
+/** 초기 접속 프로필 로드 (처음 한 번) */
+export function useInitialConnections(
+  initialTabs: ReturnType<typeof loadInitialTabs>,
+  setConnections: Dispatch<SetStateAction<ConnectionProfile[]>>,
+  setCurrentConnection: Dispatch<SetStateAction<ConnectionProfile | null>>,
+  setTabs: Dispatch<SetStateAction<TabState[]>>,
+  setConnectionGroups: Dispatch<SetStateAction<string[]>>,
+) {
+  useEffect(() => {
+    fetch('/api/connections')
+      .then((res) => res.json())
+      .then((data: ConnectionProfile[]) => {
+        setConnections(data);
+        if (data.length > 0) {
+          const wanted = initialTabs.tabs.find((x) => x.id === initialTabs.activeId)?.connectionId;
+          const chosen = data.find((c) => c.id === wanted) ?? data[0];
+          setCurrentConnection(chosen);
+          // 접속이 없거나 삭제된 접속의 활성 탭은 선택된 접속에 연결
+          setTabs((prev) =>
+            prev.map((x) => (x.id === initialTabs.activeId && !data.some((c) => c.id === x.connectionId) ? { ...x, connectionId: chosen.id } : x)),
+          );
+        }
+      })
+      .catch((err) => console.error('Failed to load connections:', err));
+    fetch('/api/connection-groups')
+      .then((res) => (res.ok ? res.json() : []))
+      .then((g: string[]) => setConnectionGroups(g))
+      .catch(() => undefined);
+  }, []);
+}
+
+/** 현재 접속의 기본 스키마: undefined = 조회 중, null = 알 수 없음 */
+export function useCurrentSchema(currentConnection: ConnectionProfile | null) {
+  const [currentSchema, setCurrentSchema] = useState<string | null | undefined>(undefined);
+
+  // 접속이 바뀌면 그 접속의 기본 스키마를 조회 (쿼리는 매번 새 세션에서 실행되므로 이 값이 실제 실행 스키마)
+  useEffect(() => {
+    if (!currentConnection) {
+      setCurrentSchema(null);
+      return;
+    }
+    const kind = dbKindFromUrl(currentConnection.connection_url);
+    if (kind === 'sqlite') {
+      setCurrentSchema('main');
+      return;
+    }
+    const sqlText = currentSchemaQuery(kind);
+    if (!sqlText) {
+      setCurrentSchema(null);
+      return;
+    }
+    setCurrentSchema(undefined);
+    const controller = new AbortController();
+    postJson('/api/query/execute', {
+      targets: [{ id: currentConnection.id, kind, connection_url: currentConnection.connection_url, sql: sqlText }],
+    }, controller.signal)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        const o = d?.outcomes?.[0];
+        const v = o?.success ? o.data?.rows?.[0]?.values?.[0] : null;
+        setCurrentSchema(v && v.type !== 'Null' ? String(v.value) : null);
+      })
+      .catch((err) => {
+        if ((err as { name?: string })?.name !== 'AbortError') setCurrentSchema(null);
+      });
+    return () => controller.abort();
+  }, [currentConnection?.id, currentConnection?.connection_url]);
+
+  return currentSchema;
+}
+
+/**
+ * 브라우저 활성 알림 (heartbeat): 이 페이지가 가진 수동 커밋 세션을 서버에 알린다.
+ * 웹 모드 서버는 일정 시간 알림이 없는 세션을 비활성 브라우저의 것으로 보고 강제 종료(롤백)한다.
+ * 응답(열린 세션 → 대기 변경 여부)으로 새로고침 후 표시를 복원하고, 강제 종료된 세션을 알아낸다.
+ */
+export function useTxHeartbeat(
+  tabsRef: RefObject<TabState[]>,
+  setTabs: Dispatch<SetStateAction<TabState[]>>,
+  message: ReturnType<typeof useMessage>,
+  t: TFunction,
+) {
+  useEffect(() => {
+    const clientId = `page-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    let stopped = false;
+    const beat = () => {
+      // 일반 탭은 탭 ID, 멀티 탭은 대상별 세션 ID (탭 ID::접속 ID)
+      const sent = tabsRef.current.map((x) => ({
+        id: x.id,
+        targets: x.kind === 'multi' ? x.multiTargets : null,
+      }));
+      const ids = sent.flatMap((s) => (s.targets ? s.targets.map((c) => multiSessionId(s.id, c)) : [s.id]));
+      postJson('/api/tx/heartbeat', { client_id: clientId, session_ids: ids })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((m: Record<string, boolean> | null) => {
+          if (!m || stopped) return;
+          const sentOf = (id: string) => sent.find((s) => s.id === id);
+          const closed = tabsRef.current.filter((x) => {
+            const s = sentOf(x.id);
+            if (!s || !x.txPending) return false;
+            return s.targets ? s.targets.some((c) => x.multiTxPending[c] && !(multiSessionId(x.id, c) in m)) : !(x.id in m);
+          });
+          if (closed.length > 0) message.warning(t('tx.sessionClosed', { names: closed.map((x) => x.name).join(', ') }));
+          setTabs((prev) =>
+            prev.map((x) => {
+              const s = sentOf(x.id);
+              if (!s) return x;
+              if (s.targets) {
+                const map = Object.fromEntries(s.targets.map((c) => [c, m[multiSessionId(x.id, c)] ?? false]));
+                const pending = Object.values(map).some(Boolean);
+                const same = x.txPending === pending && s.targets.every((c) => !!x.multiTxPending[c] === map[c]);
+                return same ? x : { ...x, multiTxPending: map, txPending: pending };
+              }
+              const pending = m[x.id] ?? false;
+              return x.txPending === pending ? x : { ...x, txPending: pending };
+            }),
+          );
+        })
+        .catch(() => undefined);
+    };
+    beat();
+    const timer = setInterval(beat, 15_000);
+    // 숨겨졌던 탭이 다시 보이면 바로 알린다 (숨긴 탭은 타이머가 느려진다)
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') beat();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, []);
+}
+
+/** 에디터 밖(그리드 등)에서도 전역 단축키 동작. 에디터 안에서는 Monaco 가 처리하므로 중복 실행 방지. */
+export function useGlobalShortcuts(settings: Settings, handleActionRef: RefObject<(id: ActionId) => void>) {
+  useEffect(() => {
+    const globalActions: ActionId[] = ['settings', 'switchTab', 'newTab', 'closeTab'];
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement | null)?.closest?.('.monaco-editor')) return;
+      const combo = comboFromEvent(e);
+      if (!combo) return;
+      const id = globalActions.find((a) => settings.keymap[a] === combo);
+      if (id) {
+        e.preventDefault();
+        handleActionRef.current(id);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [settings.keymap]);
+}
