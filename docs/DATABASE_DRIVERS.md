@@ -72,6 +72,9 @@ pub trait DbDriver: Send + Sync {
 
 ## 3. 신규 DBMS 확장 절차 (예: DuckDB 또는 ClickHouse 추가)
 
+> 아래는 드라이버 등록까지의 요약입니다. 필수 API 의 동작, 함께 고쳐야 하는 서버·프론트엔드 위치, 필수 테스트는
+> [ADDING_A_DRIVER.md](ADDING_A_DRIVER.md) 에 있습니다. 2장의 트레이트 목록도 그 문서의 것이 최신입니다.
+
 1. `crates/db-core/src/model.rs`의 `DatabaseKind` 열거형에 신규 종류 추가:
    ```rust
    pub enum DatabaseKind {
@@ -84,7 +87,8 @@ pub trait DbDriver: Send + Sync {
    ```rust
    factory.register(Arc::new(ClickHouseDriver));
    ```
-4. 컴파일 후 즉시 멀티 DB 병렬 쿼리 및 UI에서 사용 가능.
+4. 이어서 [ADDING_A_DRIVER.md](ADDING_A_DRIVER.md) 3장의 나머지 위치(서버의 URL 판별·방언, 프론트엔드의 종류 판별과 접속 관리자 등)를 고친다.
+   고치지 않으면 새 접속이 MSSQL 로 판별된다.
 
 ## Oracle
 
