@@ -298,6 +298,7 @@ export const ko = {
   'compare.resizeHint': '끌어서 크기 조절',
 
   'ctx.copyValue': '값 복사',
+  'ctx.copySelection': '선택 영역 복사 ({r}행 × {c}열, TSV)',
   'ctx.copyRows': '행 복사 ({n}행, TSV)',
   'ctx.copyRowsHeader': '헤더 포함 행 복사 ({n}행, TSV)',
   'ctx.filterEquals': '필터: = {v}',

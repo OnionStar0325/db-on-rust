@@ -283,6 +283,7 @@ export const en: Record<MessageKey, string> = {
   'compare.resizeHint': 'Drag to resize',
 
   'ctx.copyValue': 'Copy value',
+  'ctx.copySelection': 'Copy selection ({r} × {c}, TSV)',
   'ctx.copyRows': 'Copy rows ({n}, TSV)',
   'ctx.copyRowsHeader': 'Copy rows with header ({n}, TSV)',
   'ctx.filterEquals': 'Filter: = {v}',

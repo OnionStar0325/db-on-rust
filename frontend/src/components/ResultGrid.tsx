@@ -4,6 +4,7 @@ import { DataValue, QueryResult, RecordField } from '../types';
 import { MessageKey, useI18n } from '../i18n';
 import { parseEdited, rawOf, textOf, valuesEqual } from '../utils/dataValue';
 import type { ExportTable } from '../utils/exportResult';
+import { parseTsv } from '../utils/tsv';
 import type { CompareRecord } from '../utils/rowCompare';
 import { RowCompareModal } from './RowCompareModal';
 import { ContextMenu, ContextMenuState, MenuItem } from './ContextMenu';
@@ -141,7 +142,8 @@ const NULL_VALUE: DataValue = { type: 'Null' };
 /** 행이 부르는 그리드 동작. 매 렌더 최신 함수로 바꿔 끼우는 ref 로 넘겨서 행의 props 를 안정적으로 유지한다 */
 interface RowHandlers {
   pickByClick: (row: number, e: React.MouseEvent, fromRowNumber: boolean) => void;
-  select: (row: number, col: number) => void;
+  select: (row: number, col: number, extend?: boolean) => void;
+  cellMouseDown: (row: number, col: number, e: React.MouseEvent) => void;
   activeCol: () => number;
   startEdit: (row: number, col: number) => void;
   openCellMenu: (e: React.MouseEvent, row: number, col: number) => void;
@@ -163,6 +165,9 @@ interface GridRowProps {
   activeCol: number | null;
   /** 이 행에서 편집 중인 컬럼, 아니면 null */
   editCol: number | null;
+  /** 이 행이 영역 선택 안이면 선택 컬럼 구간 [selFrom, selTo], 아니면 둘 다 null */
+  selFrom: number | null;
+  selTo: number | null;
   /** 편집 중인 값 (이 행을 편집할 때만 의미 있음) */
   editValue: string;
   pickHint: string;
@@ -179,8 +184,8 @@ interface GridRowProps {
  * 스크롤로 그리기 구간이 바뀌면 새로 들어온 행만, 선택이 바뀌면 이전/새 선택 행만 다시 그린다.
  */
 const GridRow = React.memo(function GridRow({
-  rIdx, displayIdx, values, columns, dirtyCells, isNew, isDeleted, isPicked, activeCol, editCol, editValue, pickHint, h,
-  visibleCols, leftPad, rightPad,
+  rIdx, displayIdx, values, columns, dirtyCells, isNew, isDeleted, isPicked, activeCol, editCol, selFrom, selTo, editValue,
+  pickHint, h, visibleCols, leftPad, rightPad,
 }: GridRowProps) {
   const isActiveRow = activeCol !== null;
   return (
@@ -213,20 +218,24 @@ const GridRow = React.memo(function GridRow({
         const isDirty = !isNew && !isDeleted && !!dirtyCells[cellKey];
         const current = isDirty ? dirtyCells[cellKey].current : cell;
         const isActive = activeCol === cIdx;
+        const inRange = selFrom !== null && selTo !== null && cIdx >= selFrom && cIdx <= selTo;
+        const bg = isActive ? 'bg-jb-accent/10' : inRange ? 'bg-jb-accent/25' : isDirty ? 'bg-amber-950/40' : '';
 
         return (
           <td
             key={cIdx}
             data-cell={`${rIdx}_${cIdx}`}
+            // 셀 선택은 mousedown 에서 한다 (드래그로 영역 선택). click 은 비교용 행 선택만 맡는다
+            onMouseDown={(e) => h.current.cellMouseDown(rIdx, cIdx, e)}
             onClick={(e) => {
               h.current.pickByClick(rIdx, e, false);
-              h.current.select(rIdx, cIdx);
+              if (e.ctrlKey || e.metaKey) h.current.select(rIdx, cIdx);
             }}
             onDoubleClick={() => h.current.startEdit(rIdx, cIdx)}
             onContextMenu={(e) => h.current.openCellMenu(e, rIdx, cIdx)}
             className={`p-1.5 border-r border-jb-border/40 overflow-hidden text-ellipsis whitespace-nowrap cursor-cell ${
-              isDirty ? 'bg-amber-950/40 text-amber-300 font-semibold' : 'text-jb-text'
-            } ${isActive ? 'outline outline-2 -outline-offset-2 outline-jb-accent bg-jb-accent/10' : ''}`}
+              isDirty ? 'text-amber-300 font-semibold' : 'text-jb-text'
+            } ${bg} ${isActive ? 'outline outline-2 -outline-offset-2 outline-jb-accent' : ''}`}
           >
             {editCol === cIdx ? (
               <input
@@ -285,6 +294,10 @@ export const ResultGrid = React.memo(function ResultGrid({
     const c = data?.columns.length ?? 0;
     return initialActive && initialActive.row < r + newRows.length && initialActive.col < c ? initialActive : null;
   });
+  // 영역 선택의 고정 모서리. 다른 모서리는 active (Shift+클릭·Shift+방향키·드래그로 옮긴다). null 이면 영역 없음
+  const [anchor, setAnchor] = useState<Cell | null>(null);
+  // 마우스 드래그로 영역을 고르는 중인지
+  const dragging = useRef(false);
   const [editing, setEditing] = useState<Cell | null>(null);
   const [editValue, setEditValue] = useState('');
   const [menu, setMenu] = useState<{ x: number; y: number; col: number } | null>(null);
@@ -309,6 +322,7 @@ export const ResultGrid = React.memo(function ResultGrid({
     setSorts([]);
     setFilters({});
     setActive(null);
+    setAnchor(null);
     setEditing(null);
     setMenu(null);
     setCellMenu(null);
@@ -317,6 +331,7 @@ export const ResultGrid = React.memo(function ResultGrid({
 
   useEffect(() => {
     setActive((a) => (a && a.row < rows.length + newRows.length ? a : null));
+    setAnchor((a) => (a && a.row < rows.length + newRows.length ? a : null));
     const total = rows.length + newRows.length;
     setPicked((p) => ([...p].every((r) => r < total) ? p : new Set([...p].filter((r) => r < total))));
   }, [rows.length, newRows.length]);
@@ -342,6 +357,7 @@ export const ResultGrid = React.memo(function ResultGrid({
     prevKey.current = stateKey;
     const valid = initialActive && initialActive.row < rows.length + newRows.length && initialActive.col < columns.length;
     setActive(valid ? initialActive : null);
+    setAnchor(null);
     setEditing(null);
     setPicked(new Set());
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -425,17 +441,61 @@ export const ResultGrid = React.memo(function ResultGrid({
   }, [newRows.length]);
 
   /* ---- 선택 / 스크롤 */
-  const select = (row: number, col: number) => {
+  // extend 면 영역 선택을 넓힌다 (고정 모서리가 없으면 지금 선택 셀이 고정 모서리). 아니면 영역을 푼다
+  const select = (row: number, col: number, extend = false) => {
+    if (extend) setAnchor((a) => a ?? active ?? { row, col });
+    else setAnchor(null);
     setActive({ row, col });
     const record: RecordField[] = columns.map((c, i) => ({ name: c.name, value: effectiveCell(row, i) }));
     onSelectCell(columns[col].name, effectiveCell(row, col), record);
   };
 
+  /* ---- 셀 영역 선택 */
+  // 영역: view 위치 [top, bottom] × 컬럼 [left, right]. 한 셀뿐이거나 고정 모서리 행이 화면에 없으면 null
+  const range = useMemo(() => {
+    if (!anchor || !active || (anchor.row === active.row && anchor.col === active.col)) return null;
+    const a = view.indexOf(anchor.row);
+    const b = view.indexOf(active.row);
+    if (a < 0 || b < 0 || anchor.col >= columns.length || active.col >= columns.length) return null;
+    return {
+      top: Math.min(a, b),
+      bottom: Math.max(a, b),
+      left: Math.min(anchor.col, active.col),
+      right: Math.max(anchor.col, active.col),
+    };
+  }, [anchor, active, view, columns.length]);
+
+  const inRange = (row: number, col: number) => {
+    if (!range) return false;
+    const p = view.indexOf(row);
+    return p >= range.top && p <= range.bottom && col >= range.left && col <= range.right;
+  };
+
+  // 셀 mousedown: 수정키 없으면 그 셀을 선택하고 드래그 영역 선택을 시작, Shift 면 영역을 그 셀까지 넓힌다.
+  // Ctrl/Cmd+클릭(비교용 행 선택)은 click 에서 처리한다.
+  const cellMouseDown = (row: number, col: number, e: React.MouseEvent) => {
+    if (e.button !== 0 || e.ctrlKey || e.metaKey) return;
+    if (editing && editing.row === row && editing.col === col) return; // 편집 입력창 안 클릭
+    e.preventDefault(); // 드래그 중 텍스트 선택 방지. 그 대신 포커스를 직접 옮긴다 (편집 중이면 입력창 blur 로 확정)
+    focusGrid();
+    select(row, col, e.shiftKey);
+    dragging.current = true;
+  };
+  useEffect(() => {
+    const up = () => {
+      dragging.current = false;
+    };
+    window.addEventListener('mouseup', up);
+    return () => window.removeEventListener('mouseup', up);
+  }, []);
+
   /* ---- 비교용 다중 행 선택 */
   // 클릭: Ctrl/Cmd 는 행 추가·제거, Shift 는 기준 행부터 범위(Ctrl 과 함께면 기존 선택에 더함).
   // 수정키 없는 클릭은 행 번호 칸이면 그 행만, 데이터 칸이면 선택 해제.
+  // 데이터 칸의 Shift+클릭은 셀 영역 선택이므로 행을 고르지 않는다.
   const pickByClick = (row: number, e: React.MouseEvent, fromRowNumber: boolean) => {
     const toggle = e.ctrlKey || e.metaKey;
+    if (e.shiftKey && !fromRowNumber && !toggle) return;
     if (e.shiftKey && pickAnchor.current !== null && view.includes(pickAnchor.current)) {
       e.preventDefault(); // Shift+클릭의 텍스트 선택 방지
       const a = view.indexOf(pickAnchor.current);
@@ -460,9 +520,11 @@ export const ResultGrid = React.memo(function ResultGrid({
 
   // 화면 순서대로 정렬한 선택 행
   const pickedInOrder = () => view.filter((r) => picked.has(r));
+  // 비교 대상: 고른 행이 있으면 그 행들, 없으면 셀 영역에 걸친 행들
+  const compareRows = () => (picked.size > 0 || !range ? pickedInOrder() : view.slice(range.top, range.bottom + 1));
 
   const openCompare = () => {
-    const sel = pickedInOrder();
+    const sel = compareRows();
     if (sel.length < 2 || sel.length > MAX_COMPARE) return;
     setCompare(
       sel.map((r) => ({
@@ -526,21 +588,59 @@ export const ResultGrid = React.memo(function ResultGrid({
     if (!editing || editClosing.current) return;
     editClosing.current = true;
     const { row, col } = editing;
-    const current = effectiveCell(row, col);
     setEditing(null);
     focusGrid();
+    applyText(row, col, editValue);
+  };
 
+  // 입력 문자열을 셀 값으로 반영한다 (편집 확정, 붙여넣기). 반영한 값을 돌려준다
+  const applyText = (row: number, col: number, text: string): DataValue => {
+    const current = effectiveCell(row, col);
     if (isNewRow(row)) {
-      const next = parseEdited(editValue, typeHint(columns[col].data_type));
+      const next = parseEdited(text, typeHint(columns[col].data_type));
       if (!valuesEqual(next, current)) onNewRowChange(row - rows.length, col, next);
-      return;
+      return next;
+    }
+    const original = rows[row].values[col];
+    const next = parseEdited(text, original);
+    // 값이 바뀌지 않았으면 변경으로 취급하지 않는다
+    if (!valuesEqual(next, current)) onCellChange(row, columns[col].name, original, next);
+    return next;
+  };
+
+  /* ---- 붙여넣기 (TSV) */
+  // 선택 셀(영역이면 왼쪽 위)부터 클립보드의 행 × 열을 채운다. 값이 하나뿐이고 영역이 있으면 영역 전체를 채운다.
+  // 화면에 있는 행·컬럼까지만 채우고(필터로 숨은 행은 건너뜀), 삭제 예정 행은 건너뛴다. 빈 값은 NULL.
+  const pasteTsv = (text: string) => {
+    if (!editable || !active) return;
+    const grid = parseTsv(text);
+    const single = grid.length === 1 && grid[0].length === 1;
+    const top = range ? range.top : view.indexOf(active.row);
+    const left = range ? range.left : active.col;
+    if (top < 0) return;
+    const height = single && range ? range.bottom - range.top + 1 : grid.length;
+    const width = single && range ? range.right - range.left + 1 : Math.max(...grid.map((r) => r.length));
+    const bottom = Math.min(view.length - 1, top + height - 1);
+    const right = Math.min(columns.length - 1, left + width - 1);
+
+    const pasted = new Map<string, DataValue>();
+    for (let p = top; p <= bottom; p++) {
+      const row = view[p];
+      if (deletedRows.has(row)) continue;
+      for (let c = left; c <= right; c++) {
+        const s = single ? grid[0][0] : grid[p - top][c - left];
+        if (s === undefined) continue; // 짧은 행: 남는 컬럼은 그대로 둔다
+        pasted.set(`${row}_${c}`, applyText(row, c, s));
+      }
     }
 
-    const original = rows[row].values[col];
-    const next = parseEdited(editValue, original);
-    // 값이 바뀌지 않았으면 변경으로 취급하지 않는다
-    if (valuesEqual(next, current)) return;
-    onCellChange(row, columns[col].name, original, next);
+    // 붙여넣은 영역을 선택하고, 선택 셀 값(우측 패널)을 붙여넣은 값으로 다시 알린다
+    const end = { row: view[bottom], col: right };
+    setAnchor(bottom === top && right === left ? null : { row: view[top], col: left });
+    setActive(end);
+    const valueAt = (c: number) => pasted.get(`${end.row}_${c}`) ?? effectiveCell(end.row, c);
+    const record: RecordField[] = columns.map((c, i) => ({ name: c.name, value: valueAt(i) }));
+    onSelectCell(columns[end.col].name, valueAt(end.col), record, true);
   };
 
   const cancelEdit = () => {
@@ -556,6 +656,18 @@ export const ResultGrid = React.memo(function ResultGrid({
     return /[\t\r\n"]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   const copyText = (s: string) => navigator.clipboard?.writeText(s);
+  // 셀 영역을 TSV 로 (화면의 행 순서, 적용 전 수정값 반영)
+  const rangeTsv = () =>
+    range
+      ? view
+          .slice(range.top, range.bottom + 1)
+          .map((r) => {
+            const cells: string[] = [];
+            for (let c = range.left; c <= range.right; c++) cells.push(tsvField(effectiveCell(r, c)));
+            return cells.join('\t');
+          })
+          .join('\n')
+      : '';
 
   const openCellMenu = (e: React.MouseEvent, row: number, col: number) => {
     if (editing) return; // 편집 입력칸에서는 브라우저 메뉴(복사/붙여넣기)를 그대로 쓴다
@@ -563,7 +675,9 @@ export const ResultGrid = React.memo(function ResultGrid({
     // 비교용으로 고른 행 위에서 열면 그 선택을 유지하고, 아니면 이 행만 대상으로 한다
     const keepPicked = picked.has(row);
     if (!keepPicked && picked.size) setPicked(new Set());
-    select(row, col);
+    // 셀 영역 안에서 열면 영역을 유지한다
+    const keepRange = inRange(row, col);
+    if (!keepRange) select(row, col);
     focusGrid();
 
     const targetRows = keepPicked ? pickedInOrder() : [row];
@@ -579,7 +693,15 @@ export const ResultGrid = React.memo(function ResultGrid({
     const n = targetRows.length;
 
     const items: MenuItem[] = [
-      { label: t('ctx.copyValue'), icon: Copy, shortcut: 'Ctrl+C', onSelect: () => copyText(textOf(value)) },
+      ...(keepRange && range
+        ? [{
+            label: t('ctx.copySelection', { r: range.bottom - range.top + 1, c: range.right - range.left + 1 }),
+            icon: Copy,
+            shortcut: 'Ctrl+C',
+            onSelect: () => copyText(rangeTsv()),
+          }]
+        : []),
+      { label: t('ctx.copyValue'), icon: keepRange ? undefined : Copy, shortcut: keepRange ? undefined : 'Ctrl+C', onSelect: () => copyText(textOf(value)) },
       { label: t('ctx.copyRows', { n }), onSelect: () => copyText(rowsTsv(false)) },
       { label: t('ctx.copyRowsHeader', { n }), onSelect: () => copyText(rowsTsv(true)) },
       { label: t('grid.copyName'), onSelect: () => copyText(colName) },
@@ -641,7 +763,16 @@ export const ResultGrid = React.memo(function ResultGrid({
 
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && active) {
       e.preventDefault();
-      navigator.clipboard?.writeText(textOf(effectiveCell(active.row, active.col)));
+      // 영역이면 TSV, 한 셀이면 값 그대로
+      copyText(range ? rangeTsv() : textOf(effectiveCell(active.row, active.col)));
+      return;
+    }
+
+    // Ctrl+A: 모든 셀을 영역으로 선택. 고정 모서리를 오른쪽 아래에 두고 선택 셀은 왼쪽 위(화면도 그쪽으로)
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+      e.preventDefault();
+      setAnchor({ row: view[view.length - 1], col: columns.length - 1 });
+      select(view[0], 0, true);
       return;
     }
 
@@ -650,9 +781,10 @@ export const ResultGrid = React.memo(function ResultGrid({
       openCompare();
       return;
     }
-    if (e.key === 'Escape' && picked.size > 0) {
+    if (e.key === 'Escape' && (picked.size > 0 || anchor)) {
       e.preventDefault();
       setPicked(new Set());
+      setAnchor(null);
       return;
     }
 
@@ -660,18 +792,6 @@ export const ResultGrid = React.memo(function ResultGrid({
     let col = active?.col ?? 0;
     const lastRow = view.length - 1;
     const lastCol = columns.length - 1;
-
-    // Shift+↑↓: 지나는 행을 비교용 선택에 더한다
-    if (e.shiftKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp') && pos >= 0) {
-      e.preventDefault();
-      const next = e.key === 'ArrowDown' ? Math.min(lastRow, pos + 1) : Math.max(0, pos - 1);
-      const from = view[pos];
-      const to = view[next];
-      setPicked((p) => new Set([...p, from, to]));
-      pickAnchor.current ??= from;
-      select(to, col);
-      return;
-    }
 
     switch (e.key) {
       case 'ArrowDown':
@@ -713,7 +833,8 @@ export const ResultGrid = React.memo(function ResultGrid({
         return;
     }
     e.preventDefault();
-    select(view[pos], col);
+    // Shift+방향키/PageUp/PageDown/Home/End: 셀 영역을 넓힌다 (Shift+Tab 은 이전 셀로 이동)
+    select(view[pos], col, e.shiftKey && e.key !== 'Tab');
   };
 
   /* ---- 정렬 */
@@ -885,6 +1006,7 @@ export const ResultGrid = React.memo(function ResultGrid({
   rowHandlers.current = {
     pickByClick,
     select,
+    cellMouseDown,
     activeCol: () => active?.col ?? 0,
     startEdit,
     openCellMenu,
@@ -941,7 +1063,20 @@ export const ResultGrid = React.memo(function ResultGrid({
         ref={containerRef}
         tabIndex={0}
         onKeyDown={onKeyDown}
+        onPaste={(e) => {
+          if (editing) return; // 편집 입력창의 붙여넣기는 그대로
+          const text = e.clipboardData.getData('text/plain');
+          if (!text || !active) return;
+          e.preventDefault();
+          pasteTsv(text);
+        }}
         onMouseOver={(e) => {
+          // 드래그 중이면 영역을 마우스 아래 셀까지 넓힌다
+          if (dragging.current) {
+            const td = (e.target as HTMLElement).closest<HTMLElement>('td[data-cell]');
+            const [r, c] = (td?.dataset.cell ?? '').split('_').map(Number);
+            if (td && (r !== active?.row || c !== active?.col)) select(r, c, true);
+          }
           const span = e.target as HTMLElement;
           if (span.tagName === 'SPAN' && !span.title && span.parentElement?.dataset.cell) span.title = span.textContent ?? '';
         }}
@@ -1042,6 +1177,7 @@ export const ResultGrid = React.memo(function ResultGrid({
               const rIdx = view[displayIdx];
               const gap = displayIdx - (k === 0 ? 0 : positions[k - 1] + 1); // 앞 행과의 사이(그리지 않는 행 수)
               const editCol = editing?.row === rIdx ? editing.col : null;
+              const inSel = !!range && displayIdx >= range.top && displayIdx <= range.bottom;
               return (
                 <React.Fragment key={rIdx}>
                   {gap > 0 && spacer(gap)}
@@ -1056,6 +1192,8 @@ export const ResultGrid = React.memo(function ResultGrid({
                     isPicked={picked.has(rIdx)}
                     activeCol={active?.row === rIdx ? active.col : null}
                     editCol={editCol}
+                    selFrom={inSel && range ? range.left : null}
+                    selTo={inSel && range ? range.right : null}
                     editValue={editCol !== null ? editValue : ''}
                     pickHint={pickHint}
                     h={rowHandlers}
