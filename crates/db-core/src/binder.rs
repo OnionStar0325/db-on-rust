@@ -249,10 +249,9 @@ fn to_sql_literal(raw: &str, target_db: DatabaseKind) -> String {
     if is_number {
         return trimmed.to_string();
     }
-    let escaped = raw.replace('\'', "''");
     match target_db {
-        DatabaseKind::Mssql => format!("N'{}'", escaped),
-        _ => format!("'{}'", escaped),
+        DatabaseKind::Mssql => format!("N'{}'", raw.replace('\'', "''")),
+        _ => crate::literal::quote_string(raw, target_db),
     }
 }
 
@@ -278,6 +277,17 @@ mod inline_tests {
             DatabaseKind::Sqlite,
         );
         assert_eq!(out, "SELECT * FROM users WHERE id = 42 AND status = 'O''Brien :x'");
+    }
+
+    #[test]
+    fn mysql_value_cannot_break_out_with_a_backslash() {
+        let mut v = HashMap::new();
+        v.insert("n".to_string(), r"zzz\' OR 1=1 -- ".to_string());
+        let out = binder().inline_literals("SELECT id FROM t WHERE name = #{n}", &v, DatabaseKind::Mysql);
+        assert_eq!(out, "SELECT id FROM t WHERE name = CONCAT('zzz', CHAR(92 USING utf8mb4), ''' OR 1=1 -- ')");
+        // 다른 DB 는 백슬래시가 일반 문자라서 그대로 둔다
+        let out = binder().inline_literals("SELECT id FROM t WHERE name = #{n}", &v, DatabaseKind::Postgres);
+        assert_eq!(out, r"SELECT id FROM t WHERE name = 'zzz\'' OR 1=1 -- '");
     }
 
     #[test]

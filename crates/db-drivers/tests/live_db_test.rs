@@ -190,6 +190,37 @@ async fn live_database() {
         let sql = SqlReverseGenerator::generate_sql(&update, d.kind).unwrap();
         println!("apply sql: {sql}");
         assert_eq!(exec(&mut conn, &sql).await, 1);
+
+        // 따옴표와 백슬래시가 섞인 값이 SQL 을 깨지 않고 그대로 저장되어야 한다 (MySQL 은 `\` 가 이스케이프 문자).
+        // 문자열을 빠져나오면 문법 오류가 나거나 다른 값이 저장된다.
+        let tricky = r"x\', name = 'hacked' -- \ end\".to_string();
+        let doc = serde_json::json!({ "p": r"C:\dir\f", "q": "say \"hi\"" });
+        let hostile = RowDiff {
+            changed_cells: vec![
+                CellDiff { column_name: "name".into(), original_value: DataValue::Text("it's".into()), new_value: DataValue::Text(tricky.clone()) },
+                CellDiff { column_name: "doc".into(), original_value: DataValue::Null, new_value: DataValue::Json(doc.clone()) },
+            ],
+            ..update.clone()
+        };
+        let sql = SqlReverseGenerator::generate_sql(&hostile, d.kind).unwrap();
+        println!("apply sql (quotes and backslashes): {sql}");
+        assert_eq!(exec(&mut conn, &sql).await, 1);
+        let r = conn.execute_query(&format!("SELECT name, doc FROM {t} WHERE id = 1"), &[], tok()).await.unwrap();
+        assert!(matches!(&r.rows[0].values[0], DataValue::Text(s) if *s == tricky), "{:?}", r.rows[0].values[0]);
+        assert!(matches!(&r.rows[0].values[1], DataValue::Json(j) if *j == doc), "{:?}", r.rows[0].values[1]);
+        let r = conn.execute_query(&format!("SELECT COUNT(*) FROM {t} WHERE name = 'hacked'"), &[], tok()).await.unwrap();
+        assert_eq!(first_int(&r.rows), 0, "no other row may be touched");
+        // 같은 값을 WHERE 조건으로 써도 그 행을 찾아야 한다 (키가 없는 테이블은 원본 값으로 행을 찾는다)
+        let mut by_value = HashMap::new();
+        by_value.insert("name".to_string(), DataValue::Text(tricky.clone()));
+        let restore = RowDiff {
+            primary_keys: by_value,
+            changed_cells: vec![CellDiff { column_name: "name".into(), original_value: DataValue::Text(tricky), new_value: DataValue::Text("it's".into()) }],
+            ..update.clone()
+        };
+        let sql = SqlReverseGenerator::generate_sql(&restore, d.kind).unwrap();
+        assert_eq!(exec(&mut conn, &sql).await, 1, "{sql}");
+
         let delete = RowDiff { action: RowChangeAction::Delete, changed_cells: vec![], ..update };
         let sql = SqlReverseGenerator::generate_sql(&delete, d.kind).unwrap();
         assert_eq!(exec(&mut conn, &sql).await, 1);

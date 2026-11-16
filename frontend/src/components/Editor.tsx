@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import Editor, { BeforeMount, OnMount } from '@monaco-editor/react';
+import '../monacoSetup';
 import { dbKindFromUrl } from '../utils/dbKind';
 import { useI18n } from '../i18n';
 import { ActionId, useSettings } from '../settings';
@@ -8,6 +9,23 @@ import { toMonacoSnippet } from '../settings/liveTemplate';
 import { registerSqlLanguage, SQL_LANGUAGE_ID } from './sqlLanguage';
 import { splitOptionsFor, statementAtOffset } from '../utils/sqlStatements';
 import { postJson } from '../utils/api';
+
+/**
+ * 자동 완성·호버 같은 떠 있는 위젯을 그릴 body 직속 노드 (모든 에디터가 함께 쓴다).
+ * 에디터 영역(overflow: hidden) 안에 두면 아래쪽 결과 그리드에 가려지므로 밖으로 꺼내 위에 표시한다.
+ * monaco-editor 클래스가 있어야 테마 색(CSS 변수)과 위젯 스타일이 적용된다.
+ */
+let overflowWidgetsNode: HTMLDivElement | null = null;
+const getOverflowWidgetsNode = (): HTMLDivElement => {
+  if (!overflowWidgetsNode) {
+    overflowWidgetsNode = document.createElement('div');
+    overflowWidgetsNode.className = 'monaco-editor';
+    // 결과 그리드보다 위, 컨텍스트 메뉴(z 90)·모달보다 아래
+    overflowWidgetsNode.style.cssText = 'position:absolute;top:0;left:0;width:0;height:0;z-index:60;';
+    document.body.appendChild(overflowWidgetsNode);
+  }
+  return overflowWidgetsNode;
+};
 
 export interface SelectionInfo {
   /** 커서의 문서 오프셋 */
@@ -421,6 +439,9 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
           tabCompletion: 'onlySnippets',
           snippetSuggestions: 'top',
           quickSuggestions: true,
+          // 자동 완성 팝업이 결과 그리드 영역으로 넘어가도 가려지지 않게 body 쪽 노드에 그린다
+          fixedOverflowWidgets: true,
+          overflowWidgetsDomNode: getOverflowWidgetsNode(),
         }}
       />
     </div>

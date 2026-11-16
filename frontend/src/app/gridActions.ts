@@ -18,10 +18,13 @@ export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx'> & Pi
   // 그리드 셀 변경 핸들러
   const handleCellChange = (rowIndex: number, colName: string, originalVal: DataValue, newVal: DataValue) => {
     const key = `${rowIndex}_${colName}`;
-    const nextDirty = { ...dirtyCells };
-    if (valuesEqual(originalVal, newVal)) delete nextDirty[key]; // 원래 값으로 되돌리면 변경 대상에서 제외
-    else nextDirty[key] = { original: originalVal, current: newVal };
-    setDirtyCells(nextDirty);
+    // 함수형 갱신: 붙여넣기처럼 한 번에 여러 셀을 바꿔도 앞선 변경이 사라지지 않게 한다
+    setDirtyCells((prev) => {
+      const nextDirty = { ...prev };
+      if (valuesEqual(originalVal, newVal)) delete nextDirty[key]; // 원래 값으로 되돌리면 변경 대상에서 제외
+      else nextDirty[key] = { original: originalVal, current: newVal };
+      return nextDirty;
+    });
 
     // 변경된 셀을 우측 패널의 선택값으로도 동기화
     setSelectedCellData((prev) =>

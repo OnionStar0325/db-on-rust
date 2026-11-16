@@ -125,6 +125,7 @@ URL 의 퍼센트 인코딩은 `util.rs` 의 `percent_decode` 로 풉니다.
 | `src/binder.rs` | `prepare_for_db` | 플레이스홀더 모양을 추가한다. | 컴파일 오류 |
 | `src/diff.rs` | `escape_identifier` | 식별자 따옴표 방식을 추가한다. | 컴파일 오류 |
 | `src/diff.rs` | `value_to_sql_literal` | 불리언·문자열·일시·바이너리 리터럴 표기를 확인한다. | 기본 표기(`TRUE`/`FALSE`, `'...'`, `X'..'`)로 생성된다 |
+| `src/literal.rs` | `quote_string` | 문자열 리터럴 안에서 `'` 말고도 특별하게 해석되는 문자가 있는 DB 면 처리를 추가한다 (MySQL 의 `\` 참고). | **그 문자가 든 값이 문자열을 빠져나와 SQL 로 실행된다 (SQL 인젝션)** |
 | `src/diff.rs` | `generate_sql` 의 빈 INSERT | 값이 없는 행 삽입 문법을 확인한다. | `INSERT INTO t DEFAULT VALUES;` 로 생성된다 |
 | `src/binder.rs` | `to_sql_literal` | 변수 값의 문자열 리터럴 표기를 확인한다. | `'...'` 로 생성된다 |
 
@@ -154,6 +155,7 @@ URL 의 퍼센트 인코딩은 `util.rs` 의 `percent_decode` 로 풉니다.
 | `src/complete.rs` | `ident_for` | 자동 완성이 넣는 식별자의 따옴표 방식을 추가한다. | `"이름"` 으로 넣는다 |
 | `src/complete.rs` | 프로시저 `insert_text`, `default_schema` | 프로시저 호출 문법이 `이름(인자)` 가 아니거나, 스키마를 생략했을 때의 기본 스키마가 있으면 추가한다. | `이름(인자)` 로 넣고, 기본 스키마 없이 제안한다 |
 | `src/lib.rs` | `grid_context` | 따옴표 없는 식별자를 대문자로 저장하는 DB 면 대문자 변환에 추가한다. 스키마를 생략한 테이블의 기본 스키마도 확인한다. | 스키마를 생략하면 캐시에서 먼저 찾고, 없으면 `main` 스키마로 `get_primary_keys` 를 호출한다 |
+| `src/readonly.rs` | `READS`, `WRITES` | 읽기 전용 접속의 판정 단어를 확인한다. 조회 문장이 다른 단어로 시작하거나, 쓰기 문장이 목록에 없는 단어로 시작하는 DB 면 추가한다. | 조회가 읽기 전용 접속에서 막히거나, 조회 뒤에 이어 쓴 쓰기 문장이 통과한다 |
 | `src/store.rs` | `split_secret`, `join_secret` | URL 형식이 1장의 규칙과 다르면 고친다. | 비밀번호가 `connections.json` 에 평문으로 남는다 |
 | `Cargo.toml` | `db-drivers` 의 `features` | 선택 기능으로 만든 드라이버면 켠다. | 서버 빌드에 드라이버가 빠진다 |
 
@@ -223,6 +225,7 @@ URL 의 퍼센트 인코딩은 `util.rs` 의 `percent_decode` 로 풉니다.
 5. 트랜잭션: 커밋 전에는 다른 연결에서 보이지 않고, 롤백하면 사라지고, 커밋하면 보이는지.
 6. 메타데이터: 임시 테이블이 `get_tables` 에 나오는지, `get_columns` 의 PK 표시와 `(10,2)` 정밀도, `get_primary_keys`, `get_schema_objects` 의 컬럼 수와 PK.
 7. Grid Apply 가 만든 UPDATE 와 DELETE 가 그대로 실행되어 1행씩 반영되는지.
+   따옴표와 백슬래시가 섞인 문자열과 JSON 이 그대로 저장되고, 그 값을 WHERE 조건으로 써도 같은 행을 찾는지.
 8. 없는 테이블 조회가 오류를 돌려주는지.
 
 `tx_session_live_test.rs` 가 확인하는 항목입니다.
@@ -271,6 +274,7 @@ cd frontend && npx tsc --noEmit -p . && npm run build
 | 조회, 오류 쿼리, 스크립트 실행(DDL 포함), Explain | `splitOptionsFor`, `explainPlan`, `alters_session` |
 | 구문 오류 표시와 자동 완성이 넣는 식별자 | `dialect_for`, `ident_for` |
 | 단일 테이블 조회 후 셀 수정, 행 추가, 행 삭제, Dry-Run 미리보기, 적용 | `grid_context`, `diff.rs` |
+| 읽기 전용으로 저장한 접속에서 조회와 Explain 은 실행되고, 쓰기 문장과 그리드 적용은 막히는지 | `readonly.rs` |
 | 수동 커밋 모드의 커밋, 롤백, 세션 안에서의 그리드 적용 | `set_auto_commit`, `tx_session.rs` |
 | 500행이 넘는 결과에서 스크롤로 더 불러오기와 "전부 가져오기" | `open_cursor` |
 | 멀티 DB 탭에서 다른 DB 와 함께 실행 | `factory.rs` |

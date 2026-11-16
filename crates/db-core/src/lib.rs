@@ -4,6 +4,7 @@ pub mod cursor;
 pub mod diff;
 pub mod env;
 pub mod error;
+pub mod literal;
 pub mod model;
 pub mod traits;
 pub mod txsql;

@@ -1,6 +1,7 @@
 pub mod cache;
 pub mod complete;
 pub mod embedded;
+pub mod readonly;
 pub mod storage;
 pub mod store;
 pub mod validate;
@@ -878,7 +879,10 @@ async fn execute_query(
     // 수동 커밋 모드: 콘솔 탭의 전용 세션에서 실행한다 (풀을 쓰지 않음)
     if let Some(sid) = payload.tx_session.as_deref() {
         let outcome = match <[QueryTarget; 1]>::try_from(query_targets) {
-            Ok([target]) => execute_in_session(&state, sid, target, payload.fetch_size).await,
+            Ok([target]) => match read_only_violation(&state, &target) {
+                Some(e) => OutcomeDto::fail(target.id.clone(), e, Some(executed_sql_of(&target)), None),
+                None => execute_in_session(&state, sid, target, payload.fetch_size).await,
+            },
             Err(_) => OutcomeDto::fail(String::new(), "a manual-commit session runs on exactly one connection".into(), None, None),
         };
         return Json(ExecutionResponse { outcomes: vec![outcome] });
@@ -891,6 +895,9 @@ async fn execute_query(
     if let (Some(size), [target]) = (payload.fetch_size.filter(|n| *n > 0), query_targets.as_slice()) {
         let size = size.min(1_000_000);
         let executed_sql = executed.get(&target.id).cloned();
+        if let Some(e) = read_only_violation(&state, target) {
+            return Json(ExecutionResponse { outcomes: vec![OutcomeDto::fail(target.id.clone(), e, executed_sql, None)] });
+        }
         let outcome = match execute_first_chunk_pooled(&state.factory, Some(&state.pool), target, size, cancel_token).await {
             Ok((data, cursor)) => {
                 let cursor_id = cursor.map(|c| register_cursor(&state, &target.connection_url, c));
@@ -901,9 +908,19 @@ async fn execute_query(
         return Json(ExecutionResponse { outcomes: vec![outcome] });
     }
 
-    let results = ParallelQueryExecutor::execute_parallel_pooled(&state.factory, Some(&state.pool), query_targets, cancel_token).await;
+    // 읽기 전용 접속에서 조회가 아닌 문장을 받은 대상은 실행하지 않고 오류로 돌려준다 (나머지 대상은 그대로 실행)
+    let mut blocked: Vec<OutcomeDto> = Vec::new();
+    let mut runnable: Vec<QueryTarget> = Vec::with_capacity(query_targets.len());
+    for target in query_targets {
+        match read_only_violation(&state, &target) {
+            Some(e) => blocked.push(OutcomeDto::fail(target.id.clone(), e, executed.get(&target.id).cloned(), None)),
+            None => runnable.push(target),
+        }
+    }
 
-    let outcomes = results
+    let results = ParallelQueryExecutor::execute_parallel_pooled(&state.factory, Some(&state.pool), runnable, cancel_token).await;
+
+    let mut outcomes: Vec<OutcomeDto> = results
         .into_iter()
         .map(|o| {
             let executed_sql = executed.get(&o.target_id).cloned();
@@ -913,8 +930,27 @@ async fn execute_query(
             }
         })
         .collect();
+    outcomes.append(&mut blocked);
 
     Json(ExecutionResponse { outcomes })
+}
+
+/// 이 접속 URL 이 읽기 전용으로 저장된 접속인지
+fn is_read_only_connection(state: &AppState, url: &str) -> bool {
+    state.profiles.lock().unwrap().iter().any(|p| p.connection_url == url && p.read_only)
+}
+
+/// 읽기 전용 접속에서 실행할 수 없는 문장(선행 문장 포함)이 있으면 오류 메시지를 돌려준다
+fn read_only_violation(state: &AppState, target: &QueryTarget) -> Option<String> {
+    if !is_read_only_connection(state, &target.connection_url) {
+        return None;
+    }
+    let allowed = target
+        .pre
+        .iter()
+        .chain(std::iter::once(&target.sql))
+        .all(|sql| readonly::is_read_only_statement(sql, target.kind));
+    (!allowed).then(|| readonly::READ_ONLY_ERROR.to_string())
 }
 
 /// 로그에 보여줄 실행 SQL (선행 문장 포함)
@@ -1261,13 +1297,7 @@ async fn grid_apply(
         return Json(GridApplyResponse { statements, committed: false, error: None, tx_pending: None });
     }
 
-    let read_only = state
-        .profiles
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|p| p.connection_url == req.connection_url && p.read_only);
-    if read_only {
+    if is_read_only_connection(&state, &req.connection_url) {
         return apply_error(vec![], "read-only connection: changes cannot be applied");
     }
 

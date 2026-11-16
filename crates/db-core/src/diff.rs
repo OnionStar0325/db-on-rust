@@ -1,4 +1,5 @@
 use crate::error::DbError;
+use crate::literal::quote_string;
 use crate::model::{DataValue, DatabaseKind};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -128,14 +129,15 @@ impl SqlReverseGenerator {
             },
             DataValue::Int(i) => i.to_string(),
             DataValue::Float(f) => f.to_string(),
+            // 문자열 계열은 quote_string 으로 만든다 (MySQL 의 백슬래시 이스케이프까지 처리)
             DataValue::Text(s) => match dialect {
                 DatabaseKind::Mssql => format!("N'{}'", s.replace('\'', "''")),
-                _ => format!("'{}'", s.replace('\'', "''")),
+                _ => quote_string(s, dialect),
             },
-            DataValue::Json(j) => format!("'{}'", j.to_string().replace('\'', "''")),
+            DataValue::Json(j) => quote_string(&j.to_string(), dialect),
             DataValue::DateTime(dt) => match dialect {
                 DatabaseKind::Oracle => Self::oracle_datetime_literal(dt),
-                _ => format!("'{}'", dt.replace('\'', "''")),
+                _ => quote_string(dt, dialect),
             },
             DataValue::Bytes(b) => match dialect {
                 DatabaseKind::Oracle => format!("HEXTORAW('{}')", hex::encode(b)),
@@ -254,6 +256,22 @@ mod tests {
         let bytes = DataValue::Bytes(vec![0xDE, 0xAD]);
         assert_eq!(SqlReverseGenerator::value_to_sql_literal(&bytes, DatabaseKind::Oracle), "HEXTORAW('DEAD')");
         assert_eq!(SqlReverseGenerator::value_to_sql_literal(&bytes, DatabaseKind::Mssql), "0xDEAD");
+
+        // MySQL: 백슬래시는 리터럴 밖으로 뺀다 (기본 설정에서 `\'` 가 문자열을 끝내지 못하게). 다른 DB 는 그대로
+        let text = DataValue::Text(r"a\'b".to_string());
+        assert_eq!(
+            SqlReverseGenerator::value_to_sql_literal(&text, DatabaseKind::Mysql),
+            "CONCAT('a', CHAR(92 USING utf8mb4), '''b')"
+        );
+        assert_eq!(SqlReverseGenerator::value_to_sql_literal(&text, DatabaseKind::Postgres), r"'a\''b'");
+        assert_eq!(SqlReverseGenerator::value_to_sql_literal(&text, DatabaseKind::Mssql), r"N'a\''b'");
+        let json = DataValue::Json(serde_json::json!({ "p": r"C:\d" }));
+        assert_eq!(
+            SqlReverseGenerator::value_to_sql_literal(&json, DatabaseKind::Mysql),
+            r#"CONCAT('{"p":"C:', CHAR(92, 92 USING utf8mb4), 'd"}')"#
+        );
+        assert_eq!(SqlReverseGenerator::value_to_sql_literal(&json, DatabaseKind::Postgres), r#"'{"p":"C:\\d"}'"#);
+
         let dt = DataValue::DateTime("2024-05-06 07:08:09".to_string());
         assert_eq!(
             SqlReverseGenerator::value_to_sql_literal(&dt, DatabaseKind::Oracle),
