@@ -8,7 +8,7 @@
  * 기본 'sql' 언어는 지연 로딩되는 토크나이저 팩토리가 나중에 덮어쓸 수 있으므로
  * 별도 언어 ID 로 등록한다.
  */
-import { conf, language } from 'monaco-editor/esm/vs/basic-languages/sql/sql.js';
+import { conf, language } from 'monaco-editor/languages/definitions/sql/sql.js';
 
 export const SQL_LANGUAGE_ID = 'dbsql';
 

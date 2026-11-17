@@ -9,10 +9,10 @@
  * 버전은 package.json 의 monaco-editor 로 고정된다.
  */
 import { loader } from '@monaco-editor/react';
-// 에디터 기능(찾기, 자동 완성, 접기 등)을 등록한다. 타입이 있는 API 는 editor.api 에서 가져온다.
-import 'monaco-editor/esm/vs/editor/edcore.main.js';
-import * as monaco from 'monaco-editor/esm/vs/editor/editor.api.js';
-import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker.js?worker';
+// 에디터 기능(찾기, 자동 완성, 접기 등)을 모두 등록한다. API 는 언어 정의가 없는 monaco-editor/editor 에서 가져온다.
+import 'monaco-editor/features/register.all';
+import * as monaco from 'monaco-editor/editor';
+import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker';
 
 // 에디터 워커(단어 기반 제안, 링크 찾기 등)도 번들에 넣은 것을 쓴다
 self.MonacoEnvironment = { getWorker: () => new EditorWorker() };
