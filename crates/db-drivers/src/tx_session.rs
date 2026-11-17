@@ -163,6 +163,13 @@ impl TxSession {
     /// 각 문장은 정확히 1행에 반영되어야 하고, 아니면 이번 Apply 의 변경만 세이브포인트로 되돌린다
     /// (그 전에 세션에서 실행한 변경은 그대로 남는다).
     pub async fn apply(&mut self, sqls: Vec<String>) -> ApplyOutcome {
+        self.apply_cancellable(sqls, &CancellationToken::new()).await
+    }
+
+    /// `apply` 와 같되, `cancel` 이 취소되면 남은 문장을 실행하지 않고 이번 Apply 의 변경을 되돌린다.
+    /// 실행 중인 문장은 끝날 때까지 기다린다: 중간에 끊으면 연결 상태를 알 수 없어
+    /// 세이브포인트로 되돌릴 수 없고, 세션 전체(그 전의 커밋하지 않은 변경 포함)를 버려야 하기 때문이다.
+    pub async fn apply_cancellable(&mut self, sqls: Vec<String>, cancel: &CancellationToken) -> ApplyOutcome {
         let mut done = Vec::new();
         let savepoint = match self.set_savepoint().await {
             Ok(s) => s,
@@ -170,6 +177,10 @@ impl TxSession {
         };
         let mut failure = None;
         for sql in sqls {
+            if cancel.is_cancelled() {
+                failure = Some(APPLY_CANCELLED.to_string());
+                break;
+            }
             match self.stmt(&sql).await {
                 Ok(1) => done.push((sql, 1)),
                 Ok(n) => {
@@ -183,6 +194,10 @@ impl TxSession {
                     break;
                 }
             }
+        }
+        // 마지막 문장 뒤에 취소된 경우도 되돌린다 (아직 커밋하지 않았으므로 되돌릴 수 있다)
+        if failure.is_none() && cancel.is_cancelled() {
+            failure = Some(APPLY_CANCELLED.to_string());
         }
         let Some(msg) = failure else {
             // 세이브포인트 해제 (Oracle/MSSQL 은 해제 문장이 없다). 실패해도 결과에는 영향 없다
@@ -208,6 +223,9 @@ impl TxSession {
 }
 
 const APPLY_SAVEPOINT: &str = "dbtool_apply";
+
+/// 사용자가 Apply 를 취소했을 때의 오류 메시지 (뒤에 롤백 결과가 붙는다)
+pub const APPLY_CANCELLED: &str = "Cancelled by user.";
 
 /// 세션 안에서 실행한 Apply 결과
 #[derive(Debug)]
@@ -488,6 +506,32 @@ mod tests {
         g.commit().await.unwrap();
         drop(g);
         assert_eq!(count(&factory, &url).await, 2);
+    }
+
+    #[tokio::test]
+    async fn cancelled_apply_is_undone_and_earlier_changes_stay() {
+        let factory = DriverFactory::new();
+        let url = sqlite_url("apply_cancel");
+        let sessions = TxSessions::new();
+        let s = sessions.open(&factory, "tab", DatabaseKind::Sqlite, &url).await.unwrap();
+        let mut g = s.lock().await;
+        g.execute(&target(&url, "CREATE TABLE t (a INTEGER)"), CancellationToken::new()).await.unwrap();
+        g.commit().await.unwrap();
+        g.execute(&target(&url, "INSERT INTO t VALUES (1)"), CancellationToken::new()).await.unwrap();
+
+        // 시작 전에 취소된 Apply: 아무 문장도 반영되지 않는다
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let out = g.apply_cancellable(vec!["INSERT INTO t VALUES (2)".into()], &cancel).await;
+        assert!(out.error.as_deref().unwrap().starts_with(APPLY_CANCELLED), "{:?}", out.error);
+        assert!(out.statements.is_empty());
+        let r = g.execute(&target(&url, "SELECT a FROM t"), CancellationToken::new()).await.unwrap();
+        assert_eq!(r.rows.len(), 1, "earlier uncommitted row stays, cancelled apply adds nothing");
+        assert!(g.pending);
+
+        g.commit().await.unwrap();
+        drop(g);
+        assert_eq!(count(&factory, &url).await, 1);
     }
 
     #[tokio::test]

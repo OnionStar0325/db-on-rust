@@ -18,4 +18,4 @@ pub use mysql::MysqlDriver;
 pub use oracle::OracleDriver;
 pub use postgres::PostgresDriver;
 pub use sqlite::SqliteDriver;
-pub use tx_session::{ApplyOutcome, ReapedSession, SharedTxSession, TxSession, TxSessions};
+pub use tx_session::{ApplyOutcome, ReapedSession, SharedTxSession, TxSession, TxSessions, APPLY_CANCELLED};

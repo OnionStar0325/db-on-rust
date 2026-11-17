@@ -93,8 +93,8 @@ interface ResultGridProps {
   /** 삭제 예정(DELETE) 으로 표시된 원본 행 인덱스 */
   deletedRows: Set<number>;
   onNewRowChange: (newRowIndex: number, colIndex: number, value: DataValue) => void;
-  /** 현재 선택된 행 (원본 rows 길이 이상이면 새 행) */
-  onActiveRowChange: (row: number | null) => void;
+  /** 선택 행들: 셀 영역이면 걸친 행 모두(화면 순서), 아니면 선택 셀의 행 (원본 rows 길이 이상이면 새 행) */
+  onSelectedRowsChange: (rows: number[]) => void;
   /** 서버 커서에 더 가져올 행이 남았는지 */
   hasMore: boolean;
   fetching: boolean;
@@ -120,7 +120,7 @@ interface ResultGridProps {
   onActiveCellChange?: (cell: Cell | null) => void;
   /** 우클릭 메뉴의 행 편집 항목 (툴바 버튼과 같은 동작). 없으면 메뉴에 표시하지 않는다 */
   onAddRow?: () => void;
-  onDeleteRow?: (row: number | null) => void;
+  onDeleteRow?: (rows: number[]) => void;
   onRevert?: () => void;
   /** 적용 전 변경 수 (되돌리기 항목 활성화) */
   pendingCount?: number;
@@ -267,7 +267,7 @@ const GridRow = React.memo(function GridRow({
 
 // props 가 같으면 다시 그리지 않는다 (상위 패널의 무관한 상태 변경과 분리)
 export const ResultGrid = React.memo(function ResultGrid({
-  data, dirtyCells, onCellChange, onSelectCell, filterText, newRows, deletedRows, onNewRowChange, onActiveRowChange,
+  data, dirtyCells, onCellChange, onSelectCell, filterText, newRows, deletedRows, onNewRowChange, onSelectedRowsChange,
   editable, primaryKeys, notice, hasMore, fetching, fetchSize, onFetchMore, onFetchAll, exportRef,
   stateKey, initialActive, onActiveCellChange, onAddRow, onDeleteRow, onRevert, pendingCount = 0,
 }: ResultGridProps) {
@@ -369,12 +369,6 @@ export const ResultGrid = React.memo(function ResultGrid({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active?.row, active?.col]);
 
-  // 선택된 행을 상위(툴바 버튼)에 알림
-  useEffect(() => {
-    onActiveRowChange(active?.row ?? null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active?.row]);
-
   const isKey = (name: string, flagged: boolean) =>
     flagged || primaryKeys.some((k) => k.toLowerCase() === name.toLowerCase());
 
@@ -464,6 +458,18 @@ export const ResultGrid = React.memo(function ResultGrid({
       right: Math.max(anchor.col, active.col),
     };
   }, [anchor, active, view, columns.length]);
+
+  // 선택 행들 (셀 영역이면 걸친 행 모두)
+  const selectedRows = useMemo(
+    () => (range ? view.slice(range.top, range.bottom + 1) : active ? [active.row] : []),
+    [range, view, active],
+  );
+  // 선택 행을 상위(툴바의 행 삭제 버튼)에 알림. 행 구성이 같으면 다시 알리지 않는다
+  const selectedRowsKey = selectedRows.join(',');
+  useEffect(() => {
+    onSelectedRowsChange(selectedRows);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedRowsKey]);
 
   const inRange = (row: number, col: number) => {
     if (!range) return false;
@@ -733,16 +739,22 @@ export const ResultGrid = React.memo(function ResultGrid({
     ];
     if (onAddRow && onDeleteRow && onRevert) {
       const deleted = deletedRows.has(row);
+      // 셀 영역 안에서 열면 영역에 걸친 행 모두가 대상
+      const delRows = keepRange ? selectedRows : [row];
+      const multi = delRows.length > 1;
+      const allDeleted = delRows.every((r) => isNewRow(r) || deletedRows.has(r)) && delRows.some((r) => !isNewRow(r));
       items.push(
         'separator',
         { label: t('ctx.editCell'), icon: Pencil, shortcut: 'F2', disabled: !editable || deleted, onSelect: () => startEdit(row, col) },
         { label: t('bottom.addRow'), icon: Plus, disabled: !editable, onSelect: onAddRow },
         {
-          label: isNewRow(row) ? t('ctx.removeNewRow') : deleted ? t('ctx.undeleteRow') : t('ctx.deleteRow'),
+          label: multi
+            ? allDeleted ? t('ctx.undeleteRows', { n: delRows.length }) : t('ctx.deleteRows', { n: delRows.length })
+            : isNewRow(row) ? t('ctx.removeNewRow') : deleted ? t('ctx.undeleteRow') : t('ctx.deleteRow'),
           icon: Trash2,
-          danger: !deleted,
+          danger: multi ? !allDeleted : !deleted,
           disabled: !editable,
-          onSelect: () => onDeleteRow(row),
+          onSelect: () => onDeleteRow(delRows),
         },
         { label: t('bottom.revert'), icon: RotateCcw, disabled: pendingCount === 0, onSelect: onRevert },
       );
@@ -773,6 +785,13 @@ export const ResultGrid = React.memo(function ResultGrid({
       e.preventDefault();
       setAnchor({ row: view[view.length - 1], col: columns.length - 1 });
       select(view[0], 0, true);
+      return;
+    }
+
+    // Ctrl+Y: 선택 행(셀 영역이면 걸친 행 모두)을 삭제 대상으로 표시 (툴바의 행 삭제 버튼과 같은 동작)
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'y') {
+      e.preventDefault(); // 브라우저 다시 실행(Redo) 방지
+      if (editable && onDeleteRow && selectedRows.length) onDeleteRow(selectedRows);
       return;
     }
 

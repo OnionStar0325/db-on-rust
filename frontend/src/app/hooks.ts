@@ -199,7 +199,7 @@ export function useTxHeartbeat(
 /** 에디터 밖(그리드 등)에서도 전역 단축키 동작. 에디터 안에서는 Monaco 가 처리하므로 중복 실행 방지. */
 export function useGlobalShortcuts(settings: Settings, handleActionRef: RefObject<(id: ActionId) => void>) {
   useEffect(() => {
-    const globalActions: ActionId[] = ['settings', 'switchTab', 'newTab', 'closeTab'];
+    const globalActions: ActionId[] = ['settings', 'switchTab', 'switchConnection', 'newTab', 'closeTab'];
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement | null)?.closest?.('.monaco-editor')) return;
       const combo = comboFromEvent(e);

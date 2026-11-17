@@ -56,6 +56,8 @@ pub struct AppState {
     pub pool: Arc<db_drivers::ConnectionPool>,
     /// 수동 커밋 모드 세션 (콘솔 탭별 전용 연결, 커넥션 풀과 분리)
     pub tx: Arc<db_drivers::TxSessions>,
+    /// 진행 중인 그리드 Apply 의 취소 토큰 (Apply ID → 토큰). Apply 가 끝나면 지운다
+    pub applies: Arc<Mutex<HashMap<String, CancellationToken>>>,
     /// 파일 저장소 (저장이 꺼져 있으면 None)
     pub store: Option<Arc<store::Store>>,
     /// 접속 그룹 순서 (빈 그룹 포함)
@@ -234,6 +236,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
         cache: Arc::new(Mutex::new(HashMap::new())),
         pool: db_drivers::ConnectionPool::new(),
         tx: db_drivers::TxSessions::new(),
+        applies: Arc::new(Mutex::new(HashMap::new())),
         cursors: Arc::new(Mutex::new(HashMap::new())),
         store: store.clone(),
         groups: Arc::new(Mutex::new(initial_groups)),
@@ -353,6 +356,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
         .route("/api/cache/refresh-objects", post(cache::refresh_objects))
         .route("/api/cache/clear", post(cache::cache_clear))
         .route("/api/grid/apply", post(grid_apply))
+        .route("/api/grid/apply/cancel", post(grid_apply_cancel))
         .with_state(state);
 
     // UI: 개발용 정적 폴더가 지정되면 그것을, 아니면 실행 파일에 내장된 UI 를 서빙
@@ -1256,6 +1260,48 @@ struct GridApplyRequest {
     /// 수동 커밋 세션 ID. 지정하면 그 세션의 트랜잭션 안에서 실행하고 커밋하지 않는다
     #[serde(default)]
     tx_session: Option<String>,
+    /// 브라우저가 붙인 Apply ID. 있으면 /api/grid/apply/cancel 로 이 Apply 를 취소할 수 있다
+    #[serde(default)]
+    apply_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GridApplyCancelRequest {
+    apply_id: String,
+}
+
+/// 진행 중인 Apply 의 취소 토큰. drop 되면 목록에서 지운다
+struct ApplyRegistration {
+    applies: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    id: Option<String>,
+    token: CancellationToken,
+}
+
+impl ApplyRegistration {
+    fn new(state: &AppState, id: Option<String>) -> Self {
+        let token = CancellationToken::new();
+        if let Some(id) = &id {
+            state.applies.lock().unwrap().insert(id.clone(), token.clone());
+        }
+        Self { applies: Arc::clone(&state.applies), id, token }
+    }
+}
+
+impl Drop for ApplyRegistration {
+    fn drop(&mut self) {
+        if let Some(id) = &self.id {
+            self.applies.lock().unwrap().remove(id);
+        }
+    }
+}
+
+/// 진행 중인 Apply 를 취소한다. 커밋 전이면 그 Apply 의 변경을 롤백하고, 이미 끝났으면 아무 일도 하지 않는다.
+/// 결과(롤백/커밋)는 원래 /api/grid/apply 요청의 응답으로 알려 준다.
+async fn grid_apply_cancel(State(state): State<AppState>, Json(req): Json<GridApplyCancelRequest>) -> StatusCode {
+    if let Some(token) = state.applies.lock().unwrap().get(&req.apply_id) {
+        token.cancel();
+    }
+    StatusCode::NO_CONTENT
 }
 
 #[derive(Serialize)]
@@ -1301,6 +1347,10 @@ async fn grid_apply(
         return apply_error(vec![], "read-only connection: changes cannot be applied");
     }
 
+    // 취소 요청을 받을 수 있게 등록한다 (응답을 돌려줄 때 지운다)
+    let reg = ApplyRegistration::new(&state, req.apply_id.clone());
+    let cancel = reg.token.clone();
+
     // 수동 커밋 모드: 탭의 세션 트랜잭션 안에서 실행하고 커밋하지 않는다 (풀을 쓰지 않음)
     if let Some(sid) = req.tx_session.as_deref() {
         let session = match state.tx.open(&state.factory, sid, req.kind, &req.connection_url).await {
@@ -1309,7 +1359,7 @@ async fn grid_apply(
         };
         let mut s = session.lock().await;
         close_session_cursor(&state, &mut s);
-        let outcome = s.apply(sqls).await;
+        let outcome = s.apply_cancellable(sqls, &cancel).await;
         let statements = outcome.statements.into_iter().map(|(sql, affected)| ExecutedStatement { sql, affected }).collect();
         return Json(GridApplyResponse { statements, committed: false, error: outcome.error, tx_pending: Some(s.pending) });
     }
@@ -1326,9 +1376,30 @@ async fn grid_apply(
         return apply_error(vec![], e.to_string());
     }
 
+    let cancelled_msg = format!("{} Rolled back.", db_drivers::APPLY_CANCELLED);
     let mut done = Vec::new();
     for sql in sqls {
-        match conn.execute_statement(&sql, &[], CancellationToken::new()).await {
+        // 문장 사이에서 취소됨: 아직 커밋하지 않았으므로 롤백한다
+        if cancel.is_cancelled() {
+            if conn.rollback().await.is_err() {
+                pooled.discard();
+            }
+            return apply_error(done, cancelled_msg);
+        }
+        // 드라이버가 취소 토큰을 보지 않으므로 실행 중인 문장은 취소 신호와 경쟁시켜 끊는다
+        let run = tokio::select! {
+            r = conn.execute_statement(&sql, &[], cancel.clone()) => Some(r),
+            _ = cancel.cancelled() => None,
+        };
+        let Some(run) = run else {
+            // 문장 실행 중 취소: 롤백을 시도하되, 연결 상태를 알 수 없으므로 풀에 돌려보내지 않는다.
+            // 롤백이 안 되어도 COMMIT 은 보내지 않았으므로 연결이 닫힐 때 DB 가 트랜잭션을 롤백한다
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), conn.rollback()).await;
+            pooled.discard();
+            done.push(ExecutedStatement { sql, affected: 0 });
+            return apply_error(done, cancelled_msg);
+        };
+        match run {
             Ok(1) => done.push(ExecutedStatement { sql, affected: 1 }),
             Ok(n) => {
                 if conn.rollback().await.is_err() {
@@ -1350,11 +1421,19 @@ async fn grid_apply(
         }
     }
 
+    // 마지막 문장 뒤, 커밋 전에 취소됨: 롤백한다 (커밋을 보낸 뒤에는 취소할 수 없다)
+    if cancel.is_cancelled() {
+        if conn.rollback().await.is_err() {
+            pooled.discard();
+        }
+        return apply_error(done, cancelled_msg);
+    }
     if let Err(e) = conn.commit().await {
         let _ = conn.rollback().await;
         pooled.discard();
         return apply_error(done, e.to_string());
     }
+    drop(reg);
     Json(GridApplyResponse { statements: done, committed: true, error: None, tx_pending: None })
 }
 

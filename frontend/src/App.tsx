@@ -17,6 +17,7 @@ import { useMessage } from './components/MessageDialog';
 import { ConnectionProfile, QueryResult, DataValue, GridContext, ConsoleEntry, SelectedCell, MultiDbRun, MultiView, PoolStatus, ConnState, openConnectionsOf } from './types';
 import { TabBar, TabItem } from './components/TabBar';
 import { TabSwitcher } from './components/TabSwitcher';
+import { ConnectionSwitcher } from './components/ConnectionSwitcher';
 import { SchemaCacheModal } from './components/SchemaCacheModal';
 import { TabState, loadInitialTabs } from './tabs/tabs';
 import { useStableCallback } from './utils/useStableCallback';
@@ -48,6 +49,7 @@ export default function App() {
   const [activeTabId, setActiveTabId] = useState<string>(initialTabs.activeId);
   const activeTab = tabs.find((x) => x.id === activeTabId);
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [connSwitcherOpen, setConnSwitcherOpen] = useState(false);
   // 스키마 캐시 관리 창 / 캐시 변경 알림 (사이드바 트리 갱신용)
   const [cacheModalOpen, setCacheModalOpen] = useState(false);
   const [cacheVersion, setCacheVersion] = useState(0);
@@ -104,6 +106,8 @@ export default function App() {
   // Apply SQL 역생성 상태
   const [applySql, setApplySql] = useState<string | null>(null);
   const [applyError, setApplyError] = useState<string | null>(null);
+  const [applying, setApplying] = useState<'idle' | 'running' | 'cancelling'>('idle');
+  const applyIdRef = useRef<string | null>(null);
 
   // 모달 상태들
   const [variableModal, setVariableModal] = useState<{ isOpen: boolean; variables: string[] }>({
@@ -188,7 +192,7 @@ export default function App() {
     pendingRun, abortRef, lastRun, isRunning, setIsRunning, setResultSeq, multiRun, setMultiRun, log,
     queryResult, setQueryResult, gridContext, setGridContext, fetchInfo, setFetchInfo, cursorChain, prefetched,
     dirtyCells, setDirtyCells, newRows, setNewRows, deletedRows, setDeletedRows, selectedCellData, setSelectedCellData,
-    applySql, setApplySql, applyError, setApplyError, pendingCount, editable, handleRevert,
+    applySql, setApplySql, applyError, setApplyError, applying, setApplying, applyIdRef, pendingCount, editable, handleRevert,
     isRightPanelOpen, setIsRightPanelOpen, setVariableModal, setApplyModalOpen, setTargetPickerOpen, setCacheVersion, setPoolTick,
   };
   const cursorActions = createCursorActions(state);
@@ -203,7 +207,7 @@ export default function App() {
   const { endTx, changeTxMode } = txActions;
   const { editMultiTargets, setMultiTargets } = multiDbActions;
   const { handleFormat, handleCheckVariables, resolveRunText, handleRun, runResolved, setTabRunError, handleCancel } = queryActions;
-  const { triggerApplySqlGeneration, handleConfirmApply } = gridActions;
+  const { triggerApplySqlGeneration, handleConfirmApply, handleCancelApply } = gridActions;
   const { switchTab, addTab, addMultiTab, openRoutineDefinition, selectConnection, closeTabs, closeTab, renameTab, persistNow, handleTableDoubleClick } = tabActions;
   const { handleSaveDataSource, reloadConnections, saveLayout, saveCacheSchemas, handleDeleteDataSource, handleTestDataSource, disconnectConnection } = connectionActions;
 
@@ -276,6 +280,7 @@ export default function App() {
       case 'format': handleFormat(); break;
       case 'settings': setSettingsOpen(true); break;
       case 'switchTab': setSwitcherOpen(true); break;
+      case 'switchConnection': setConnSwitcherOpen(true); break;
       case 'newTab': addTab(); break;
       case 'closeTab': closeTab(activeTabId); break;
       default: break; // duplicateLine / deleteLine 은 에디터가 직접 처리
@@ -424,6 +429,7 @@ export default function App() {
               onCommit={() => endTx('commit')}
               onRollback={() => endTx('rollback')}
               runError={activeTab?.runError ?? null}
+              runMarks={activeTab?.runMarks ?? null}
               onDismissError={() => setTabRunError(activeTabId, null)}
             />
           </div>
@@ -522,6 +528,8 @@ export default function App() {
         error={applyError}
         isProduction={isProduction}
         onConfirm={handleConfirmApply}
+        applying={applying}
+        onCancelApply={handleCancelApply}
       />
 
       <TabSwitcher
@@ -532,6 +540,15 @@ export default function App() {
         onSelect={switchTab}
         onClose={closeTab}
         onDismiss={() => setSwitcherOpen(false)}
+      />
+
+      <ConnectionSwitcher
+        isOpen={connSwitcherOpen}
+        connections={connections}
+        currentId={currentConnection?.id ?? null}
+        switchKey={settings.keymap.switchConnection}
+        onSelect={(c) => selectConnection(c)}
+        onDismiss={() => setConnSwitcherOpen(false)}
       />
 
       <SchemaCacheModal

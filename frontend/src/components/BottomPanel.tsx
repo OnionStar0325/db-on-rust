@@ -58,7 +58,8 @@ interface BottomPanelProps {
   deletedRows: Set<number>;
   onNewRowChange: (newRowIndex: number, colIndex: number, value: DataValue) => void;
   onAddRow: () => void;
-  onDeleteRow: (row: number | null) => void;
+  /** 선택 행들(셀 영역에 걸친 행 포함)을 삭제 표시 */
+  onDeleteRow: (rows: number[]) => void;
   onRevert: () => void;
   /** 현재 선택된 접속 이름 (콘솔 표시용, 없으면 null) */
   connectionName: string | null;
@@ -112,7 +113,8 @@ export const BottomPanel = React.memo(function BottomPanel({
   const [filterText, setFilterText] = useState<string>('');
 
   const dirtyCount = pendingCount;
-  const [activeRow, setActiveRow] = useState<number | null>(null);
+  // 선택 행들 (셀 영역이면 걸친 행 모두, 아니면 선택 셀의 행)
+  const [selectedRows, setSelectedRows] = useState<number[]>([]);
 
   // ---- 멀티 DB 결과: 새 실행 결과가 오면 그 탭의 첫 DB 를 보여 준다
   const [multiIdx, setMultiIdx] = useState(0);
@@ -277,8 +279,8 @@ export const BottomPanel = React.memo(function BottomPanel({
           </button>
           <button
             title={editable ? t('bottom.deleteRow') : t('app.notEditable')}
-            onClick={() => onDeleteRow(activeRow)}
-            disabled={!editable || activeRow === null}
+            onClick={() => onDeleteRow(selectedRows)}
+            disabled={!editable || selectedRows.length === 0}
             className="p-1 text-jb-muted hover:text-jb-error hover:bg-jb-hover rounded disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Trash2 className="w-3.5 h-3.5" />
@@ -370,7 +372,7 @@ export const BottomPanel = React.memo(function BottomPanel({
             newRows={newRows}
             deletedRows={deletedRows}
             onNewRowChange={onNewRowChange}
-            onActiveRowChange={setActiveRow}
+            onSelectedRowsChange={setSelectedRows}
             editable={editable}
             hasMore={hasMore}
             fetching={fetching}
@@ -423,7 +425,7 @@ export const BottomPanel = React.memo(function BottomPanel({
                 newRows={NO_NEW_ROWS}
                 deletedRows={NO_DELETED}
                 onNewRowChange={noop}
-                onActiveRowChange={noop}
+                onSelectedRowsChange={noop}
                 editable={false}
                 hasMore={false}
                 fetching={false}
@@ -474,7 +476,7 @@ export const BottomPanel = React.memo(function BottomPanel({
                 newRows={NO_NEW_ROWS}
                 deletedRows={NO_DELETED}
                 onNewRowChange={noop}
-                onActiveRowChange={noop}
+                onSelectedRowsChange={noop}
                 editable={false}
                 hasMore={false}
                 fetching={false}

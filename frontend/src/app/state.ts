@@ -1,4 +1,4 @@
-import type { Dispatch, RefObject, SetStateAction } from 'react';
+import type { Dispatch, MutableRefObject, RefObject, SetStateAction } from 'react';
 import type { SelectionInfo } from '../components/Editor';
 import type { useMessage } from '../components/MessageDialog';
 import type { TFunction } from '../i18n';
@@ -83,6 +83,11 @@ export interface AppState {
   setApplySql: Setter<string | null>;
   applyError: string | null;
   setApplyError: Setter<string | null>;
+  /** 진행 중인 Apply (DB 반영 요청을 보내고 응답을 기다리는 중). 취소를 누르면 cancelling */
+  applying: 'idle' | 'running' | 'cancelling';
+  setApplying: Setter<'idle' | 'running' | 'cancelling'>;
+  /** 진행 중인 Apply 의 ID (서버에 취소를 요청할 때 쓴다) */
+  applyIdRef: MutableRefObject<string | null>;
   /** 적용 대기 중인 변경 수 */
   pendingCount: number;
   editable: boolean;

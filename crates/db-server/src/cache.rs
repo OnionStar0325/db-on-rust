@@ -1130,6 +1130,7 @@ mod tests {
             cache: Arc::new(Mutex::new(HashMap::new())),
             pool: db_drivers::ConnectionPool::new(),
             tx: db_drivers::TxSessions::new(),
+            applies: Arc::new(Mutex::new(HashMap::new())),
             cursors: Arc::new(Mutex::new(HashMap::new())),
             store: Some(Arc::new(store)),
             groups: Arc::new(Mutex::new(vec![])),

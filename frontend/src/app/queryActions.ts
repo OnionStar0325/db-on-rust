@@ -1,4 +1,4 @@
-import type { RunError } from '../tabs/tabs';
+import type { RunError, RunMark } from '../tabs/tabs';
 import type { DatabaseKind, QueryResult } from '../types';
 import { dbTimeOf } from '../types';
 import { postJson } from '../utils/api';
@@ -169,9 +169,24 @@ export function createQueryActions(
     const controller = new AbortController();
     abortRef.current = controller;
     setIsRunning(true);
-    // 새 실행: 이전 실행의 오류 표시를 지운다
+    // 새 실행: 이전 실행의 오류 표시와 실행 표시(완료 표시 포함)를 지운다
     setTabRunError(runTabId, null);
+    setTabRunMarks(runTabId, null);
     const errors: RunError[] = [];
+    // 실행 표시: 실행 중인 문장은 회전, 성공한 문장은 완료, 실패한 문장은 오류 표시만 남긴다
+    let marks: RunMark[] = [];
+    const markRunning = (offset: number | undefined) => {
+      if (offset === undefined) return;
+      marks = [...marks, { offset, state: 'running' }];
+      setTabRunMarks(runTabId, marks);
+    };
+    const settleRunning = (ok: boolean) => {
+      if (!marks.some((m) => m.state === 'running')) return;
+      marks = ok
+        ? marks.map((m) => (m.state === 'running' ? { ...m, state: 'done' as const } : m))
+        : marks.filter((m) => m.state !== 'running');
+      setTabRunMarks(runTabId, marks.length ? marks : null);
+    };
 
     try {
       let last: QueryResult | null = null;
@@ -180,6 +195,7 @@ export function createQueryActions(
       let ranDdl = false;
       for (let i = 0; i < statements.length; i++) {
         let failure: string | null = null;
+        markRunning(offsetOf(i));
         const res = await postJson('/api/query/execute', {
           targets: [
             {
@@ -223,6 +239,7 @@ export function createQueryActions(
           }
         }
 
+        settleRunning(!failure);
         if (failure) {
           // 팝업 대신 에디터 아래에 표시한다 (스크립트에서 계속 실행하면 오류가 쌓인다)
           errors.push({
@@ -266,6 +283,8 @@ export function createQueryActions(
         setTabRunError(runTabId, [...errors, { title: t('app.queryFailedTitle'), detail: String(err) }]);
       }
     } finally {
+      // 취소·예외로 끝난 문장의 실행 중 표시를 지운다
+      settleRunning(false);
       setIsRunning(false);
       abortRef.current = null;
     }
@@ -274,6 +293,10 @@ export function createQueryActions(
   // 탭의 실행 오류 표시 (null = 지움)
   const setTabRunError = (id: string, runError: RunError[] | null) =>
     setTabs((prev) => prev.map((x) => (x.id === id && x.runError !== runError ? { ...x, runError } : x)));
+
+  // 탭의 실행 표시 (null = 지움)
+  const setTabRunMarks = (id: string, runMarks: RunMark[] | null) =>
+    setTabs((prev) => prev.map((x) => (x.id === id && x.runMarks !== runMarks ? { ...x, runMarks } : x)));
 
   const handleCancel = () => abortRef.current?.abort();
 

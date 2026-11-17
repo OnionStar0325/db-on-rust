@@ -18,6 +18,7 @@ import { SqlEditor, SelectionInfo, EditorDoc } from './Editor';
 import { ActionId, useSettings } from '../settings';
 import { ConnectionProfile, TxMode } from '../types';
 import { useI18n } from '../i18n';
+import type { RunMark } from '../tabs/tabs';
 
 interface EditorAreaProps {
   /** 바깥에서 에디터 내용을 교체할 때만 rev 가 바뀐다 (입력 중에는 그대로) */
@@ -48,6 +49,8 @@ interface EditorAreaProps {
   /** 마지막 실행의 오류 (에디터 아래에 표시). 없으면 null */
   runError?: { title: string; detail: string; offset?: number }[] | null;
   onDismissError?: () => void;
+  /** 실행 표시: 실행 중/완료된 문장 위치 (에디터 왼쪽). 없으면 null */
+  runMarks?: RunMark[] | null;
 }
 
 export const EditorArea: React.FC<EditorAreaProps> = ({
@@ -70,6 +73,7 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
   onRollback,
   runError = null,
   onDismissError,
+  runMarks = null,
 }) => {
   const { t } = useI18n();
   const { settings } = useSettings();
@@ -290,6 +294,7 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
           onAction={onAction}
           onSelectionChange={onSelectionChange}
           errorMarks={errorMarks}
+          runMarks={runMarks}
         />
       </div>
 

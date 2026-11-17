@@ -25,6 +25,7 @@ export const DEFAULT_KEYMAP: Keymap = {
   deleteLine: 'Ctrl+Y',
   settings: 'Ctrl+Alt+S',
   switchTab: 'Ctrl+E',
+  switchConnection: 'Ctrl+Shift+E',
   newTab: 'Ctrl+Alt+N',
   closeTab: 'Ctrl+F4',
 };

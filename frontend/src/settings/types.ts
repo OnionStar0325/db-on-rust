@@ -31,6 +31,7 @@ export type ActionId =
   | 'deleteLine'
   | 'settings'
   | 'switchTab'
+  | 'switchConnection'
   | 'newTab'
   | 'closeTab';
 

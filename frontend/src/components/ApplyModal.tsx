@@ -1,5 +1,5 @@
 import React from 'react';
-import { X, CheckCircle, AlertTriangle } from 'lucide-react';
+import { X, CheckCircle, AlertTriangle, Loader2 } from 'lucide-react';
 import { useI18n } from '../i18n';
 
 interface ApplyModalProps {
@@ -9,6 +9,10 @@ interface ApplyModalProps {
   error?: string | null;
   isProduction?: boolean;
   onConfirm: () => void;
+  /** DB 반영 진행 상태: 진행 중에는 닫기 대신 취소(롤백)만 할 수 있다 */
+  applying?: 'idle' | 'running' | 'cancelling';
+  /** 진행 중인 반영 취소 (커밋 전이면 트랜잭션 롤백) */
+  onCancelApply?: () => void;
 }
 
 export const ApplyModal: React.FC<ApplyModalProps> = ({
@@ -18,9 +22,12 @@ export const ApplyModal: React.FC<ApplyModalProps> = ({
   error,
   isProduction = false,
   onConfirm,
+  applying = 'idle',
+  onCancelApply,
 }) => {
   const { t } = useI18n();
   if (!isOpen) return null;
+  const busy = applying !== 'idle';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
@@ -30,7 +37,12 @@ export const ApplyModal: React.FC<ApplyModalProps> = ({
             <CheckCircle className="w-4 h-4 text-jb-success" />
             <h3 className="text-sm font-semibold text-jb-text">{t('apply.title')}</h3>
           </div>
-          <button onClick={onClose} className="p-1 text-jb-muted hover:text-jb-text rounded hover:bg-jb-hover">
+          <button
+            onClick={onClose}
+            disabled={busy}
+            title={busy ? t('apply.busyClose') : undefined}
+            className="p-1 text-jb-muted hover:text-jb-text rounded hover:bg-jb-hover disabled:opacity-40 disabled:cursor-not-allowed"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -62,20 +74,39 @@ export const ApplyModal: React.FC<ApplyModalProps> = ({
         </div>
 
         <div className="flex justify-end items-center space-x-2 px-4 py-3 bg-jb-header border-t border-jb-border">
-          <button
-            onClick={onClose}
-            className="px-3 py-1.5 text-xs bg-jb-hover hover:bg-jb-border rounded text-jb-text transition"
-          >
-            {t('common.cancel')}
-          </button>
+          {/* 진행 표시: 반영 중 / 취소(롤백) 중 */}
+          {busy && (
+            <span role="status" className="mr-auto flex items-center space-x-1.5 text-xs text-jb-muted">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-jb-accent" />
+              <span>{applying === 'cancelling' ? t('apply.cancelling') : t('apply.running')}</span>
+            </span>
+          )}
+          {busy ? (
+            <button
+              onClick={onCancelApply}
+              disabled={applying === 'cancelling' || !onCancelApply}
+              title={t('apply.cancelHint')}
+              className="px-3 py-1.5 text-xs bg-jb-hover hover:bg-jb-border rounded text-jb-text transition disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {t('apply.cancelRun')}
+            </button>
+          ) : (
+            <button
+              onClick={onClose}
+              className="px-3 py-1.5 text-xs bg-jb-hover hover:bg-jb-border rounded text-jb-text transition"
+            >
+              {t('common.cancel')}
+            </button>
+          )}
           <button
             onClick={onConfirm}
-            disabled={!sql || !!error}
-            className={`px-4 py-1.5 text-xs rounded text-jb-bg font-bold transition hover:brightness-110 ${
+            disabled={!sql || !!error || busy}
+            className={`flex items-center space-x-1.5 px-4 py-1.5 text-xs rounded text-jb-bg font-bold transition hover:brightness-110 ${
               isProduction ? 'bg-jb-error' : 'bg-jb-success'
             } disabled:opacity-50 disabled:cursor-not-allowed`}
           >
-            {isProduction ? t('apply.confirmProd') : t('apply.confirm')}
+            {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            <span>{isProduction ? t('apply.confirmProd') : t('apply.confirm')}</span>
           </button>
         </div>
       </div>

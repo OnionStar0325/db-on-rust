@@ -62,6 +62,8 @@ interface SqlEditorProps {
   onSelectionChange: (info: SelectionInfo) => void;
   /** 실행 오류 마킹: 실패한 문장의 문서 오프셋과 오류 메시지 */
   errorMarks?: { offset: number; message: string }[] | null;
+  /** 실행 표시: 실행 중(회전)/완료(녹색)인 문장의 문서 오프셋 */
+  runMarks?: { offset: number; state: 'running' | 'done' }[] | null;
 }
 
 export const SqlEditor: React.FC<SqlEditorProps> = ({
@@ -72,6 +74,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
   onAction,
   onSelectionChange,
   errorMarks = null,
+  runMarks = null,
 }) => {
   const { t } = useI18n();
   const { settings } = useSettings();
@@ -180,7 +183,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
     }
   }, [doc, ready]);
 
-  // ---- 실행 오류 마킹: 실패한 문장의 시작 앞에 표시 (마우스를 올리면 오류 메시지).
+  // ---- 실행 오류 마킹: 실패한 문장의 줄 번호 옆에 막대 표시 (문장 시작부터 줄 끝까지 마우스를 올리면 오류 메시지).
   // 내용 교체(탭 전환) 뒤에 다시 그리고, 이후 편집에는 Monaco 장식이 함께 움직인다
   const errorDecorations = useRef<any>(null);
   useEffect(() => {
@@ -199,7 +202,6 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
           return {
             range: new monaco.Range(pos.lineNumber, pos.column, pos.lineNumber, model.getLineMaxColumn(pos.lineNumber)),
             options: {
-              before: { content: '✖', inlineClassName: 'sql-run-error-mark' },
               hoverMessage: { value: m.message },
               linesDecorationsClassName: 'sql-run-error-line',
               stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
@@ -208,6 +210,35 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
         }),
     );
   }, [errorMarks, doc, ready]);
+
+  // ---- 실행 표시: 실행 중인 문장 첫 줄 왼쪽에 회전 원, 완료되면 녹색 원 (다음 실행에서 지운다).
+  // 오류 마킹과 같이 내용 교체(탭 전환) 뒤에 다시 그리고, 이후 편집에는 Monaco 장식이 함께 움직인다
+  const runDecorations = useRef<any>(null);
+  useEffect(() => {
+    if (!ready) return;
+    const editor = editorRef.current;
+    const monaco = monacoRef.current;
+    const model = editor?.getModel();
+    if (!model) return;
+    runDecorations.current ??= editor.createDecorationsCollection();
+    const length = model.getValueLength();
+    runDecorations.current.set(
+      (runMarks ?? [])
+        .filter((m) => m.offset >= 0 && m.offset <= length)
+        .map((m) => {
+          const pos = model.getPositionAt(m.offset);
+          return {
+            range: new monaco.Range(pos.lineNumber, 1, pos.lineNumber, 1),
+            options: {
+              linesDecorationsClassName: m.state === 'running' ? 'sql-run-mark-running' : 'sql-run-mark-done',
+              linesDecorationsTooltip: m.state === 'running' ? t('editor.runMark.running') : t('editor.runMark.done'),
+              stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
+            },
+          };
+        }),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runMarks, doc, ready]);
 
   // ---- 키맵: 설정이 바뀔 때마다 액션 재등록
   useEffect(() => {

@@ -12,7 +12,7 @@ export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx'> & Pi
   const {
     t, tabs, activeTabId, currentConnection, queryResult, gridContext, dirtyCells, setDirtyCells, newRows, setNewRows,
     deletedRows, setDeletedRows, setSelectedCellData, setApplySql, setApplyError, pendingCount, editable, handleRevert,
-    isRightPanelOpen, setIsRightPanelOpen, setApplyModalOpen, lastRun, log, setTabTx, runResolved,
+    applying, setApplying, applyIdRef, setApplyModalOpen, lastRun, log, setTabTx, runResolved,
   } = s;
 
   // 그리드 셀 변경 핸들러
@@ -34,13 +34,10 @@ export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx'> & Pi
     );
   };
 
-  // 셀 클릭 시 우측 패널(JSON View / Script)과 실시간 연동
-  const handleSelectCell = (colName: string, value: DataValue, record: RecordField[], refresh?: boolean) => {
+  // 셀 클릭 시 우측 패널(JSON View / Script)과 실시간 연동.
+  // 패널을 감춰 두었으면 열지 않는다 (사용자가 감춘 상태를 유지)
+  const handleSelectCell = (colName: string, value: DataValue, record: RecordField[], _refresh?: boolean) => {
     setSelectedCellData({ colName, value, record });
-    // 새 결과로 같은 셀을 다시 알린 경우에는 닫아 둔 패널을 열지 않는다
-    if (!refresh && !isRightPanelOpen) {
-      setIsRightPanelOpen(true);
-    }
   };
 
   // 대기 중인 변경(DELETE → UPDATE → INSERT 순)을 diff 로 변환
@@ -107,7 +104,7 @@ export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx'> & Pi
     return { diffs, error: null };
   };
 
-  const callGridApply = async (diffs: RowDiff[], dryRun: boolean) => {
+  const callGridApply = async (diffs: RowDiff[], dryRun: boolean, applyId?: string) => {
     // 수동 커밋 모드: 탭의 세션 트랜잭션 안에서 실행하고 커밋하지 않는다
     const tab = tabs.find((x) => x.id === activeTabId);
     const txSession = !dryRun && tab && txModeOf(tab, currentConnection) === 'manual' ? tab.id : undefined;
@@ -117,6 +114,7 @@ export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx'> & Pi
       diffs,
       dry_run: dryRun,
       tx_session: txSession,
+      apply_id: applyId,
     });
     const data = (await res.json()) as {
       statements: { sql: string; affected: number }[];
@@ -153,6 +151,14 @@ export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx'> & Pi
     }
   };
 
+  // 진행 중인 Apply 취소: 서버가 커밋 전이면 트랜잭션을 롤백하고, 그 결과는 Apply 응답으로 받는다
+  const handleCancelApply = () => {
+    const applyId = applyIdRef.current;
+    if (!applyId || applying !== 'running') return;
+    setApplying('cancelling');
+    postJson('/api/grid/apply/cancel', { apply_id: applyId }).catch(() => undefined);
+  };
+
   // Add row: 빈 행을 맨 아래에 추가
   const handleAddRow = () => {
     if (!queryResult || !editable) return;
@@ -160,16 +166,22 @@ export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx'> & Pi
   };
 
   // Delete selected row: 새 행이면 제거, 기존 행이면 삭제 표시 토글
-  const handleDeleteRow = (row: number | null) => {
-    if (row === null || !queryResult || !editable) return;
+  // 선택 행들(셀 영역에 걸친 행 포함): 추가한 행은 제거하고, 기존 행은 삭제 표시.
+  // 기존 행이 모두 이미 삭제 표시면 표시를 푼다 (한 행이면 토글)
+  const handleDeleteRow = (rows: number[]) => {
+    if (rows.length === 0 || !queryResult || !editable) return;
     const originalCount = queryResult.rows.length;
-    if (row >= originalCount) {
-      setNewRows((prev) => prev.filter((_, i) => i !== row - originalCount));
-    } else {
+    const added = new Set(rows.filter((r) => r >= originalCount).map((r) => r - originalCount));
+    const existing = rows.filter((r) => r < originalCount);
+    if (added.size) setNewRows((prev) => prev.filter((_, i) => !added.has(i)));
+    if (existing.length) {
       setDeletedRows((prev) => {
         const next = new Set(prev);
-        if (next.has(row)) next.delete(row);
-        else next.add(row);
+        const unmark = existing.every((r) => prev.has(r));
+        for (const r of existing) {
+          if (unmark) next.delete(r);
+          else next.add(r);
+        }
         return next;
       });
     }
@@ -190,8 +202,17 @@ export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx'> & Pi
       return;
     }
 
+    if (applying !== 'idle') return; // 이미 반영 중
+    // 취소할 수 있게 ID 를 붙인다. 취소해도 응답(롤백 결과)을 기다려서 표시한다
+    const applyId = `apply-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    applyIdRef.current = applyId;
+    setApplying('running');
+    setApplyError(null);
+
     try {
-      const data = await callGridApply(diffs, false);
+      const data = await callGridApply(diffs, false, applyId);
+      applyIdRef.current = null;
+      setApplying('idle');
       // 수동 커밋 세션: 오류가 없으면 반영됐지만 커밋 대기
       const inSession = typeof data.tx_pending === 'boolean';
       const applied = data.committed || (inSession && !data.error);
@@ -219,12 +240,15 @@ export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx'> & Pi
       }
     } catch (err) {
       setApplyError(String(err));
+    } finally {
+      if (applyIdRef.current === applyId) applyIdRef.current = null;
+      setApplying('idle');
     }
   };
 
   return {
     handleCellChange, handleSelectCell, buildDiffs, callGridApply, triggerApplySqlGeneration,
-    handleAddRow, handleDeleteRow, handleApplyClick, handleConfirmApply,
+    handleAddRow, handleDeleteRow, handleApplyClick, handleConfirmApply, handleCancelApply,
   };
 }
 

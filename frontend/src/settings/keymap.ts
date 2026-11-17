@@ -10,6 +10,7 @@ export const ACTION_IDS: ActionId[] = [
   'deleteLine',
   'settings',
   'switchTab',
+  'switchConnection',
   'newTab',
   'closeTab',
 ];

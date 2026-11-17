@@ -50,20 +50,39 @@ body {
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
-  .animate-spin {
+  .animate-spin,
+  .sql-run-mark-running::before {
     animation-duration: 1s !important;
     animation-iteration-count: infinite !important;
   }
 }
 
-/* 실행 오류 마킹: 실패한 문장 시작 앞의 표시와 줄 번호 옆 막대 (Editor.tsx 의 Monaco 장식) */
-.monaco-editor .sql-run-error-mark {
-  /* Monaco 토큰 색(.mtk*)보다 우선 */
-  color: theme('colors.jb.error') !important;
-  font-weight: 700;
-  margin-right: 4px;
+/* 실행 표시: 줄 번호 옆 원. 실행 중이면 회전, 완료되면 녹색 (Editor.tsx 의 Monaco 장식) */
+.sql-run-mark-running::before,
+.sql-run-mark-done::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 9px;
+  height: 9px;
+  margin: -4.5px 0 0 -4.5px;
+  border-radius: 50%;
+  box-sizing: border-box;
+}
+.sql-run-mark-running::before {
+  border: 2px solid theme('colors.jb.borderLight');
+  border-top-color: theme('colors.jb.accent');
+  animation: sqlRunSpin 0.8s linear infinite;
+}
+.sql-run-mark-done::before {
+  background: theme('colors.jb.success');
+}
+@keyframes sqlRunSpin {
+  to { transform: rotate(360deg); }
 }
 
+/* 실행 오류 마킹: 줄 번호 옆 막대 (Editor.tsx 의 Monaco 장식) */
 .sql-run-error-line {
   background: theme('colors.jb.error');
   width: 3px !important;

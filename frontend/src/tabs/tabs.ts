@@ -40,6 +40,14 @@ export interface TabState {
   multiTxPending: Record<string, boolean>;
   /** 마지막 실행의 오류 (에디터 아래에 표시, 다음 실행이나 X 버튼으로 지운다). 저장하지 않는다 */
   runError: RunError[] | null;
+  /** 실행 표시: 실행 중/완료된 문장 위치 (에디터 왼쪽에 표시, 다음 실행에서 지운다). 저장하지 않는다 */
+  runMarks: RunMark[] | null;
+}
+
+/** 실행한 문장 하나의 표시: 문서 내 시작 오프셋과 상태 (실행 중 = 회전, 완료 = 녹색) */
+export interface RunMark {
+  offset: number;
+  state: 'running' | 'done';
 }
 
 /** 실행 오류 하나: 제목(쿼리 실패/스크립트 n번째 문장 실패)과 DB 오류 메시지 */
@@ -100,6 +108,7 @@ export const createTab = (name: string, sql: string, connectionId: string | null
   multiView: 'merged',
   multiTxPending: {},
   runError: null,
+  runMarks: null,
 });
 
 interface PersistedTab {
