@@ -1,12 +1,14 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowDown, ArrowUp, ChevronDown, Copy, Filter, GitCompareArrows, Pencil, Plus, RotateCcw, Trash2, X } from 'lucide-react';
-import { DataValue, QueryResult, RecordField } from '../types';
+import { DatabaseKind, DataValue, QueryResult, RecordField } from '../types';
 import { MessageKey, useI18n } from '../i18n';
 import { parseEdited, rawOf, textOf, valuesEqual } from '../utils/dataValue';
 import type { ExportTable } from '../utils/exportResult';
 import { parseTsv } from '../utils/tsv';
+import { toSqlInList } from '../utils/sqlInList';
 import type { CompareRecord } from '../utils/rowCompare';
 import { RowCompareModal } from './RowCompareModal';
+import { GotoColumn } from './GotoColumn';
 import { ContextMenu, ContextMenuState, MenuItem } from './ContextMenu';
 
 type SortDir = 'asc' | 'desc';
@@ -124,6 +126,8 @@ interface ResultGridProps {
   onRevert?: () => void;
   /** 적용 전 변경 수 (되돌리기 항목 활성화) */
   pendingCount?: number;
+  /** 결과를 만든 DB 종류 (IN 조건 값 복사의 리터럴 형식). 모르면 custom (따옴표 문자열) */
+  dbKind?: DatabaseKind;
 }
 
 /** 컬럼 메타의 data_type → 편집 입력 해석용 기준 값 */
@@ -269,7 +273,7 @@ const GridRow = React.memo(function GridRow({
 export const ResultGrid = React.memo(function ResultGrid({
   data, dirtyCells, onCellChange, onSelectCell, filterText, newRows, deletedRows, onNewRowChange, onSelectedRowsChange,
   editable, primaryKeys, notice, hasMore, fetching, fetchSize, onFetchMore, onFetchAll, exportRef,
-  stateKey, initialActive, onActiveCellChange, onAddRow, onDeleteRow, onRevert, pendingCount = 0,
+  stateKey, initialActive, onActiveCellChange, onAddRow, onDeleteRow, onRevert, pendingCount = 0, dbKind = 'custom',
 }: ResultGridProps) {
   const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -294,8 +298,9 @@ export const ResultGrid = React.memo(function ResultGrid({
     const c = data?.columns.length ?? 0;
     return initialActive && initialActive.row < r + newRows.length && initialActive.col < c ? initialActive : null;
   });
-  // 영역 선택의 고정 모서리. 다른 모서리는 active (Shift+클릭·Shift+방향키·드래그로 옮긴다). null 이면 영역 없음
-  const [anchor, setAnchor] = useState<Cell | null>(null);
+  // 영역 선택의 고정 모서리. 다른 모서리는 active (Shift+클릭·Shift+방향키·드래그로 옮긴다). null 이면 영역 없음.
+  // fullRows 면 컬럼과 상관없이 걸친 행의 모든 컬럼이 영역이다 (Ctrl+Space 행 선택. Shift 로 넓혀도 유지)
+  const [anchor, setAnchor] = useState<(Cell & { fullRows?: boolean }) | null>(null);
   // 마우스 드래그로 영역을 고르는 중인지
   const dragging = useRef(false);
   const [editing, setEditing] = useState<Cell | null>(null);
@@ -447,15 +452,16 @@ export const ResultGrid = React.memo(function ResultGrid({
   /* ---- 셀 영역 선택 */
   // 영역: view 위치 [top, bottom] × 컬럼 [left, right]. 한 셀뿐이거나 고정 모서리 행이 화면에 없으면 null
   const range = useMemo(() => {
-    if (!anchor || !active || (anchor.row === active.row && anchor.col === active.col)) return null;
+    if (!anchor || !active) return null;
+    if (!anchor.fullRows && anchor.row === active.row && anchor.col === active.col) return null;
     const a = view.indexOf(anchor.row);
     const b = view.indexOf(active.row);
     if (a < 0 || b < 0 || anchor.col >= columns.length || active.col >= columns.length) return null;
     return {
       top: Math.min(a, b),
       bottom: Math.max(a, b),
-      left: Math.min(anchor.col, active.col),
-      right: Math.max(anchor.col, active.col),
+      left: anchor.fullRows ? 0 : Math.min(anchor.col, active.col),
+      right: anchor.fullRows ? columns.length - 1 : Math.max(anchor.col, active.col),
     };
   }, [anchor, active, view, columns.length]);
 
@@ -662,6 +668,16 @@ export const ResultGrid = React.memo(function ResultGrid({
     return /[\t\r\n"]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   const copyText = (s: string) => navigator.clipboard?.writeText(s);
+  // IN 조건절 값 목록. target 이 없으면 셀 영역(화면 순서), 있으면 그 행들의 한 컬럼
+  const inListOf = (target: { rows: number[]; col: number } | null): string => {
+    const cols = target ? [target.col] : range ? Array.from({ length: range.right - range.left + 1 }, (_, k) => range.left + k) : [];
+    const rowIds = target ? target.rows : range ? view.slice(range.top, range.bottom + 1) : [];
+    return toSqlInList(
+      rowIds.map((r) => cols.map((c) => effectiveCell(r, c))),
+      dbKind,
+      cols.map((c) => columns[c].raw_type_name ?? ''),
+    );
+  };
   // 셀 영역을 TSV 로 (화면의 행 순서, 적용 전 수정값 반영)
   const rangeTsv = () =>
     range
@@ -708,6 +724,11 @@ export const ResultGrid = React.memo(function ResultGrid({
           }]
         : []),
       { label: t('ctx.copyValue'), icon: keepRange ? undefined : Copy, shortcut: keepRange ? undefined : 'Ctrl+C', onSelect: () => copyText(textOf(value)) },
+      {
+        // 영역이면 영역의 값, 아니면 대상 행들의 이 컬럼 값
+        label: t('ctx.copyInList'),
+        onSelect: () => copyText(inListOf(keepRange && range ? null : { rows: targetRows, col })),
+      },
       { label: t('ctx.copyRows', { n }), onSelect: () => copyText(rowsTsv(false)) },
       { label: t('ctx.copyRowsHeader', { n }), onSelect: () => copyText(rowsTsv(true)) },
       { label: t('grid.copyName'), onSelect: () => copyText(colName) },
@@ -763,8 +784,37 @@ export const ResultGrid = React.memo(function ResultGrid({
   };
 
   /* ---- 키보드 */
+  // 선택 셀들(영역이면 영역, 아니면 선택 셀)에 NULL 을 넣는다. 삭제 예정 행은 건너뛴다
+  const setSelectionNull = () => {
+    if (!editable || !active) return;
+    const top = range ? range.top : view.indexOf(active.row);
+    const bottom = range ? range.bottom : top;
+    const left = range ? range.left : active.col;
+    const right = range ? range.right : active.col;
+    if (top < 0) return;
+    for (let p = top; p <= bottom; p++) {
+      const row = view[p];
+      if (deletedRows.has(row)) continue;
+      for (let c = left; c <= right; c++) applyText(row, c, '');
+    }
+    // 선택 셀 값(우측 패널)을 NULL 로 다시 알린다
+    const record: RecordField[] = columns.map((c, i) => ({
+      name: c.name,
+      value: i >= left && i <= right && !deletedRows.has(active.row) ? NULL_VALUE : effectiveCell(active.row, i),
+    }));
+    onSelectCell(columns[active.col].name, record[active.col].value, record, true);
+  };
+
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (editing) return;
+
+    // Ctrl+Alt+N: 선택 셀에 NULL 입력. 전역 단축키(새 콘솔 탭)보다 먼저 처리하고 전달을 막는다
+    if (e.ctrlKey && e.altKey && !e.shiftKey && e.code === 'KeyN') {
+      e.preventDefault();
+      e.stopPropagation();
+      setSelectionNull();
+      return;
+    }
 
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') {
       e.preventDefault(); // 브라우저의 "파일 열기" 방지
@@ -785,6 +835,17 @@ export const ResultGrid = React.memo(function ResultGrid({
       e.preventDefault();
       setAnchor({ row: view[view.length - 1], col: columns.length - 1 });
       select(view[0], 0, true);
+      return;
+    }
+
+    // Ctrl+Space: 선택 행(셀 영역이면 걸친 행 모두)의 모든 컬럼을 영역으로 선택.
+    // 선택 셀은 그대로 두고(화면도 움직이지 않음), 고정 모서리를 반대쪽 끝 행에 두어 행 단위 영역으로 표시한다
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.code === 'Space' || e.key === ' ') && active) {
+      e.preventDefault();
+      const pos = view.indexOf(active.row);
+      if (pos < 0) return;
+      const otherEnd = range ? (range.top === pos ? range.bottom : range.top) : pos;
+      setAnchor({ row: view[otherEnd], col: active.col, fullRows: true });
       return;
     }
 
@@ -1509,91 +1570,6 @@ const ColumnMenu: React.FC<ColumnMenuProps> = ({
         <span className="w-3.5" />
         <span>{t('grid.copyName')}</span>
       </button>
-    </div>
-  );
-};
-
-/* ------------------------------------------------------------------ Ctrl+O: 컬럼로 이동 */
-
-interface GotoColumnProps {
-  columns: { name: string; type: string }[];
-  currentCol: number;
-  onPick: (col: number) => void;
-  onClose: () => void;
-}
-
-const GotoColumn: React.FC<GotoColumnProps> = ({ columns, currentCol, onPick, onClose }) => {
-  const { t } = useI18n();
-  const [query, setQuery] = useState('');
-  const [cursor, setCursor] = useState(0);
-  const listRef = useRef<HTMLDivElement>(null);
-
-  const matches = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return columns
-      .map((c, i) => ({ ...c, i }))
-      .filter((c) => !q || c.name.toLowerCase().includes(q) || String(c.i + 1) === q);
-  }, [columns, query]);
-
-  useEffect(() => setCursor(0), [query]);
-
-  useEffect(() => {
-    listRef.current?.querySelector(`[data-idx="${cursor}"]`)?.scrollIntoView({ block: 'nearest' });
-  }, [cursor]);
-
-  const onKeyDown = (e: React.KeyboardEvent) => {
-    e.stopPropagation();
-    if (e.key === 'Escape') onClose();
-    else if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      setCursor((c) => Math.min(matches.length - 1, c + 1));
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      setCursor((c) => Math.max(0, c - 1));
-    } else if (e.key === 'Enter' && matches[cursor]) {
-      e.preventDefault();
-      onPick(matches[cursor].i);
-    }
-  };
-
-  return (
-    <div className="absolute inset-0 z-40 flex items-start justify-center pt-8 bg-black/30" onMouseDown={onClose}>
-      <div
-        onMouseDown={(e) => e.stopPropagation()}
-        className="w-80 bg-jb-panel border border-jb-border rounded shadow-2xl text-xs text-jb-text overflow-hidden"
-      >
-        <input
-          autoFocus
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={onKeyDown}
-          placeholder={t('grid.gotoPlaceholder')}
-          className="w-full px-3 py-2 bg-jb-bg border-b border-jb-border font-mono focus:outline-none"
-        />
-        <div ref={listRef} className="max-h-56 overflow-y-auto">
-          {matches.length === 0 ? (
-            <div className="px-3 py-2 text-jb-muted">{t('grid.gotoNone')}</div>
-          ) : (
-            matches.map((c, idx) => (
-              <div
-                key={c.i}
-                data-idx={idx}
-                onClick={() => onPick(c.i)}
-                onMouseEnter={() => setCursor(idx)}
-                className={`flex items-center justify-between px-3 py-1.5 cursor-pointer ${
-                  idx === cursor ? 'bg-jb-accent/25' : ''
-                }`}
-              >
-                <span className="flex items-center space-x-2 min-w-0">
-                  <span className="w-5 text-right text-[10px] text-jb-muted">{c.i + 1}</span>
-                  <span className={`font-mono truncate ${c.i === currentCol ? 'text-jb-accent font-semibold' : ''}`}>{c.name}</span>
-                </span>
-                <span className="ml-2 text-[10px] text-jb-muted truncate">{c.type}</span>
-              </div>
-            ))
-          )}
-        </div>
-      </div>
     </div>
   );
 };

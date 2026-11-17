@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy, Download, GitCompareArrows, X } from 'lucide-react';
+import { Check, Copy, Download, GitCompareArrows, Search, X } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { useMessage } from './MessageDialog';
+import { GotoColumn } from './GotoColumn';
 import { rawOf, textOf } from '../utils/dataValue';
 import { JsonTokenKind, tokenizeJsonLine } from '../utils/jsonTokens';
 import { saveTextFile } from '../utils/exportResult';
@@ -64,6 +65,12 @@ export const RowCompareModal: React.FC<RowCompareModalProps> = ({ columns, recor
   const close = useStableCallback(onClose);
   const dialogRef = useRef<HTMLDivElement>(null);
   const [rect, setRect] = useState<Rect | null>(null);
+  // 컬럼 검색/이동 (그리드의 Ctrl+O 와 같은 목록). 고른 컬럼 줄로 스크롤하고 잠시 강조한다
+  const [gotoOpen, setGotoOpen] = useState(false);
+  const gotoOpenRef = useRef(false);
+  gotoOpenRef.current = gotoOpen;
+  const [focusCol, setFocusCol] = useState<number | null>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
 
   // 창 크기가 바뀌면 팝업이 화면 안에 남도록 다시 맞춘다
   useEffect(() => {
@@ -127,16 +134,36 @@ export const RowCompareModal: React.FC<RowCompareModalProps> = ({ columns, recor
   useEffect(() => {
     closeRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      // 컬럼 이동 목록이 열려 있으면 Esc 는 그 목록만 닫는다 (목록이 직접 처리)
+      if (e.key === 'Escape' && !gotoOpenRef.current) {
         e.preventDefault();
         e.stopPropagation();
         close();
+      } else if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'o') {
+        // Ctrl+O: 컬럼 검색/이동 (브라우저의 파일 열기와 그리드의 Ctrl+O 대신)
+        e.preventDefault();
+        e.stopPropagation();
+        setGotoOpen(true);
       }
     };
     // 캡처 단계: 그리드/에디터 단축키보다 먼저 처리
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   }, [close]);
+
+  // 고른 컬럼으로 이동: 표 보기로 바꾸고, 다른 컬럼만 보기에서 숨은 컬럼이면 필터를 끈다
+  const gotoColumn = (col: number) => {
+    setGotoOpen(false);
+    setView('table');
+    if (diffOnly && cmp.lines.some((l) => l.col === col && l.equal)) setDiffOnly(false);
+    setFocusCol(col);
+  };
+  useEffect(() => {
+    if (focusCol === null || view !== 'table') return;
+    bodyRef.current?.querySelector(`[data-col="${focusCol}"]`)?.scrollIntoView({ block: 'center', inline: 'nearest' });
+    const timer = setTimeout(() => setFocusCol(null), 1500);
+    return () => clearTimeout(timer);
+  }, [focusCol, view, diffOnly]);
 
   const copy = (kind: 'md' | 'json') => {
     navigator.clipboard?.writeText(kind === 'md' ? markdown() : json).then(() => {
@@ -204,14 +231,24 @@ export const RowCompareModal: React.FC<RowCompareModalProps> = ({ columns, recor
             {tabBtn('table', t('compare.viewTable'))}
             {tabBtn('json', 'JSON')}
           </div>
+          <div className="flex items-center space-x-3">
+          <button
+            onClick={() => setGotoOpen(true)}
+            title={t('compare.gotoColumn')}
+            className="flex items-center space-x-1 px-1.5 py-0.5 rounded text-[11px] text-jb-muted hover:text-jb-text hover:bg-jb-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-jb-accent"
+          >
+            <Search className="w-3.5 h-3.5" />
+            <span>{t('compare.gotoColumn')}</span>
+          </button>
           <label className="flex items-center space-x-1.5 text-[11px] text-jb-muted cursor-pointer py-1">
             <input type="checkbox" checked={diffOnly} onChange={(e) => setDiffOnly(e.target.checked)} className="accent-jb-accent" />
             <span>{t('compare.diffOnly')}</span>
           </label>
+          </div>
         </div>
 
         {/* 본문 */}
-        <div className="flex-1 min-h-0 overflow-auto bg-jb-bg select-text">
+        <div ref={bodyRef} className="relative flex-1 min-h-0 overflow-auto bg-jb-bg select-text">
           {view === 'table' ? (
             lines.length === 0 ? (
               <div className="p-6 text-center text-jb-muted">{t('compare.allEqual')}</div>
@@ -232,7 +269,11 @@ export const RowCompareModal: React.FC<RowCompareModalProps> = ({ columns, recor
                 </thead>
                 <tbody>
                   {lines.map((l) => (
-                    <tr key={l.col} className="border-b border-jb-border/40 align-top">
+                    <tr
+                      key={l.col}
+                      data-col={l.col}
+                      className={`border-b border-jb-border/40 align-top ${focusCol === l.col ? 'outline outline-2 -outline-offset-2 outline-jb-accent' : ''}`}
+                    >
                       <th
                         scope="row"
                         title={l.type}
@@ -290,6 +331,15 @@ export const RowCompareModal: React.FC<RowCompareModalProps> = ({ columns, recor
             </div>
           )}
         </div>
+
+        {gotoOpen && (
+          <GotoColumn
+            columns={columns.map((c) => ({ name: c.name, type: c.type }))}
+            currentCol={focusCol ?? 0}
+            onPick={gotoColumn}
+            onClose={() => setGotoOpen(false)}
+          />
+        )}
 
         {/* 내보내기 */}
         <div className="flex flex-wrap items-center justify-end gap-2 px-3 py-2 border-t border-jb-border">

@@ -105,7 +105,6 @@ export const ApplyModal: React.FC<ApplyModalProps> = ({
               isProduction ? 'bg-jb-error' : 'bg-jb-success'
             } disabled:opacity-50 disabled:cursor-not-allowed`}
           >
-            {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
             <span>{isProduction ? t('apply.confirmProd') : t('apply.confirm')}</span>
           </button>
         </div>

@@ -273,6 +273,7 @@ export const en: Record<MessageKey, string> = {
   'compare.summary': '{rows} rows · {diff} of {cols} columns differ',
   'compare.viewTable': 'Table',
   'compare.diffOnly': 'Differences only',
+  'compare.gotoColumn': 'Go to column (Ctrl+O)',
   'compare.column': 'Column',
   'compare.baseline': 'baseline',
   'compare.different': 'different',
@@ -288,6 +289,7 @@ export const en: Record<MessageKey, string> = {
   'compare.resizeHint': 'Drag to resize',
 
   'ctx.copyValue': 'Copy value',
+  'ctx.copyInList': 'Copy as IN values',
   'ctx.copySelection': 'Copy selection ({r} × {c}, TSV)',
   'ctx.copyRows': 'Copy rows ({n}, TSV)',
   'ctx.copyRowsHeader': 'Copy rows with header ({n}, TSV)',

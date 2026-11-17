@@ -24,6 +24,7 @@ import { useStableCallback } from './utils/useStableCallback';
 import { onBeforeFlush } from './utils/clientState';
 import { useBlockBrowserContextMenu } from './components/ContextMenu';
 import { postJson } from './utils/api';
+import { dbKindFromUrl } from './utils/dbKind';
 import { DEFAULT_SQL, NO_KEYS, RunMode, firstLine, txModeOf } from './app/helpers';
 import type { AppState, FetchChunk } from './app/state';
 import { useCurrentSchema, useEditorSql, useGlobalShortcuts, useInitialConnections, useTxHeartbeat } from './app/hooks';
@@ -469,6 +470,7 @@ export default function App() {
               onDeleteRow={handleDeleteRow}
               onRevert={handleRevert}
               connectionName={currentConnection?.name ?? null}
+              dbKind={currentConnection ? dbKindFromUrl(currentConnection.connection_url) : undefined}
               multiRun={multiRun}
               multiView={activeTab?.multiView ?? 'merged'}
               onMultiViewChange={handleMultiViewChange}

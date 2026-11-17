@@ -288,6 +288,7 @@ export const ko = {
   'compare.summary': '{rows}행 · 컬럼 {cols}개 중 {diff}개 다름',
   'compare.viewTable': '표',
   'compare.diffOnly': '다른 컬럼만',
+  'compare.gotoColumn': '컬럼 이동 (Ctrl+O)',
   'compare.column': '컬럼',
   'compare.baseline': '기준',
   'compare.different': '다름',
@@ -303,6 +304,7 @@ export const ko = {
   'compare.resizeHint': '끌어서 크기 조절',
 
   'ctx.copyValue': '값 복사',
+  'ctx.copyInList': 'IN 조건 값 복사',
   'ctx.copySelection': '선택 영역 복사 ({r}행 × {c}열, TSV)',
   'ctx.copyRows': '행 복사 ({n}행, TSV)',
   'ctx.copyRowsHeader': '헤더 포함 행 복사 ({n}행, TSV)',

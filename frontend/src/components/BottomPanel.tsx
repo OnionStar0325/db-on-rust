@@ -14,7 +14,7 @@ import {
   Rows3,
   PanelTop
 } from 'lucide-react';
-import { QueryResult, DataValue, ConsoleEntry, RecordField, MultiDbRun, MultiView, dbTimeOf } from '../types';
+import { DatabaseKind, QueryResult, DataValue, ConsoleEntry, RecordField, MultiDbRun, MultiView, dbTimeOf } from '../types';
 import { ResultGrid, Cell as GridCell } from './ResultGrid';
 import { useI18n } from '../i18n';
 import { useMessage } from './MessageDialog';
@@ -63,6 +63,8 @@ interface BottomPanelProps {
   onRevert: () => void;
   /** 현재 선택된 접속 이름 (콘솔 표시용, 없으면 null) */
   connectionName: string | null;
+  /** 현재 접속의 DB 종류 (그리드의 IN 조건 값 복사 형식) */
+  dbKind?: DatabaseKind;
   /** 멀티 DB 실행 결과 (있으면 결과 탭이 생긴다) */
   multiRun: MultiDbRun | null;
   /** 멀티 DB 결과 보기: 한 그리드(merged) / DB 별 탭(split) */
@@ -102,6 +104,7 @@ export const BottomPanel = React.memo(function BottomPanel({
   onDeleteRow,
   onRevert,
   connectionName,
+  dbKind,
   multiRun,
   multiView = 'merged',
   onMultiViewChange = noop,
@@ -365,6 +368,7 @@ export const BottomPanel = React.memo(function BottomPanel({
         <div className="flex-1 min-h-0 bg-jb-bg">
           <ResultGrid
             data={data}
+            dbKind={dbKind}
             dirtyCells={dirtyCells}
             onCellChange={onCellChange}
             onSelectCell={onSelectCell}
