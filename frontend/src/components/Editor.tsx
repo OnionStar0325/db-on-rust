@@ -10,6 +10,9 @@ import { registerSqlLanguage, SQL_LANGUAGE_ID } from './sqlLanguage';
 import { splitOptionsFor, statementAtOffset } from '../utils/sqlStatements';
 import { postJson } from '../utils/api';
 
+/** 자동 완성 후보 상한 (서버가 정렬한 뒤 이 개수에서 자른다) */
+const COMPLETION_LIMIT = 300;
+
 /**
  * 자동 완성·호버 같은 떠 있는 위젯을 그릴 body 직속 노드 (모든 에디터가 함께 쓴다).
  * 에디터 영역(overflow: hidden) 안에 두면 아래쪽 결과 그리드에 가려지므로 밖으로 꺼내 위에 표시한다.
@@ -394,12 +397,16 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
             connection_url: url ?? null,
             sql,
             offset,
-            limit: 300,
+            limit: COMPLETION_LIMIT,
           });
           if (!res.ok) return { suggestions: [] };
           const items: { label: string; kind: string; detail?: string; insert_text?: string; sort: string }[] = await res.json();
 
           return {
+            // 서버가 상한에서 잘랐으면 목록이 불완전하다. Monaco 는 완전한 목록이면 이어서 친 글자로
+            // 받아 둔 목록만 거르므로(`FROM ` 에서 받은 앞쪽 300개 중 `t` 와 비슷한 프로시저만 남는 버그),
+            // 잘렸을 때는 글자를 칠 때마다 서버에 다시 묻게 한다
+            incomplete: items.length >= COMPLETION_LIMIT,
             suggestions: items.map((item) => {
               // 함수/프로시저는 파라미터 자리(`${1:P_ID}`)가 있는 스니펫
               const isFunction = item.kind === 'Function' || item.kind === 'Procedure';
@@ -411,7 +418,8 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
                 insertText: item.insert_text ?? item.label,
                 insertTextRules: isFunction ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet : undefined,
                 sortText: item.sort,
-                filterText: item.label,
+                // 밑줄을 뺀 이름도 붙여 둔다: Monaco 가 받아 둔 목록을 거를 때도 `TBABC` 로 `TB_ABC_DEF` 를 찾게
+                filterText: item.label.includes('_') ? `${item.label} ${item.label.replace(/_/g, '')}` : item.label,
                 range,
                 // `HR.` / `e.` 를 넣은 뒤 이어서 후보를 다시 연다
                 command: isSchema ? { id: 'editor.action.triggerSuggest', title: '' } : undefined,

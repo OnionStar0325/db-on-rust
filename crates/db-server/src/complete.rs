@@ -212,10 +212,14 @@ fn matches_prefix(label: &str, prefix: &str) -> Option<u8> {
         return Some(0);
     }
     let (l, p) = (label.to_lowercase(), prefix.to_lowercase());
+    // 밑줄을 빼고 비교한 앞부분 일치: `TBABC`, `TBA` 로 `TB_ABC_DEF` 를 찾는다
+    let squash = |s: &str| s.replace('_', "");
     if l.starts_with(&p) {
         Some(0)
-    } else if p.len() >= 2 && l.contains(&p) {
+    } else if squash(&l).starts_with(&squash(&p)) && !squash(&p).is_empty() {
         Some(1)
+    } else if p.len() >= 2 && l.contains(&p) {
+        Some(2)
     } else {
         None
     }
@@ -666,6 +670,16 @@ mod tests {
 
     fn labels(s: &[Suggestion]) -> Vec<&str> {
         s.iter().map(|x| x.label.as_str()).collect()
+    }
+
+    #[test]
+    fn prefix_ignores_underscores() {
+        // `TBABC` / `TBA` 로 `TB_ABC_DEF` 를 찾는다
+        assert_eq!(matches_prefix("TB_ABC_DEF", "TBABC"), Some(1));
+        assert_eq!(matches_prefix("TB_ABC_DEF", "tba"), Some(1));
+        assert_eq!(matches_prefix("TB_ABC_DEF", "TB_ABC"), Some(0));
+        assert_eq!(matches_prefix("TB_ABC_DEF", "TBX"), None);
+        assert_eq!(labels(&run("SELECT * FROM sampleemp|")), vec!["SAMPLE_EMP"]);
     }
 
     #[test]
