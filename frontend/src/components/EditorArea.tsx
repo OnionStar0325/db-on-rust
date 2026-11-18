@@ -96,37 +96,35 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
   );
   const envOf = (c: ConnectionProfile) =>
     typeof c.environment.level === 'string' ? c.environment.level.toUpperCase() : c.environment.level.custom;
-  // 상단 환경 뱃지: 일반 탭은 현재 접속, 멀티 탭은 대상들의 환경 (중복 제거)
-  const badges: { label: string; color: string }[] = multi
-    ? [...new Map(multiTargets.map((c) => [envOf(c), c.environment.primary_color])).entries()].map(([label, color]) => ({ label, color }))
+  // 탭 바의 환경 색: 일반 탭은 현재 접속, 멀티 탭은 대상들의 환경 색 (중복 제거, 여러 색이면 위쪽 선을 나눠 칠한다)
+  const envColors: string[] = multi
+    ? [...new Set(multiTargets.map((c) => c.environment.primary_color))]
     : currentConnection
-      ? [{ label: envLevel, color: primaryColor }]
+      ? [primaryColor]
       : [];
+  const envTopLine =
+    envColors.length <= 1
+      ? envColors[0]
+      : `linear-gradient(to right, ${envColors
+          .map((c, i) => `${c} ${(i * 100) / envColors.length}% ${((i + 1) * 100) / envColors.length}%`)
+          .join(', ')})`;
 
   return (
     <div className="flex-1 flex flex-col h-full bg-jb-bg overflow-hidden">
-      {/* 1. DataGrip 스타일 상단 에디터 탭 바 */}
-      <div className="h-9 bg-jb-header border-b border-jb-border flex items-center justify-between px-2 select-none">
-        <div className="flex-1 min-w-0 h-full">{tabBar}</div>
-
-        {/* 우측 환경 뱃지 */}
-        {badges.length > 0 && (
-          <div className="flex items-center space-x-2">
-            {badges.map((b) => (
-              <span
-                key={b.label}
-                className="text-[10px] font-bold px-2 py-0.5 rounded border tracking-wide uppercase font-mono shadow-sm"
-                style={{
-                  backgroundColor: `${b.color}22`,
-                  color: b.color,
-                  borderColor: `${b.color}55`,
-                }}
-              >
-                ● {b.label}
-              </span>
-            ))}
-          </div>
+      {/* 1. DataGrip 스타일 상단 에디터 탭 바. 접속 환경 색을 위쪽 선(2px)과 옅은 배경으로 칠한다 (환경 이름 글자는 상태 표시줄에만) */}
+      <div
+        className="relative h-9 bg-jb-header border-b border-jb-border flex items-center justify-between px-2 select-none"
+        style={
+          envColors.length === 1
+            ? { backgroundImage: `linear-gradient(${envColors[0]}1f, ${envColors[0]}1f)` }
+            : undefined
+        }
+        title={currentConnection && !multi ? envLevel : undefined}
+      >
+        {envTopLine && (
+          <span aria-hidden="true" className="absolute top-0 left-0 right-0 h-0.5" style={{ background: envTopLine }} />
         )}
+        <div className="flex-1 min-w-0 h-full">{tabBar}</div>
       </div>
 
       {/* 2. DataGrip 스타일 쿼리 실행 툴바 */}

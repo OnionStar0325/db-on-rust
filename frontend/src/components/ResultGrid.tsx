@@ -282,6 +282,8 @@ export const ResultGrid = React.memo(function ResultGrid({
   const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
   const headRef = useRef<HTMLTableSectionElement>(null);
+  // 고정 헤더의 실제 높이 (scroll-padding). 글꼴·확대 비율에 따라 28px 보다 조금 클 수 있다
+  const [headHeight, setHeadHeight] = useState(28);
 
   // ---- 가상 스크롤 상태: 보이는 구간의 행만 DOM 에 그린다 (모든 행 높이는 같다고 본다)
   const [rowHeight, setRowHeight] = useState(DEFAULT_ROW_HEIGHT);
@@ -1117,6 +1119,11 @@ export const ResultGrid = React.memo(function ResultGrid({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data, columns, rows.length > 0]);
 
+  useLayoutEffect(() => {
+    const h = headRef.current?.getBoundingClientRect().height ?? 0;
+    if (h > 0 && Math.ceil(h) !== headHeight) setHeadHeight(Math.ceil(h));
+  });
+
   // 행 컴포넌트가 부르는 동작: ref 를 매 렌더 최신 함수로 갱신 (행 props 는 그대로 → 행을 다시 그리지 않음)
   const rowHandlers = useRef<RowHandlers>(null as unknown as RowHandlers);
   rowHandlers.current = {
@@ -1199,7 +1206,8 @@ export const ResultGrid = React.memo(function ResultGrid({
           if (span.tagName === 'SPAN' && !span.title && span.parentElement?.dataset.cell) span.title = span.textContent ?? '';
         }}
         className="flex-1 overflow-auto bg-jb-bg outline-none focus:outline-none"
-        style={{ scrollPaddingTop: 28 }}
+        // 선택 셀을 보이게 스크롤할 때 고정 헤더 아래로 들어가지 않게 (실제 헤더 높이, 측정 전에는 28)
+        style={{ scrollPaddingTop: headHeight }}
         onScroll={(e) => {
           const el = e.currentTarget;
           // 블록이 바뀔 때만 상태가 바뀌어 다시 그린다 (같은 값이면 React 가 렌더를 건너뜀)
@@ -1218,10 +1226,12 @@ export const ResultGrid = React.memo(function ResultGrid({
             ))}
             {rightPad > 0 && <col style={{ width: rightPad }} />}
           </colgroup>
-          <thead ref={headRef} className="bg-jb-panel text-jb-muted sticky top-0 z-10 border-b border-jb-border shadow-sm">
+          {/* 고정 헤더: thead 가 아니라 칸(th)마다 sticky + 불투명 배경 (grid-head-cell, index.css).
+              thead 배경에 기대면 접힌 테두리 표에서 브라우저가 그 배경을 가끔 그리지 않아 값이 헤더 위로 비쳐 보인다 */}
+          <thead ref={headRef} className="text-jb-muted">
             <tr>
-              <th className="p-1.5 border-r border-jb-border text-center bg-jb-panel text-[10px]">#</th>
-              {leftPad > 0 && <th aria-hidden="true" className="p-0 bg-jb-panel" />}
+              <th className="grid-head-cell p-1.5 border-r border-jb-border text-center text-[10px]">#</th>
+              {leftPad > 0 && <th aria-hidden="true" className="grid-head-cell p-0" />}
               {visibleCols.map((i) => {
                 const col = columns[i];
                 const sortIdx = sorts.findIndex((s) => s.col === i);
@@ -1235,9 +1245,8 @@ export const ResultGrid = React.memo(function ResultGrid({
                       e.preventDefault();
                       setMenu({ x: e.clientX, y: e.clientY, col: i });
                     }}
-                    className={`relative p-1.5 border-r border-jb-border cursor-pointer hover:bg-jb-hover/60 ${
-                      active?.col === i ? 'bg-jb-hover/40' : ''
-                    }`}
+                    data-active={active?.col === i ? '' : undefined}
+                    className="grid-head-cell p-1.5 border-r border-jb-border cursor-pointer"
                   >
                     {/* 너비가 모자라면 데이터 유형이 먼저 줄어들고(가려지고), 그래도 모자랄 때만 컬럼명이 잘린다.
                         컬럼명 묶음은 줄어들지 않되 데이터 유형 간격(4px)과 메뉴 버튼 자리(18px)를 남긴 너비까지만 차지하고,
@@ -1287,7 +1296,7 @@ export const ResultGrid = React.memo(function ResultGrid({
                   </th>
                 );
               })}
-              {rightPad > 0 && <th aria-hidden="true" className="p-0 bg-jb-panel" />}
+              {rightPad > 0 && <th aria-hidden="true" className="grid-head-cell p-0" />}
             </tr>
           </thead>
           <tbody>

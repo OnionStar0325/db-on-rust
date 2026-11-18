@@ -100,3 +100,18 @@ body {
 .compare-focus-row > :last-child {
   box-shadow: inset -2px 0 0 0 theme('colors.jb.accent'), inset 0 2px 0 0 theme('colors.jb.accent'), inset 0 -2px 0 0 theme('colors.jb.accent');
 }
+
+/* 결과 그리드 고정 헤더 칸 (ResultGrid.tsx). 칸마다 sticky 로 붙이고 배경은 항상 불투명하게 둔다
+   (반투명이면 아래로 스크롤된 값이 비친다). 접힌 테두리는 칸과 함께 움직이지 않으므로 아래 선은 안쪽 그림자로 그린다 */
+.grid-head-cell {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background-color: theme('colors.jb.panel');
+  box-shadow: inset 0 -1px 0 0 theme('colors.jb.border');
+}
+.grid-head-cell:hover,
+.grid-head-cell[data-active] {
+  background-color: theme('colors.jb.hover');
+}
+

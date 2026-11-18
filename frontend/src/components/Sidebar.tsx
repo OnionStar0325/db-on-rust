@@ -9,7 +9,6 @@ import {
   Plus,
   Server,
   Pencil,
-  Plug,
   Unplug,
   Eye,
   Archive,
@@ -276,12 +275,12 @@ ${c.connection_url}`}
                   </div>
                   <div className="truncate text-[10px] text-jb-muted">{c.connection_url}</div>
                 </div>
+                {/* 환경 이름 글자 대신 색 점 (이름은 마우스를 올리면) */}
                 <span
-                  className="ml-2 shrink-0 text-[10px] font-bold px-1.5 rounded"
-                  style={{ backgroundColor: `${c.environment.primary_color}22`, color: c.environment.primary_color }}
-                >
-                  {envLabel(c)}
-                </span>
+                  title={envLabel(c)}
+                  className="ml-2 shrink-0 w-2 h-2 rounded-full"
+                  style={{ backgroundColor: c.environment.primary_color }}
+                />
               </div>
               </React.Fragment>
             ))
@@ -871,14 +870,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {conn && (
           <div className="mt-1.5 flex items-center justify-between text-[11px] text-jb-muted">
             <span className="flex items-center space-x-1.5 truncate">
-              <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: conn.environment.primary_color }} />
+              <span
+                title={envLabel(conn)}
+                className="w-2 h-2 rounded-full inline-block shrink-0"
+                style={{ backgroundColor: conn.environment.primary_color }}
+              />
               <span className="truncate">{conn.connection_url}</span>
-            </span>
-            <span
-              className="text-[10px] font-bold px-1.5 py-0.2 rounded"
-              style={{ backgroundColor: `${conn.environment.primary_color}22`, color: conn.environment.primary_color }}
-            >
-              {envLabel(conn)}
             </span>
           </div>
         )}
@@ -936,13 +933,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
               className="flex items-center space-x-1 px-1.5 py-1 hover:bg-jb-hover rounded cursor-pointer text-jb-text font-semibold"
             >
               {isOpen(rootId, true) ? <ChevronDown className="w-3.5 h-3.5 shrink-0 text-jb-muted" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0 text-jb-muted" />}
-              <Server className="w-3.5 h-3.5 shrink-0" style={{ color: conn.environment.primary_color }} />
-              <span className="truncate">{conn.name}</span>
-              {connState === 'connected' ? (
-                <Plug className="w-3 h-3 shrink-0 text-jb-success" aria-label={t('conn.state.connected')} />
-              ) : connState === 'disconnected' ? (
-                <Unplug className="w-3 h-3 shrink-0 text-jb-muted" aria-label={t('conn.state.disconnected')} />
-              ) : null}
+              {/* 접속 상태를 아이콘 색으로: 연결됨 녹색, 연결 중 파랑(깜빡임), 끊김·미연결 회색 */}
+              <Server
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  connState === 'connected'
+                    ? 'text-jb-success'
+                    : connState === 'connecting'
+                      ? 'text-jb-accent motion-safe:animate-pulse'
+                      : 'text-jb-muted'
+                }`}
+                role="img"
+                aria-label={t(`conn.state.${connState === 'none' ? 'disconnected' : connState}`)}
+              />
+              <span className="truncate" title={t(`conn.state.${connState === 'none' ? 'disconnected' : connState}`)}>
+                {conn.name}
+              </span>
             </div>
 
             {isOpen(rootId, true) && (
