@@ -455,6 +455,7 @@ export default function App() {
               onGridActiveChange={handleGridActiveChange}
               onApplyClick={handleApplyClick}
               tableName={gridContext?.table ?? ''}
+              tableSchema={gridContext?.schema ?? null}
               consoleLog={consoleLog}
               onClearConsole={handleClearConsole}
               editable={editable}

@@ -6,6 +6,7 @@ import { parseEdited, rawOf, textOf, valuesEqual } from '../utils/dataValue';
 import type { ExportTable } from '../utils/exportResult';
 import { parseTsv } from '../utils/tsv';
 import { toSqlInList } from '../utils/sqlInList';
+import { DmlKind, dmlUnavailable, generateDml, keyColumnsOf } from '../utils/sqlGenerate';
 import type { CompareRecord } from '../utils/rowCompare';
 import { RowCompareModal } from './RowCompareModal';
 import { GotoColumn } from './GotoColumn';
@@ -128,6 +129,9 @@ interface ResultGridProps {
   pendingCount?: number;
   /** 결과를 만든 DB 종류 (IN 조건 값 복사의 리터럴 형식). 모르면 custom (따옴표 문자열) */
   dbKind?: DatabaseKind;
+  /** 결과 테이블 (INSERT/UPDATE/MERGE 문 복사). 모르면 null (INSERT 는 자리표시 테이블) */
+  tableName?: string | null;
+  tableSchema?: string | null;
 }
 
 /** 컬럼 메타의 data_type → 편집 입력 해석용 기준 값 */
@@ -273,7 +277,7 @@ const GridRow = React.memo(function GridRow({
 export const ResultGrid = React.memo(function ResultGrid({
   data, dirtyCells, onCellChange, onSelectCell, filterText, newRows, deletedRows, onNewRowChange, onSelectedRowsChange,
   editable, primaryKeys, notice, hasMore, fetching, fetchSize, onFetchMore, onFetchAll, exportRef,
-  stateKey, initialActive, onActiveCellChange, onAddRow, onDeleteRow, onRevert, pendingCount = 0, dbKind = 'custom',
+  stateKey, initialActive, onActiveCellChange, onAddRow, onDeleteRow, onRevert, pendingCount = 0, dbKind = 'custom', tableName = null, tableSchema = null,
 }: ResultGridProps) {
   const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -422,6 +426,8 @@ export const ResultGrid = React.memo(function ResultGrid({
     exportRef.current = () => ({
       columns: columns.map((c) => c.name),
       rows: filteredView.map((i) => rows[i].values),
+      types: columns.map((c) => c.raw_type_name ?? ''),
+      keys: columns.map((c) => !!c.is_primary_key),
     });
     return () => {
       exportRef.current = null;
@@ -706,32 +712,51 @@ export const ResultGrid = React.memo(function ResultGrid({
     const colName = columns[col].name;
     const value = effectiveCell(row, col);
     const isNull = rawOf(value) === null;
-    const rowsTsv = (header: boolean) =>
-      [
-        ...(header ? [columns.map((c) => tsvField({ type: 'Text', value: c.name })).join('\t')] : []),
-        ...targetRows.map((r) => columns.map((_c, i) => tsvField(effectiveCell(r, i))).join('\t')),
+    // 복사 대상: 셀 영역 안에서 열었으면 그 영역, 아니면 우클릭한 셀 (화면의 행 순서, 적용 전 수정값 반영)
+    const sel = keepRange && range ? range : { top: view.indexOf(row), bottom: view.indexOf(row), left: col, right: col };
+    const selectionTsv = (header: boolean) => {
+      const cols: number[] = [];
+      for (let c = sel.left; c <= sel.right; c++) cols.push(c);
+      return [
+        ...(header ? [cols.map((c) => tsvField({ type: 'Text', value: columns[c].name })).join('\t')] : []),
+        ...view.slice(sel.top, sel.bottom + 1).map((r) => cols.map((c) => tsvField(effectiveCell(r, c))).join('\t')),
       ].join('\n');
+    };
     const setColFilter = (f: FilterSpec) => setFilters((prev) => ({ ...prev, [col]: f }));
-    const n = targetRows.length;
+    // SQL 문 복사: 선택 행들, 셀 영역이면 영역의 컬럼만 (MERGE 는 키 컬럼을 더한다), 아니면 모든 컬럼
+    const dmlTarget = {
+      kind: dbKind,
+      table: tableName,
+      schema: tableSchema,
+      columns: columns.map((c) => ({ name: c.name, rawType: c.raw_type_name })),
+      keyCols: keyColumnsOf(columns, primaryKeys),
+    };
+    const dmlCols = keepRange && range ? columns.map((_c, i) => i).filter((i) => i >= sel.left && i <= sel.right) : columns.map((_c, i) => i);
+    const dmlRows = () => view.slice(sel.top, sel.bottom + 1).map((r) => columns.map((_c, i) => effectiveCell(r, i)));
+    const dmlItem = (dml: DmlKind, label: string): MenuItem => ({
+      label,
+      disabled: !!dmlUnavailable(dml, dmlTarget, dmlCols),
+      onSelect: () => copyText(generateDml(dml, dmlTarget, dmlRows(), dmlCols)),
+    });
 
     const items: MenuItem[] = [
-      ...(keepRange && range
-        ? [{
-            label: t('ctx.copySelection', { r: range.bottom - range.top + 1, c: range.right - range.left + 1 }),
-            icon: Copy,
-            shortcut: 'Ctrl+C',
-            onSelect: () => copyText(rangeTsv()),
-          }]
-        : []),
-      { label: t('ctx.copyValue'), icon: keepRange ? undefined : Copy, shortcut: keepRange ? undefined : 'Ctrl+C', onSelect: () => copyText(textOf(value)) },
+      // 복사 / 복사 (헤더 포함): 선택된 셀 기준 TSV (Excel 붙여넣기 형식)
+      { label: t('ctx.copy'), icon: Copy, shortcut: 'Ctrl+C', onSelect: () => copyText(selectionTsv(false)) },
+      { label: t('ctx.copyHeader'), onSelect: () => copyText(selectionTsv(true)) },
+      { label: t('ctx.copyValue'), onSelect: () => copyText(textOf(value)) },
+      dmlItem('insert', t('ctx.copyInsert')),
+      dmlItem('update', t('ctx.copyUpdate')),
+      dmlItem('merge', t('ctx.copyMerge')),
       {
         // 영역이면 영역의 값, 아니면 대상 행들의 이 컬럼 값
         label: t('ctx.copyInList'),
         onSelect: () => copyText(inListOf(keepRange && range ? null : { rows: targetRows, col })),
       },
-      { label: t('ctx.copyRows', { n }), onSelect: () => copyText(rowsTsv(false)) },
-      { label: t('ctx.copyRowsHeader', { n }), onSelect: () => copyText(rowsTsv(true)) },
-      { label: t('grid.copyName'), onSelect: () => copyText(colName) },
+      {
+        // 선택된 셀 기준: 여러 컬럼에 걸친 영역이면 그 컬럼명들을 쉼표로 이어서 (SELECT/INSERT 컬럼 목록에 바로 쓰도록)
+        label: t('grid.copyName'),
+        onSelect: () => copyText(columns.slice(sel.left, sel.right + 1).map((c) => c.name).join(', ')),
+      },
       'separator',
       {
         label: t('grid.compareTitle'),

@@ -18,7 +18,8 @@ import { DatabaseKind, QueryResult, DataValue, ConsoleEntry, RecordField, MultiD
 import { ResultGrid, Cell as GridCell } from './ResultGrid';
 import { useI18n } from '../i18n';
 import { useMessage } from './MessageDialog';
-import { ExportFormat, ExportTable, saveExport } from '../utils/exportResult';
+import { ExportFormat, ExportTable, saveExport, saveTextFile } from '../utils/exportResult';
+import { DmlKind, DmlTarget, dmlUnavailable, generateDml, keyColumnsOf } from '../utils/sqlGenerate';
 import { mergeMultiRun } from '../utils/multiMerge';
 import { isDml } from '../utils/sqlStatements';
 
@@ -40,6 +41,8 @@ interface BottomPanelProps {
   onGridActiveChange?: (cell: GridCell | null) => void;
   onApplyClick: () => void;
   tableName?: string;
+  /** 결과 테이블의 스키마 (SQL 문 생성). 모르면 null */
+  tableSchema?: string | null;
   consoleLog: ConsoleEntry[];
   onClearConsole: () => void;
   /** 단일 테이블 SELECT 결과라서 행 추가/삭제/적용이 가능한지 */
@@ -86,6 +89,7 @@ export const BottomPanel = React.memo(function BottomPanel({
   onGridActiveChange,
   onApplyClick,
   tableName = 'users',
+  tableSchema = null,
   consoleLog,
   onClearConsole,
   editable,
@@ -173,6 +177,42 @@ export const BottomPanel = React.memo(function BottomPanel({
     window.addEventListener('mousedown', onDown);
     return () => window.removeEventListener('mousedown', onDown);
   }, [exportMenu]);
+
+  // SQL 문 내보내기 대상: 결과 탭은 현재 접속·테이블·키, 멀티 DB 결과는 테이블/키를 모르므로 INSERT 만 (자리표시 테이블)
+  const sqlTargetOf = (cols: { name: string; rawType?: string; is_primary_key?: boolean }[]): DmlTarget => {
+    const single = activeTab === 'result';
+    return {
+      kind: single ? dbKind ?? 'custom' : 'custom',
+      table: single ? tableName || null : null,
+      schema: single ? tableSchema : null,
+      columns: cols,
+      keyCols: single ? keyColumnsOf(cols, primaryKeys) : [],
+    };
+  };
+  const shownSqlTarget = shownData
+    ? sqlTargetOf(shownData.columns.map((c) => ({ name: c.name, rawType: c.raw_type_name, is_primary_key: c.is_primary_key })))
+    : null;
+  const allCols = shownData ? shownData.columns.map((_c, i) => i) : [];
+
+  const doExportSql = async (dml: DmlKind) => {
+    setExportMenu(false);
+    const getTable = exportRef.current;
+    if (!getTable || !shownData) return;
+    if (shownHasMore && !window.confirm(t('export.partial', { n: shownData.rows.length }))) return;
+    const table = getTable();
+    const target = sqlTargetOf(
+      table.columns.map((name, i) => ({ name, rawType: table.types?.[i], is_primary_key: table.keys?.[i] })),
+    );
+    const sql = generateDml(dml, target, table.rows, table.columns.map((_c, i) => i));
+    if (!sql) return;
+    const name = `${activeTab === 'multi' ? multiSel?.connectionName ?? 'result' : tableName || 'result'}-${dml}`;
+    try {
+      const path = await saveTextFile(name, 'sql', sql + '\n');
+      if (path) message.success(t('export.saved', { n: table.rows.length, path }));
+    } catch (err) {
+      message.error(t('export.failed'), err instanceof Error ? err.message : String(err));
+    }
+  };
 
   const doExport = async (format: ExportFormat) => {
     setExportMenu(false);
@@ -351,12 +391,29 @@ export const BottomPanel = React.memo(function BottomPanel({
               <Download className="w-3.5 h-3.5" />
             </button>
             {exportMenu && (
-              <div className="absolute right-0 top-full mt-1 z-30 w-32 bg-jb-panel border border-jb-border rounded shadow-2xl py-1 text-xs text-jb-text">
-                {(['csv', 'json'] as const).map((f) => (
+              <div className="absolute right-0 top-full mt-1 z-30 w-44 bg-jb-panel border border-jb-border rounded shadow-2xl py-1 text-xs text-jb-text">
+                {(['csv', 'tsv', 'json', 'md'] as const).map((f) => (
                   <button key={f} onClick={() => doExport(f)} className="w-full text-left px-3 py-1.5 hover:bg-jb-hover">
-                    {t(f === 'csv' ? 'export.csv' : 'export.json')}
+                    {t(`export.${f}`)}
                   </button>
                 ))}
+                <div className="my-1 border-t border-jb-border" />
+                <div className="px-3 py-0.5 text-[10px] text-jb-muted">{t('export.sqlGroup')}</div>
+                {(['insert', 'update', 'merge'] as const).map((dml) => {
+                  // UPDATE/MERGE 는 결과에 키(PK) 컬럼이 모두 있어야 한다
+                  const why = shownSqlTarget ? dmlUnavailable(dml, shownSqlTarget, allCols) : 'noKey';
+                  return (
+                    <button
+                      key={dml}
+                      onClick={() => doExportSql(dml)}
+                      disabled={!!why}
+                      title={why ? t(why === 'noKey' ? 'export.noKey' : 'export.onlyKeys') : undefined}
+                      className="w-full text-left px-3 py-1.5 hover:bg-jb-hover disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+                    >
+                      {t(`export.sql.${dml}`)}
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -369,6 +426,8 @@ export const BottomPanel = React.memo(function BottomPanel({
           <ResultGrid
             data={data}
             dbKind={dbKind}
+            tableName={tableName || null}
+            tableSchema={tableSchema}
             dirtyCells={dirtyCells}
             onCellChange={onCellChange}
             onSelectCell={onSelectCell}

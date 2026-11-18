@@ -278,8 +278,8 @@ pub async fn save_export_file(
     if !state.desktop {
         return Err((StatusCode::FORBIDDEN, "only available in the desktop app".into()));
     }
-    if !matches!(req.ext.as_str(), "csv" | "json" | "md") {
-        return Err((StatusCode::BAD_REQUEST, "ext must be csv, json or md".into()));
+    if !matches!(req.ext.as_str(), "csv" | "tsv" | "json" | "md" | "sql") {
+        return Err((StatusCode::BAD_REQUEST, "ext must be csv, tsv, json, md or sql".into()));
     }
     let dir = downloads_dir(&state);
     std::fs::create_dir_all(&dir).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;

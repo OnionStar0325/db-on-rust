@@ -2,12 +2,16 @@ import { DataValue } from '../types';
 import { rawOf, textOf } from './dataValue';
 import { postJson } from './api';
 
-export type ExportFormat = 'csv' | 'json';
+export type ExportFormat = 'csv' | 'tsv' | 'json' | 'md';
 
 /** 내보낼 표 데이터 (그리드의 필터/정렬이 반영된 행 순서) */
 export interface ExportTable {
   columns: string[];
   rows: DataValue[][];
+  /** 컬럼의 DB 형식 이름 (SQL 문 생성의 리터럴 형식) */
+  types?: string[];
+  /** 드라이버가 키로 표시한 컬럼 */
+  keys?: boolean[];
 }
 
 const csvField = (s: string) => (/[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
@@ -17,6 +21,22 @@ export const toCsv = ({ columns, rows }: ExportTable): string =>
   '﻿' +
   [columns.map(csvField).join(','), ...rows.map((r) => r.map((v) => csvField(textOf(v))).join(','))].join('\r\n') +
   '\r\n';
+
+const tsvField = (s: string) => (/[\t\r\n"]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+
+/** TSV: 탭 구분 (Excel 붙여넣기 형식). 첫 줄 컬럼명, NULL 은 빈 칸 */
+export const toTsv = ({ columns, rows }: ExportTable): string =>
+  [columns.map(tsvField).join('\t'), ...rows.map((r) => r.map((v) => tsvField(textOf(v))).join('\t'))].join('\r\n') + '\r\n';
+
+const mdField = (s: string) => s.replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r?\n/g, '<br>');
+
+/** Markdown 표. NULL 은 빈 칸 */
+export const toMarkdown = ({ columns, rows }: ExportTable): string =>
+  [
+    `| ${columns.map(mdField).join(' | ')} |`,
+    `| ${columns.map(() => '---').join(' | ')} |`,
+    ...rows.map((r) => `| ${r.map((v) => mdField(textOf(v))).join(' | ')} |`),
+  ].join('\n') + '\n';
 
 /** JSON: 행마다 { 컬럼명: 값 } 객체의 배열. 숫자/불리언/JSON 값은 타입을 유지하고 NULL 은 null. */
 export const toJson = ({ columns, rows }: ExportTable): string =>
@@ -41,15 +61,21 @@ const isDesktop = (): Promise<boolean> => {
  * (웹뷰의 파일 다운로드에 의존하지 않음). 웹은 브라우저 다운로드를 쓰고 null 을 돌려준다.
  */
 export const saveExport = (name: string, format: ExportFormat, table: ExportTable): Promise<string | null> =>
-  saveTextFile(name, format, format === 'csv' ? toCsv(table) : toJson(table));
+  saveTextFile(
+    name,
+    format,
+    format === 'csv' ? toCsv(table) : format === 'tsv' ? toTsv(table) : format === 'md' ? toMarkdown(table) : toJson(table),
+  );
 
 const MIME: Record<SaveExt, string> = {
   csv: 'text/csv;charset=utf-8',
+  tsv: 'text/tab-separated-values;charset=utf-8',
   json: 'application/json',
   md: 'text/markdown;charset=utf-8',
+  sql: 'application/sql;charset=utf-8',
 };
 
-export type SaveExt = ExportFormat | 'md';
+export type SaveExt = ExportFormat | 'sql';
 
 /** 텍스트 파일 저장. 저장 위치 규칙은 saveExport 와 같다 */
 export const saveTextFile = async (name: string, format: SaveExt, content: string): Promise<string | null> => {
