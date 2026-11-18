@@ -28,6 +28,7 @@ export const DEFAULT_KEYMAP: Keymap = {
   switchConnection: 'Ctrl+Shift+E',
   newTab: 'Ctrl+Alt+N',
   closeTab: 'Ctrl+F4',
+  toggleColumnMode: 'Ctrl+Shift+I',
 };
 
 const tpl = (abbr: string, description: string, text: string): LiveTemplate => ({

@@ -153,6 +153,7 @@ export default function App() {
   const currentConnRef = useRef<ConnectionProfile | null>(currentConnection);
   currentConnRef.current = currentConnection;
   const [poolTick, setPoolTick] = useState(0);
+  const [columnMode, setColumnMode] = useState(false);
 
   const multiTargetsOf = (tab: TabState | undefined): ConnectionProfile[] =>
     (tab?.multiTargets ?? []).map((id) => connections.find((c) => c.id === id)).filter((c): c is ConnectionProfile => !!c);
@@ -284,6 +285,7 @@ export default function App() {
       case 'switchConnection': setConnSwitcherOpen(true); break;
       case 'newTab': addTab(); break;
       case 'closeTab': closeTab(activeTabId); break;
+      case 'toggleColumnMode': setColumnMode((c) => !c); break;
       default: break; // duplicateLine / deleteLine 은 에디터가 직접 처리
     }
   };
@@ -432,6 +434,7 @@ export default function App() {
               runError={activeTab?.runError ?? null}
               runMarks={activeTab?.runMarks ?? null}
               onDismissError={() => setTabRunError(activeTabId, null)}
+              columnMode={columnMode}
             />
           </div>
 
@@ -509,6 +512,7 @@ export default function App() {
         hasMore={fetchInfo.hasMore}
         pool={poolStatus}
         connState={connState}
+        columnMode={columnMode}
       />
 
       {/* 팝업 모달들 */}

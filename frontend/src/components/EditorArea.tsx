@@ -51,6 +51,8 @@ interface EditorAreaProps {
   onDismissError?: () => void;
   /** 실행 표시: 실행 중/완료된 문장 위치 (에디터 왼쪽). 없으면 null */
   runMarks?: RunMark[] | null;
+  /** 컬럼(열) 블록 선택 모드 활성화 여부 */
+  columnMode?: boolean;
 }
 
 export const EditorArea: React.FC<EditorAreaProps> = ({
@@ -74,6 +76,7 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
   runError = null,
   onDismissError,
   runMarks = null,
+  columnMode = false,
 }) => {
   const { t } = useI18n();
   const { settings } = useSettings();
@@ -217,6 +220,7 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
             <Variable className="w-3.5 h-3.5" />
             <span className="text-[11px]">{t('editor.variables')}</span>
           </button>
+
         </div>
 
         <div className="flex items-center space-x-2 text-[11px] text-jb-muted font-mono">
@@ -295,6 +299,7 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
           onSelectionChange={onSelectionChange}
           errorMarks={errorMarks}
           runMarks={runMarks}
+          columnMode={columnMode}
         />
       </div>
 

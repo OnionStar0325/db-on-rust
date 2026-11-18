@@ -199,18 +199,26 @@ export function useTxHeartbeat(
 /** 에디터 밖(그리드 등)에서도 전역 단축키 동작. 에디터 안에서는 Monaco 가 처리하므로 중복 실행 방지. */
 export function useGlobalShortcuts(settings: Settings, handleActionRef: RefObject<(id: ActionId) => void>) {
   useEffect(() => {
-    const globalActions: ActionId[] = ['settings', 'switchTab', 'switchConnection', 'newTab', 'closeTab'];
+    const globalActions: ActionId[] = ['settings', 'switchTab', 'switchConnection', 'newTab', 'closeTab', 'toggleColumnMode'];
     const onKey = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement | null)?.closest?.('.monaco-editor')) return;
       const combo = comboFromEvent(e);
+      // Ctrl+Shift+I 등 브라우저 기본 동작(개발자 도구 등) 방지
+      if (combo && combo === settings.keymap.toggleColumnMode) {
+        e.preventDefault();
+      }
+      if ((e.target as HTMLElement | null)?.closest?.('.monaco-editor')) return;
       if (!combo) return;
+      // 캡처 단계라 포커스된 영역보다 먼저 받는다. 그 영역이 직접 쓰는 단축키(data-local-keys)는 넘겨준다
+      // (예: 결과 그리드의 Ctrl+Alt+N 은 NULL 입력이지 새 탭이 아니다)
+      const owner = (e.target as HTMLElement | null)?.closest?.<HTMLElement>('[data-local-keys]');
+      if (owner?.dataset.localKeys?.split(' ').includes(combo)) return;
       const id = globalActions.find((a) => settings.keymap[a] === combo);
       if (id) {
         e.preventDefault();
         handleActionRef.current(id);
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [settings.keymap]);
 }

@@ -64,6 +64,8 @@ interface SqlEditorProps {
   errorMarks?: { offset: number; message: string }[] | null;
   /** 실행 표시: 실행 중(회전)/완료(녹색)인 문장의 문서 오프셋 */
   runMarks?: { offset: number; state: 'running' | 'done' }[] | null;
+  /** 컬럼(열) 블록 선택 모드 활성화 여부 */
+  columnMode?: boolean;
 }
 
 export const SqlEditor: React.FC<SqlEditorProps> = ({
@@ -75,6 +77,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
   onSelectionChange,
   errorMarks = null,
   runMarks = null,
+  columnMode = false,
 }) => {
   const { t } = useI18n();
   const { settings } = useSettings();
@@ -240,6 +243,50 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runMarks, doc, ready]);
 
+  // ---- 컬럼 선택 모드 동기화
+  // 모드를 바꿀 때 지금 선택 영역도 새 모드 기준으로 바꾼다.
+  //  블록(일반) → 컬럼: 여러 줄 선택을 시작/끝 열 사이의 사각형(줄마다 선택)으로
+  //  컬럼 → 블록: 줄마다의 선택들을 첫 선택의 시작부터 마지막 선택의 끝까지 이어진 선택으로
+  useEffect(() => {
+    if (!ready || !editorRef.current || !monacoRef.current) return;
+    const editor = editorRef.current;
+    const monaco = monacoRef.current;
+    if (editor.getOption(monaco.editor.EditorOption.columnSelection) === !!columnMode) return;
+    editor.updateOptions({ columnSelection: !!columnMode });
+    const model = editor.getModel();
+    const sels: any[] = editor.getSelections() ?? [];
+    if (!model || sels.length === 0) return;
+    if (columnMode) {
+      if (sels.length !== 1 || sels[0].startLineNumber === sels[0].endLineNumber) return;
+      const s = sels[0];
+      // 선택을 시작한 쪽(anchor)과 커서 쪽의 열로 사각형을 만든다
+      const fromCol = s.selectionStartColumn;
+      const toCol = s.positionColumn;
+      const down = s.positionLineNumber >= s.selectionStartLineNumber;
+      const lines: number[] = [];
+      for (let l = s.startLineNumber; l <= s.endLineNumber; l++) lines.push(l);
+      if (!down) lines.reverse();
+      editor.setSelections(
+        lines.map((l) => {
+          const max = model.getLineMaxColumn(l);
+          return new monaco.Selection(l, Math.min(fromCol, max), l, Math.min(toCol, max));
+        }),
+      );
+    } else {
+      if (sels.length < 2) return;
+      const sorted = [...sels].sort((a, b) => a.startLineNumber - b.startLineNumber || a.startColumn - b.startColumn);
+      const first = sorted[0];
+      const last = sorted[sorted.length - 1];
+      // 커서가 위쪽 줄에 있었으면(위로 끌어 선택) 방향을 유지한다
+      const up = sels[sels.length - 1].positionLineNumber < sels[0].positionLineNumber;
+      editor.setSelection(
+        up
+          ? new monaco.Selection(last.endLineNumber, last.endColumn, first.startLineNumber, first.startColumn)
+          : new monaco.Selection(first.startLineNumber, first.startColumn, last.endLineNumber, last.endColumn),
+      );
+    }
+  }, [columnMode, ready]);
+
   // ---- 키맵: 설정이 바뀔 때마다 액션 재등록
   useEffect(() => {
     if (!ready) return;
@@ -250,6 +297,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
     const builtin: Partial<Record<ActionId, () => void>> = {
       duplicateLine: () => editor.trigger('keymap', 'editor.action.copyLinesDownAction', null),
       deleteLine: () => editor.trigger('keymap', 'editor.action.deleteLines', null),
+      toggleColumnMode: () => onActionRef.current('toggleColumnMode'),
     };
 
     for (const id of ACTION_IDS) {
@@ -436,6 +484,12 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
         end: model.getOffsetAt(e.selection.getEndPosition()),
       });
     });
+
+    // Ctrl+Shift+I 직접 등록 (브라우저 DevTools 방지 및 컬럼 모드 토글)
+    editor.addCommand(
+      monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyI,
+      () => onActionRef.current('toggleColumnMode'),
+    );
 
     setReady(true);
   };

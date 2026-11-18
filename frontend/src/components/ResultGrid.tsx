@@ -299,7 +299,7 @@ export const ResultGrid = React.memo(function ResultGrid({
     return initialActive && initialActive.row < r + newRows.length && initialActive.col < c ? initialActive : null;
   });
   // 영역 선택의 고정 모서리. 다른 모서리는 active (Shift+클릭·Shift+방향키·드래그로 옮긴다). null 이면 영역 없음.
-  // fullRows 면 컬럼과 상관없이 걸친 행의 모든 컬럼이 영역이다 (Ctrl+Space 행 선택. Shift 로 넓혀도 유지)
+  // fullRows 면 컬럼과 상관없이 걸친 행의 모든 컬럼이 영역이다 (Shift+Space 행 선택. Shift 로 넓혀도 유지)
   const [anchor, setAnchor] = useState<(Cell & { fullRows?: boolean }) | null>(null);
   // 마우스 드래그로 영역을 고르는 중인지
   const dragging = useRef(false);
@@ -838,14 +838,25 @@ export const ResultGrid = React.memo(function ResultGrid({
       return;
     }
 
-    // Ctrl+Space: 선택 행(셀 영역이면 걸친 행 모두)의 모든 컬럼을 영역으로 선택.
+    // Shift+Space: 선택 행(셀 영역이면 걸친 행 모두)의 모든 컬럼을 영역으로 선택.
     // 선택 셀은 그대로 두고(화면도 움직이지 않음), 고정 모서리를 반대쪽 끝 행에 두어 행 단위 영역으로 표시한다
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.code === 'Space' || e.key === ' ') && active) {
+    const isSpace = e.code === 'Space' || e.key === ' ';
+    if (isSpace && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && active) {
       e.preventDefault();
       const pos = view.indexOf(active.row);
       if (pos < 0) return;
       const otherEnd = range ? (range.top === pos ? range.bottom : range.top) : pos;
       setAnchor({ row: view[otherEnd], col: active.col, fullRows: true });
+      return;
+    }
+
+    // Ctrl+Shift+I: 선택 컬럼(셀 영역이면 걸친 컬럼 모두)의 모든 행을 영역으로 선택 (컬럼 모드 선택)
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && (e.code === 'KeyI' || e.key.toLowerCase() === 'i') && active) {
+      e.preventDefault();
+      e.stopPropagation();
+      const otherCol = range ? (range.left === active.col ? range.right : range.left) : active.col;
+      setAnchor({ row: view[view.length - 1], col: otherCol });
+      select(view[0], active.col, true);
       return;
     }
 
@@ -1142,6 +1153,8 @@ export const ResultGrid = React.memo(function ResultGrid({
       <div
         ref={containerRef}
         tabIndex={0}
+        // 전역 단축키보다 그리드 동작이 우선하는 키 (app/hooks.ts useGlobalShortcuts)
+        data-local-keys="Ctrl+Alt+N Shift+Space Ctrl+Y Ctrl+D Ctrl+A Ctrl+C Ctrl+O"
         onKeyDown={onKeyDown}
         onPaste={(e) => {
           if (editing) return; // 편집 입력창의 붙여넣기는 그대로

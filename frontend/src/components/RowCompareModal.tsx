@@ -272,7 +272,8 @@ export const RowCompareModal: React.FC<RowCompareModalProps> = ({ columns, recor
                     <tr
                       key={l.col}
                       data-col={l.col}
-                      className={`border-b border-jb-border/40 align-top ${focusCol === l.col ? 'outline outline-2 -outline-offset-2 outline-jb-accent' : ''}`}
+                      // 이동한 컬럼 강조: 고정 열(컬럼명)이 줄의 outline 을 덮으므로 칸마다 안쪽 테두리로 그린다 (index.css)
+                      className={`border-b border-jb-border/40 align-top ${focusCol === l.col ? 'compare-focus-row' : ''}`}
                     >
                       <th
                         scope="row"

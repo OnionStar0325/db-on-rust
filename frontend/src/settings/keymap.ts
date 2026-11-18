@@ -13,6 +13,7 @@ export const ACTION_IDS: ActionId[] = [
   'switchConnection',
   'newTab',
   'closeTab',
+  'toggleColumnMode',
 ];
 
 const NAMED: Record<string, string> = {

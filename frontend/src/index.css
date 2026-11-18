@@ -88,3 +88,15 @@ body {
   width: 3px !important;
   margin-left: 3px;
 }
+
+/* 행 비교 팝업: 컬럼 이동으로 고른 줄 강조 (RowCompareModal.tsx).
+   컬럼명 칸은 sticky 라 줄(tr)의 outline 을 덮으므로 칸마다 안쪽 그림자로 테두리를 그린다 */
+.compare-focus-row > * {
+  box-shadow: inset 0 2px 0 0 theme('colors.jb.accent'), inset 0 -2px 0 0 theme('colors.jb.accent');
+}
+.compare-focus-row > :first-child {
+  box-shadow: inset 2px 0 0 0 theme('colors.jb.accent'), inset 0 2px 0 0 theme('colors.jb.accent'), inset 0 -2px 0 0 theme('colors.jb.accent');
+}
+.compare-focus-row > :last-child {
+  box-shadow: inset -2px 0 0 0 theme('colors.jb.accent'), inset 0 2px 0 0 theme('colors.jb.accent'), inset 0 -2px 0 0 theme('colors.jb.accent');
+}

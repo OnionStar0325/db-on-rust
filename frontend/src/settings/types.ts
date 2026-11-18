@@ -33,7 +33,8 @@ export type ActionId =
   | 'switchTab'
   | 'switchConnection'
   | 'newTab'
-  | 'closeTab';
+  | 'closeTab'
+  | 'toggleColumnMode';
 
 export type Keymap = Record<ActionId, string>;
 

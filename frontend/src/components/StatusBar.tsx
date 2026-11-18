@@ -1,5 +1,5 @@
 import React from 'react';
-import { Database, ShieldCheck, Clock, Layers, Plug, Unplug, Loader2 } from 'lucide-react';
+import { Database, ShieldCheck, Clock, Layers, Plug, Unplug, Loader2, BoxSelect } from 'lucide-react';
 import { ConnState, ConnectionProfile, PoolStatus, QueryResult, dbTimeOf, openConnectionsOf } from '../types';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { useI18n } from '../i18n';
@@ -16,6 +16,8 @@ interface StatusBarProps {
   pool?: PoolStatus | null;
   /** 현재 접속의 연결 상태 */
   connState?: ConnState;
+  /** 에디터 컬럼 선택 모드가 켜져 있으면 표시 */
+  columnMode?: boolean;
 }
 
 export const StatusBar: React.FC<StatusBarProps> = ({
@@ -26,6 +28,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   eol,
   pool = null,
   connState = 'none',
+  columnMode = false,
 }) => {
   const { t } = useI18n();
   const primaryColor = currentConnection?.environment.primary_color || '#336fe6';
@@ -87,6 +90,13 @@ export const StatusBar: React.FC<StatusBarProps> = ({
           <span className="text-jb-warn font-semibold">
             {t('status.pending', { n: dirtyCount })}
           </span>
+        )}
+
+        {columnMode && (
+          <div role="status" className="flex items-center space-x-1 text-jb-muted">
+            <BoxSelect className="w-3 h-3 text-jb-accent" />
+            <span>{t('editor.columnMode')}</span>
+          </div>
         )}
 
         {queryResult && (
