@@ -199,7 +199,7 @@ export function useTxHeartbeat(
 /** 에디터 밖(그리드 등)에서도 전역 단축키 동작. 에디터 안에서는 Monaco 가 처리하므로 중복 실행 방지. */
 export function useGlobalShortcuts(settings: Settings, handleActionRef: RefObject<(id: ActionId) => void>) {
   useEffect(() => {
-    const globalActions: ActionId[] = ['settings', 'switchTab', 'switchConnection', 'newTab', 'closeTab', 'toggleColumnMode'];
+    const globalActions: ActionId[] = ['settings', 'switchTab', 'switchConnection', 'queryHistory', 'newTab', 'closeTab', 'toggleColumnMode'];
     const onKey = (e: KeyboardEvent) => {
       const combo = comboFromEvent(e);
       // Ctrl+Shift+I 등 브라우저 기본 동작(개발자 도구 등) 방지
@@ -222,3 +222,19 @@ export function useGlobalShortcuts(settings: Settings, handleActionRef: RefObjec
     return () => window.removeEventListener('keydown', onKey, true);
   }, [settings.keymap]);
 }
+
+/** 이 너비보다 좁으면 오른쪽 패널을 접는다 / 사이드바를 서랍으로 바꾼다 (px) */
+export const NARROW_RIGHT = 900;
+export const NARROW_SIDEBAR = 640;
+
+/** 창 너비 (크기가 바뀌면 다시 그린다) */
+export function useViewportWidth(): number {
+  const [w, setW] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const onResize = () => setW(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  return w;
+}
+

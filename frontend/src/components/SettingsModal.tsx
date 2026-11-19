@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useMessage } from './MessageDialog';
 import { X, Plus, Trash2, RotateCcw } from 'lucide-react';
 import { useI18n, MessageKey } from '../i18n';
 import { ActionId, LiveTemplate, useSettings } from '../settings';
@@ -92,6 +93,7 @@ export const SettingsModal: React.FC<Props> = ({ isOpen, initialTab = 'templates
 
 const TemplatesTab: React.FC = () => {
   const { t } = useI18n();
+  const message = useMessage();
   const { settings, setTemplates, resetTemplates } = useSettings();
   const list = settings.templates;
   const [selectedId, setSelectedId] = useState<string | null>(list[0]?.id ?? null);
@@ -113,8 +115,8 @@ const TemplatesTab: React.FC = () => {
     setSelectedId(rest[0]?.id ?? null);
   };
 
-  const reset = () => {
-    if (window.confirm(t('lt.confirmReset'))) {
+  const reset = async () => {
+    if (await message.confirm({ message: t('lt.confirmReset'), danger: true })) {
       resetTemplates();
       setSelectedId(null);
     }
@@ -129,7 +131,7 @@ const TemplatesTab: React.FC = () => {
           <button onClick={add} title={t('lt.add')} className="p-1.5 rounded hover:bg-jb-hover text-jb-muted hover:text-jb-text">
             <Plus className="w-3.5 h-3.5" />
           </button>
-          <button onClick={remove} disabled={!selected} title={t('lt.delete')} className="p-1.5 rounded hover:bg-jb-hover text-jb-muted hover:text-red-400 disabled:opacity-40">
+          <button onClick={remove} disabled={!selected} title={t('lt.delete')} className="p-1.5 rounded hover:bg-jb-hover text-jb-muted hover:text-jb-error disabled:opacity-40">
             <Trash2 className="w-3.5 h-3.5" />
           </button>
           <button onClick={reset} title={t('lt.reset')} className="p-1.5 rounded hover:bg-jb-hover text-jb-muted hover:text-jb-text">
@@ -212,6 +214,7 @@ const ExecutionTab: React.FC = () => {
   ];
 
   const presets = [100, 500, 1000, 5000, 0];
+  const timeoutPresets = [60, 300, 600, 0];
 
   return (
     <div className="h-full overflow-y-auto p-4 space-y-4">
@@ -239,6 +242,33 @@ const ExecutionTab: React.FC = () => {
           ))}
         </div>
         <div className="text-[11px] text-jb-muted leading-relaxed">{t('exec.fetchSizeDesc')}</div>
+      </div>
+
+      <div className="space-y-1.5">
+        <div className="font-semibold">{t('exec.timeout')}</div>
+        <div className="flex items-center space-x-2">
+          <input
+            type="number"
+            min={0}
+            step={30}
+            value={exec.queryTimeoutSec}
+            onChange={(e) => setExec({ ...exec, queryTimeoutSec: Math.max(0, Math.floor(Number(e.target.value) || 0)) })}
+            className="w-28 bg-jb-bg border border-jb-border text-jb-text text-xs rounded px-2 py-1.5 focus:outline-none focus:border-jb-accent font-mono"
+          />
+          <span className="text-[11px] text-jb-muted">{t('exec.timeoutUnit')}</span>
+          {timeoutPresets.map((p) => (
+            <button
+              key={p}
+              onClick={() => setExec({ ...exec, queryTimeoutSec: p })}
+              className={`px-2 py-1 rounded border text-[11px] ${
+                exec.queryTimeoutSec === p ? 'border-jb-accent text-jb-accent' : 'border-jb-border text-jb-muted hover:text-jb-text hover:bg-jb-hover'
+              }`}
+            >
+              {p === 0 ? t('exec.timeoutNone') : p}
+            </button>
+          ))}
+        </div>
+        <div className="text-[11px] text-jb-muted leading-relaxed">{t('exec.timeoutDesc')}</div>
       </div>
 
       {rows.map((r) => (

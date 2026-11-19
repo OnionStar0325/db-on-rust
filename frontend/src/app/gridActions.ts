@@ -10,9 +10,9 @@ import type { TxActions } from './txActions';
 /** 결과 그리드 편집: 셀 수정/행 추가/행 삭제를 모아 SQL 로 미리 보고(Dry-Run) DB 에 적용한다 */
 export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx'> & Pick<QueryActions, 'runResolved'>) {
   const {
-    t, tabs, activeTabId, currentConnection, queryResult, gridContext, dirtyCells, setDirtyCells, newRows, setNewRows,
+    t, message, tabs, activeTabId, currentConnection, queryResult, gridContext, dirtyCells, setDirtyCells, newRows, setNewRows,
     deletedRows, setDeletedRows, setSelectedCellData, setApplySql, setApplyError, pendingCount, editable, handleRevert,
-    applying, setApplying, applyIdRef, setApplyModalOpen, lastRun, log, setTabTx, runResolved,
+    applying, setApplying, applyIdRef, setApplyModalOpen, lastRun, log, setTabTx, runResolved, pushGridUndo,
   } = s;
 
   // 그리드 셀 변경 핸들러
@@ -36,7 +36,7 @@ export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx'> & Pi
 
   // 셀 클릭 시 우측 패널(JSON View / Script)과 실시간 연동.
   // 패널을 감춰 두었으면 열지 않는다 (사용자가 감춘 상태를 유지)
-  const handleSelectCell = (colName: string, value: DataValue, record: RecordField[], _refresh?: boolean) => {
+  const handleSelectCell = (colName: string, value: DataValue, record: RecordField[]) => {
     setSelectedCellData({ colName, value, record });
   };
 
@@ -121,8 +121,11 @@ export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx'> & Pi
       committed: boolean;
       error: string | null;
       tx_pending?: boolean;
+      tx_reset?: boolean;
     };
     if (txSession && typeof data.tx_pending === 'boolean') setTabTx(txSession, { txPending: data.tx_pending });
+    // 수동 커밋 세션의 연결 상태를 알 수 없어 서버가 세션을 닫았다 (커밋하지 않은 변경은 롤백됨)
+    if (data.tx_reset) message.warning(t('tx.sessionReset'));
     return data;
   };
 
@@ -162,6 +165,7 @@ export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx'> & Pi
   // Add row: 빈 행을 맨 아래에 추가
   const handleAddRow = () => {
     if (!queryResult || !editable) return;
+    pushGridUndo();
     setNewRows((prev) => [...prev, queryResult.columns.map((): DataValue => ({ type: 'Null' }))]);
   };
 
@@ -173,6 +177,7 @@ export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx'> & Pi
     const originalCount = queryResult.rows.length;
     const added = new Set(rows.filter((r) => r >= originalCount).map((r) => r - originalCount));
     const existing = rows.filter((r) => r < originalCount);
+    pushGridUndo();
     if (added.size) setNewRows((prev) => prev.filter((_, i) => !added.has(i)));
     if (existing.length) {
       setDeletedRows((prev) => {

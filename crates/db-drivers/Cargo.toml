@@ -9,6 +9,7 @@ default = []
 oracle = ["dep:oracle"]
 
 [dependencies]
+tracing = "0.1"
 db-core = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }

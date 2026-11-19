@@ -4,7 +4,7 @@
  * - 값 리터럴은 IN 조건 값 복사와 같은 규칙(sqlInList.ts `sqlLiteral`)을 쓴다
  * - 식별자는 서버의 그리드 변경 SQL(crates/db-core/src/diff.rs `escape_identifier`)처럼 DB 별 따옴표로 감싼다
  * - UPDATE 와 MERGE 는 행을 찾을 키(PK) 컬럼이 필요하다. 키를 모르거나 결과에 없으면 만들지 않는다
- * - MERGE 는 DB 마다 문법이 다르다:
+ * - MERGE 는 행을 MERGE_BATCH(100)개씩 묶어 문장 하나로 만든다. DB 마다 문법이 다르다:
  *   Oracle `MERGE INTO … USING (SELECT … FROM DUAL)`, SQL Server `MERGE INTO … USING (VALUES …)`,
  *   PostgreSQL/SQLite `INSERT … ON CONFLICT … DO UPDATE`, MySQL `INSERT … ON DUPLICATE KEY UPDATE`
  */
@@ -12,6 +12,9 @@ import type { DatabaseKind, DataValue } from '../types';
 import { sqlLiteral } from './sqlInList';
 
 export type DmlKind = 'insert' | 'update' | 'merge';
+
+/** MERGE(UPSERT) 문 하나에 넣는 최대 행 수 */
+export const MERGE_BATCH = 100;
 
 /** 테이블을 모를 때(조인·식 결과 등) INSERT 에 쓰는 자리표시 이름 */
 export const PLACEHOLDER_TABLE = 'MY_TABLE';
@@ -93,34 +96,39 @@ export const generateDml = (dml: DmlKind, t: DmlTarget, rows: DataValue[][], col
       .join('\n');
   }
 
-  // MERGE: 키 컬럼 + 고른 컬럼 (원래 컬럼 순서)
+  // MERGE: 키 컬럼 + 고른 컬럼 (원래 컬럼 순서). 행을 MERGE_BATCH 개씩 묶어 문장 하나로 만든다
   const all = [...new Set([...t.keyCols, ...cols])].sort((a, b) => a - b);
   const setCols = all.filter((c) => !t.keyCols.includes(c));
   const names = all.map(q).join(', ');
   const on = t.keyCols.map((k) => `t.${q(k)} = s.${q(k)}`).join(' AND ');
-  return rows
-    .map((r) => {
-      const values = all.map((c) => lit(r, c)).join(', ');
+  const tuple = (r: DataValue[]) => `(${all.map((c) => lit(r, c)).join(', ')})`;
+  const batches: DataValue[][][] = [];
+  for (let i = 0; i < rows.length; i += MERGE_BATCH) batches.push(rows.slice(i, i + MERGE_BATCH));
+  return batches
+    .map((batch) => {
+      // 여러 행이면 VALUES / UNION ALL 을 줄마다 나눠 읽기 쉽게 한다
+      const sep = batch.length > 1 ? ',\n  ' : ', ';
+      const values = batch.map(tuple).join(sep);
       switch (t.kind) {
         case 'oracle': {
-          const src = all.map((c) => `${lit(r, c)} AS ${q(c)}`).join(', ');
+          const src = batch.map((r) => `SELECT ${all.map((c) => `${lit(r, c)} AS ${q(c)}`).join(', ')} FROM DUAL`).join(batch.length > 1 ? '\n  UNION ALL ' : '');
           const upd = setCols.length ? ` WHEN MATCHED THEN UPDATE SET ${setCols.map((c) => `t.${q(c)} = s.${q(c)}`).join(', ')}` : '';
-          return `MERGE INTO ${table} t USING (SELECT ${src} FROM DUAL) s ON (${on})${upd} WHEN NOT MATCHED THEN INSERT (${names}) VALUES (${all.map((c) => `s.${q(c)}`).join(', ')});`;
+          return `MERGE INTO ${table} t USING (${src}) s ON (${on})${upd} WHEN NOT MATCHED THEN INSERT (${names}) VALUES (${all.map((c) => `s.${q(c)}`).join(', ')});`;
         }
         case 'postgres':
         case 'sqlite': {
           const keys = t.keyCols.map(q).join(', ');
           const act = setCols.length ? `DO UPDATE SET ${setCols.map((c) => `${q(c)} = EXCLUDED.${q(c)}`).join(', ')}` : 'DO NOTHING';
-          return `INSERT INTO ${table} (${names}) VALUES (${values}) ON CONFLICT (${keys}) ${act};`;
+          return `INSERT INTO ${table} (${names}) VALUES ${values} ON CONFLICT (${keys}) ${act};`;
         }
         case 'mysql': {
-          if (!setCols.length) return `INSERT IGNORE INTO ${table} (${names}) VALUES (${values});`;
-          return `INSERT INTO ${table} (${names}) VALUES (${values}) ON DUPLICATE KEY UPDATE ${setCols.map((c) => `${q(c)} = VALUES(${q(c)})`).join(', ')};`;
+          if (!setCols.length) return `INSERT IGNORE INTO ${table} (${names}) VALUES ${values};`;
+          return `INSERT INTO ${table} (${names}) VALUES ${values} ON DUPLICATE KEY UPDATE ${setCols.map((c) => `${q(c)} = VALUES(${q(c)})`).join(', ')};`;
         }
         default: {
           // SQL Server 와 표준 MERGE (SQL:2003)
           const upd = setCols.length ? ` WHEN MATCHED THEN UPDATE SET ${setCols.map((c) => `${q(c)} = s.${q(c)}`).join(', ')}` : '';
-          return `MERGE INTO ${table} AS t USING (VALUES (${values})) AS s (${names}) ON ${on}${upd} WHEN NOT MATCHED THEN INSERT (${names}) VALUES (${all.map((c) => `s.${q(c)}`).join(', ')});`;
+          return `MERGE INTO ${table} AS t USING (VALUES ${values}) AS s (${names}) ON ${on}${upd} WHEN NOT MATCHED THEN INSERT (${names}) VALUES (${all.map((c) => `s.${q(c)}`).join(', ')});`;
         }
       }
     })

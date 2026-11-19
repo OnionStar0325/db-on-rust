@@ -11,6 +11,7 @@ export const ACTION_IDS: ActionId[] = [
   'settings',
   'switchTab',
   'switchConnection',
+  'queryHistory',
   'newTab',
   'closeTab',
   'toggleColumnMode',

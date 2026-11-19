@@ -2,7 +2,7 @@ import { DataValue } from '../types';
 import { rawOf, textOf } from './dataValue';
 import { postJson } from './api';
 
-export type ExportFormat = 'csv' | 'tsv' | 'json' | 'md';
+export type ExportFormat = 'csv' | 'tsv' | 'json' | 'md' | 'xlsx';
 
 /** 내보낼 표 데이터 (그리드의 필터/정렬이 반영된 행 순서) */
 export interface ExportTable {
@@ -61,11 +61,29 @@ const isDesktop = (): Promise<boolean> => {
  * (웹뷰의 파일 다운로드에 의존하지 않음). 웹은 브라우저 다운로드를 쓰고 null 을 돌려준다.
  */
 export const saveExport = (name: string, format: ExportFormat, table: ExportTable): Promise<string | null> =>
-  saveTextFile(
+  format === 'xlsx' ? saveXlsx(name, table) : saveTextFile(
     name,
     format,
     format === 'csv' ? toCsv(table) : format === 'tsv' ? toTsv(table) : format === 'md' ? toMarkdown(table) : toJson(table),
   );
+
+/**
+ * Excel(.xlsx): 서버가 만든다 (숫자·불리언은 그 형식, 나머지는 글자, NULL 은 빈 칸).
+ * 데스크톱은 서버가 다운로드 폴더에 저장하고 경로를 돌려주고, 웹은 받은 파일을 브라우저로 내려받는다
+ */
+const saveXlsx = async (name: string, table: ExportTable): Promise<string | null> => {
+  const res = await postJson('/api/export/xlsx', { name, columns: table.columns, rows: table.rows });
+  if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
+  if ((res.headers.get('content-type') ?? '').includes('application/json')) return ((await res.json()) as { path: string }).path;
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? `${name || 'result'}.xlsx`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return null;
+};
 
 const MIME: Record<SaveExt, string> = {
   csv: 'text/csv;charset=utf-8',
@@ -75,7 +93,7 @@ const MIME: Record<SaveExt, string> = {
   sql: 'application/sql;charset=utf-8',
 };
 
-export type SaveExt = ExportFormat | 'sql';
+export type SaveExt = Exclude<ExportFormat, 'xlsx'> | 'sql';
 
 /** 텍스트 파일 저장. 저장 위치 규칙은 saveExport 와 같다 */
 export const saveTextFile = async (name: string, format: SaveExt, content: string): Promise<string | null> => {

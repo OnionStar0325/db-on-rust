@@ -1,7 +1,9 @@
 pub mod cache;
 pub mod complete;
 pub mod embedded;
+pub mod history;
 pub mod readonly;
+pub mod secrets;
 pub mod storage;
 pub mod store;
 pub mod validate;
@@ -58,6 +60,10 @@ pub struct AppState {
     pub tx: Arc<db_drivers::TxSessions>,
     /// 진행 중인 그리드 Apply 의 취소 토큰 (Apply ID → 토큰). Apply 가 끝나면 지운다
     pub applies: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    /// 진행 중인 쿼리 실행의 취소 토큰 (실행 ID → 토큰). 실행이 끝나면 지운다
+    pub runs: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    /// 쿼리 실행 기록 (history.rs)
+    pub history: Arc<history::HistoryStore>,
     /// 파일 저장소 (저장이 꺼져 있으면 None)
     pub store: Option<Arc<store::Store>>,
     /// 접속 그룹 순서 (빈 그룹 포함)
@@ -83,6 +89,44 @@ pub struct ServerConfig {
     pub persist: bool,
     /// 데스크톱 앱으로 실행 중 (폴더 열기, 파일로 내보내기 같은 로컬 기능 허용)
     pub desktop: bool,
+    /// 원격 허용 모드의 접근 토큰. 있으면 모든 요청에 이 토큰(쿠키 또는 헤더)이 필요하다 (access_guard)
+    pub access_token: Option<String>,
+}
+
+/// 원격 접속 토큰을 담는 쿠키 이름 / 헤더 이름
+pub const TOKEN_COOKIE: &str = "dbtool_token";
+pub const TOKEN_HEADER: &str = "x-dbtool-token";
+
+/// 서버 로그를 표준 오류로 남긴다 (기본 info, RUST_LOG 로 조정: 예 `RUST_LOG=db_server=debug`).
+/// SQL 문은 로그에 남기지 않는다 (민감한 값이 있을 수 있음). 여러 번 불러도 처음 한 번만 설정된다.
+pub fn init_logging() {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let _ = tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).with_target(false).try_init();
+}
+
+/// API 요청 한 줄 로그: 메서드, 경로, 상태, 걸린 시간 (정적 파일은 남기지 않는다)
+async fn log_requests(req: axum::extract::Request, next: Next) -> Response {
+    let path = req.uri().path().to_string();
+    if !path.starts_with("/api/") {
+        return next.run(req).await;
+    }
+    let method = req.method().clone();
+    let start = std::time::Instant::now();
+    let res = next.run(req).await;
+    tracing::info!(target: "db_server::http", "{} {} {} {}ms", method, path, res.status().as_u16(), start.elapsed().as_millis());
+    res
+}
+
+/// 원격 허용 모드의 접근 토큰 (128비트 난수, 16진수)
+pub fn generate_access_token() -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::getrandom(&mut bytes).expect("OS random number generator");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 길이가 같으면 내용과 상관없이 같은 시간에 비교한다 (토큰 추측 시간차 공격 방지)
+fn same_secret(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 impl ServerConfig {
@@ -103,6 +147,7 @@ impl ServerConfig {
             static_dir: None,
             persist: false,
             desktop: false,
+            access_token: None,
         }
     }
 }
@@ -125,7 +170,57 @@ async fn request_guard(State(cfg): State<Arc<ServerConfig>>, req: axum::extract:
             return (StatusCode::FORBIDDEN, "forbidden origin").into_response();
         }
     }
+    if let Some(token) = cfg.access_token.as_deref() {
+        return access_guard(token, req, next).await;
+    }
     next.run(req).await
+}
+
+/// 원격 허용 모드: 서버가 시작할 때 알려 준 토큰이 있어야 한다.
+/// - `/?token=<토큰>` 으로 열면 세션 쿠키(HttpOnly, SameSite=Strict)를 심고 토큰 없는 주소로 보낸다
+/// - 그 뒤 모든 요청은 쿠키(또는 X-DBTool-Token 헤더)로 확인한다. 없거나 틀리면 401
+async fn access_guard(token: &str, req: axum::extract::Request, next: Next) -> Response {
+    use axum::http::header::{COOKIE, LOCATION, SET_COOKIE};
+    use axum::response::IntoResponse;
+
+    let from_query = req
+        .uri()
+        .query()
+        .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("token=")))
+        .map(str::to_string);
+    if let Some(t) = from_query {
+        if !same_secret(&t, token) {
+            return (StatusCode::UNAUTHORIZED, "invalid token").into_response();
+        }
+        // 쿼리에서 token 만 빼고 같은 경로로 보낸다 (주소창·기록에 토큰을 남기지 않음)
+        let rest: Vec<&str> = req.uri().query().unwrap_or("").split('&').filter(|kv| !kv.starts_with("token=") && !kv.is_empty()).collect();
+        let location = if rest.is_empty() { req.uri().path().to_string() } else { format!("{}?{}", req.uri().path(), rest.join("&")) };
+        return (
+            StatusCode::SEE_OTHER,
+            [
+                (SET_COOKIE, format!("{TOKEN_COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/")),
+                (LOCATION, location),
+            ],
+        )
+            .into_response();
+    }
+    let from_cookie = req
+        .headers()
+        .get_all(COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .find_map(|c| c.trim().strip_prefix(&format!("{TOKEN_COOKIE}=")).map(str::to_string));
+    let from_header = req.headers().get(TOKEN_HEADER).and_then(|v| v.to_str().ok()).map(str::to_string);
+    if from_cookie.iter().chain(from_header.iter()).any(|t| same_secret(t, token)) {
+        return next.run(req).await;
+    }
+    (
+        StatusCode::UNAUTHORIZED,
+        [(axum::http::header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        "db-on-rust: open the URL with ?token=... printed by the server when it started.",
+    )
+        .into_response()
 }
 
 /// 처음 실행할 때 보여 주는 샘플 접속 (옵션은 모두 기본값)
@@ -237,6 +332,8 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
         pool: db_drivers::ConnectionPool::new(),
         tx: db_drivers::TxSessions::new(),
         applies: Arc::new(Mutex::new(HashMap::new())),
+        runs: Arc::new(Mutex::new(HashMap::new())),
+        history: Arc::new(history::HistoryStore::new(store.as_ref().map(|s| s.dir().join("history")))),
         cursors: Arc::new(Mutex::new(HashMap::new())),
         store: store.clone(),
         groups: Arc::new(Mutex::new(initial_groups)),
@@ -288,8 +385,8 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
                         close_session_cursor(&st, &mut s);
                         let pending = s.pending;
                         let rolled = s.rollback().await;
-                        eprintln!(
-                            "[tx] closed manual-commit session {} (browser {}) after {}s without activity; pending={}, rollback={}",
+                        tracing::info!(
+                            "closed manual-commit session {} (browser {}) after {}s without activity; pending={}, rollback={}",
                             reaped.id,
                             reaped.client.as_deref().unwrap_or("-"),
                             TX_INACTIVE_TIMEOUT.as_secs(),
@@ -344,6 +441,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
         .route("/api/query/fetch", post(fetch_more))
         .route("/api/query/close-cursor", post(close_cursor))
         .route("/api/sql/validate", post(validate_sql))
+        .route("/api/sql/classify", post(classify_sql))
         .route("/api/grid/apply-sql", post(generate_apply_sql))
         .route("/api/grid/context", post(grid_context))
         .route("/api/schema/tree", post(cache::schema_tree))
@@ -357,6 +455,15 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
         .route("/api/cache/clear", post(cache::cache_clear))
         .route("/api/grid/apply", post(grid_apply))
         .route("/api/grid/apply/cancel", post(grid_apply_cancel))
+        .route("/api/query/cancel", post(query_cancel))
+        .route(
+            "/api/export/xlsx",
+            post(storage::export_xlsx).layer(axum::extract::DefaultBodyLimit::max(storage::EXPORT_MAX_BYTES)),
+        )
+        .route("/api/history/list", post(history::history_list))
+        .route("/api/history/clear", post(history::history_clear))
+        // 요청 본문의 비밀번호 없는 접속 URL 에 저장된 비밀번호를 붙인다 (브라우저는 비밀번호를 받지 않는다)
+        .layer(middleware::from_fn_with_state(state.clone(), secrets::resolve_connection_urls))
         .with_state(state);
 
     // UI: 개발용 정적 폴더가 지정되면 그것을, 아니면 실행 파일에 내장된 UI 를 서빙
@@ -364,13 +471,14 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
         Some(dir) => app.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(dir.join("index.html")))),
         None => app.fallback(embedded::static_handler),
     };
-    app.layer(middleware::from_fn_with_state(cfg, request_guard))
+    app.layer(middleware::from_fn_with_state(cfg, request_guard)).layer(middleware::from_fn(log_requests))
 }
 
 async fn get_connections(
     State(state): State<AppState>,
 ) -> Json<Vec<ConnectionProfile>> {
-    Json(state.profiles.lock().unwrap().clone())
+    // 비밀번호를 뺀 URL 만 보낸다 (secrets.rs)
+    Json(state.profiles.lock().unwrap().iter().map(secrets::public_profile).collect())
 }
 
 #[derive(Deserialize)]
@@ -526,7 +634,7 @@ pub(crate) async fn persist_profiles(state: &AppState) {
     }
     let state = state.clone();
     if let Err(e) = tokio::task::spawn_blocking(move || persist_profiles_blocking(&state)).await {
-        eprintln!("warning: could not save connections: {e}");
+        tracing::warn!("could not save connections: {e}");
     }
 }
 
@@ -539,7 +647,7 @@ fn persist_profiles_blocking(state: &AppState) {
     let warnings = match store.save_profiles(&list, &groups) {
         Ok(w) => w,
         Err(e) => {
-            eprintln!("warning: could not save connections: {e}");
+            tracing::warn!("could not save connections: {e}");
             vec![e]
         }
     };
@@ -554,7 +662,7 @@ async fn create_connection(
     ensure_group(&state, &profile.group);
     state.profiles.lock().unwrap().push(profile.clone());
     persist_profiles(&state).await;
-    Ok(Json(profile))
+    Ok(Json(secrets::public_profile(&profile)))
 }
 
 async fn update_connection(
@@ -562,10 +670,16 @@ async fn update_connection(
     Path(id): Path<String>,
     Json(input): Json<ProfileInput>,
 ) -> Result<Json<ConnectionProfile>, (StatusCode, String)> {
-    let profile = build_profile(id.clone(), input)?;
+    let mut profile = build_profile(id.clone(), input)?;
     // 잠금은 블록 안에서만 잡는다 (await 를 넘어 들고 있으면 핸들러 future 가 Send 가 아니게 된다)
     let old_url = {
         let mut list = state.profiles.lock().unwrap();
+        // 편집 화면은 저장된 비밀번호를 받지 않는다: 비밀번호 칸을 비워 저장하면 저장된 비밀번호를 그대로 쓴다
+        if store::split_secret(&profile.connection_url).1.is_none() {
+            if let Some((_, Some(secret))) = list.iter().find(|p| p.id == id).map(|p| store::split_secret(&p.connection_url)) {
+                profile.connection_url = store::join_secret(&profile.connection_url, &secret);
+            }
+        }
         list.iter_mut().find(|p| p.id == id).map(|slot| {
             let old_url = slot.connection_url.clone();
             *slot = profile.clone();
@@ -590,7 +704,7 @@ async fn update_connection(
             }
             cache::prune(&state, &profile);
             persist_profiles(&state).await;
-            Ok(Json(profile))
+            Ok(Json(secrets::public_profile(&profile)))
         }
         None => Err((StatusCode::NOT_FOUND, "connection not found".into())),
     }
@@ -616,6 +730,10 @@ async fn delete_connection(
     };
     if let (true, false, Some(url)) = (deleted, still_used, removed_url.clone()) {
         cache::drop_connection(&state, &url);
+    }
+    if deleted {
+        // 지운 접속의 실행 기록도 지운다 (SQL 에 민감한 값이 있을 수 있음)
+        state.history.remove_connection(&id);
     }
     if let (true, Some(url)) = (deleted, removed_url) {
         if !state.profiles.lock().unwrap().iter().any(|p| p.connection_url == url) {
@@ -695,6 +813,15 @@ struct ExecuteRequest {
     /// 수동 커밋 모드 세션 ID (콘솔 탭). 지정하면 풀 대신 그 세션의 전용 연결에서 실행한다 (대상 1개만)
     #[serde(default)]
     tx_session: Option<String>,
+    /// 브라우저가 붙인 실행 ID. 있으면 /api/query/cancel 로 이 실행을 취소할 수 있다
+    #[serde(default)]
+    run_id: Option<String>,
+    /// 실행 시간 제한(초). 넘으면 DB 쪽에서 문장을 멈춘다 (취소와 같은 방식). 없거나 0 이면 제한 없음
+    #[serde(default)]
+    timeout_secs: Option<u64>,
+    /// 사용자가 실행한 문장이면 true: 실행 기록에 남긴다 (대상 ID = 접속 ID). 앱 내부 조회는 남기지 않는다
+    #[serde(default)]
+    history: bool,
 }
 
 #[derive(Deserialize)]
@@ -730,16 +857,19 @@ struct OutcomeDto {
     /// 수동 커밋 세션에서 실행했을 때: 커밋/롤백하지 않은 변경이 있는지
     #[serde(skip_serializing_if = "Option::is_none")]
     tx_pending: Option<bool>,
+    /// 수동 커밋 세션의 연결 상태를 알 수 없어 닫았다(커밋하지 않은 변경은 롤백됨): 이전 작업이 도중에 끊겼거나 취소로 실행을 버림
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    tx_reset: bool,
 }
 
 impl OutcomeDto {
     /// 성공. 커서가 있으면 더 가져올 행이 남아 있다
     fn ok(target_id: String, data: db_core::QueryResult, executed_sql: Option<String>, cursor_id: Option<String>, tx_pending: Option<bool>) -> Self {
-        Self { target_id, success: true, data: Some(data), error: None, executed_sql, has_more: cursor_id.is_some(), cursor_id, tx_pending }
+        Self { target_id, success: true, data: Some(data), error: None, executed_sql, has_more: cursor_id.is_some(), cursor_id, tx_pending, tx_reset: false }
     }
 
     fn fail(target_id: String, error: String, executed_sql: Option<String>, tx_pending: Option<bool>) -> Self {
-        Self { target_id, success: false, data: None, error: Some(error), executed_sql, cursor_id: None, has_more: false, tx_pending }
+        Self { target_id, success: false, data: None, error: Some(error), executed_sql, cursor_id: None, has_more: false, tx_pending, tx_reset: false }
     }
 }
 
@@ -853,7 +983,68 @@ async fn execute_query(
     State(state): State<AppState>,
     Json(payload): Json<ExecuteRequest>,
 ) -> Json<ExecutionResponse> {
-    let cancel_token = CancellationToken::new();
+    // 취소 요청을 받을 수 있게 등록한다 (응답을 돌려줄 때 지운다)
+    let reg = CancelRegistration::new(&state.runs, payload.run_id.clone());
+    // 실행 시간 제한: 시간이 지나면 취소와 같은 방식으로 DB 쪽에서 문장을 멈춘다
+    let timeout = payload.timeout_secs.filter(|s| *s > 0);
+    let timed_out = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let timer = timeout.map(|secs| {
+        let (token, flag) = (reg.token.clone(), Arc::clone(&timed_out));
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            token.cancel();
+        })
+    });
+    // 실행 기록: 사용자가 실행한 문장만 (접속 테스트는 제외). 변수 치환 전 SQL 을 남긴다
+    let record: Vec<(String, String)> = if payload.history && !payload.no_pool {
+        payload.targets.iter().map(|t| (t.id.clone(), t.sql.clone())).collect()
+    } else {
+        vec![]
+    };
+    let started = std::time::Instant::now();
+    let Json(mut resp) = run_query(&state, payload, reg.token.clone()).await;
+    if let Some(t) = timer {
+        t.abort();
+    }
+    if timed_out.load(std::sync::atomic::Ordering::SeqCst) {
+        // 시간 제한으로 멈춘 실행은 사용자 취소와 구분해 알린다 (화면은 사용자 취소만 조용히 끝낸다)
+        let cancelled = db_core::DbError::Cancelled.to_string();
+        for o in resp.outcomes.iter_mut() {
+            if let Some(e) = o.error.as_mut().filter(|e| e.starts_with(&cancelled)) {
+                *e = e.replacen(&cancelled, &format!("Query timed out after {} s and was cancelled", timeout.unwrap_or_default()), 1);
+            }
+        }
+    }
+    drop(reg);
+    // 실행 로그: 접속 ID, 걸린 시간, 행 수 또는 오류 (SQL 문은 남기지 않는다)
+    for o in &resp.outcomes {
+        match (&o.data, &o.error) {
+            (Some(d), _) => tracing::info!(target: "db_server::query", "run conn={} {}ms rows={} affected={}", o.target_id, d.execution_time_ms, d.total_rows, d.affected_rows),
+            (None, Some(e)) => tracing::warn!(target: "db_server::query", "run conn={} failed: {}", o.target_id, e.lines().next().unwrap_or("")),
+            _ => {}
+        }
+    }
+    for (id, sql) in record {
+        let Some(o) = resp.outcomes.iter().find(|o| o.target_id == id) else { continue };
+        let data = o.data.as_ref();
+        state.history.add(history::HistoryEntry {
+            time_ms: history::now_ms(),
+            connection_id: id,
+            sql,
+            success: o.success,
+            error: o.error.clone(),
+            duration_ms: data.map_or(started.elapsed().as_millis() as u64, |d| d.execution_time_ms),
+            rows: data.filter(|d| !d.columns.is_empty()).map(|d| d.total_rows as u64),
+            affected: data.filter(|d| d.columns.is_empty()).map(|d| d.affected_rows),
+        });
+    }
+    Json(resp)
+}
+
+/// 쿼리 실행 본체 (취소 토큰은 execute_query 가 만든다)
+async fn run_query(state: &AppState, payload: ExecuteRequest, cancel_token: CancellationToken) -> Json<ExecutionResponse> {
+    let state = state.clone();
 
     // 사용자가 입력한 변수 값을 SQL 에 반영 (드라이버가 파라미터 바인딩을 지원하지 않아 리터럴로 치환)
     let query_targets: Vec<QueryTarget> = {
@@ -885,7 +1076,7 @@ async fn execute_query(
         let outcome = match <[QueryTarget; 1]>::try_from(query_targets) {
             Ok([target]) => match read_only_violation(&state, &target) {
                 Some(e) => OutcomeDto::fail(target.id.clone(), e, Some(executed_sql_of(&target)), None),
-                None => execute_in_session(&state, sid, target, payload.fetch_size).await,
+                None => execute_in_session(&state, sid, target, payload.fetch_size, cancel_token.clone()).await,
             },
             Err(_) => OutcomeDto::fail(String::new(), "a manual-commit session runs on exactly one connection".into(), None, None),
         };
@@ -939,6 +1130,24 @@ async fn execute_query(
     Json(ExecutionResponse { outcomes })
 }
 
+#[derive(Deserialize)]
+struct ClassifyRequest {
+    kind: DatabaseKind,
+    statements: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct ClassifyResponse {
+    /// 문장마다: 조회(또는 트랜잭션 제어)가 아니어서 데이터·스키마·세션을 바꿀 수 있는지
+    writes: Vec<bool>,
+}
+
+/// 문장들이 조회가 아닌지 판정한다. 운영 환경 실행 확인이 읽기 전용 접속 차단(readonly.rs)과 같은 기준을 쓰도록 한다
+async fn classify_sql(Json(req): Json<ClassifyRequest>) -> Json<ClassifyResponse> {
+    let writes = req.statements.iter().map(|sql| !readonly::is_read_only_statement(sql, req.kind)).collect();
+    Json(ClassifyResponse { writes })
+}
+
 /// 이 접속 URL 이 읽기 전용으로 저장된 접속인지
 fn is_read_only_connection(state: &AppState, url: &str) -> bool {
     state.profiles.lock().unwrap().iter().any(|p| p.connection_url == url && p.read_only)
@@ -970,7 +1179,7 @@ fn close_session_cursor(state: &AppState, s: &mut TxSession) {
     }
 }
 
-async fn execute_in_session(state: &AppState, sid: &str, target: QueryTarget, fetch_size: Option<usize>) -> OutcomeDto {
+async fn execute_in_session(state: &AppState, sid: &str, target: QueryTarget, fetch_size: Option<usize>, token: CancellationToken) -> OutcomeDto {
     let executed_sql = Some(executed_sql_of(&target));
     let fail = |e: String, pending: Option<bool>| OutcomeDto::fail(target.id.clone(), e, executed_sql.clone(), pending);
     let session = match state.tx.open(&state.factory, sid, target.kind, &target.connection_url).await {
@@ -986,20 +1195,39 @@ async fn execute_in_session(state: &AppState, sid: &str, target: QueryTarget, fe
     };
     let mut s = session.lock().await;
     close_session_cursor(state, &mut s);
-    let token = CancellationToken::new();
+    // 상태를 알 수 없던 이전 세션을 닫고 새로 열었으면 이번 응답에서 알린다
+    let reset = s.take_reset_notice();
     let run = match fetch_size.filter(|n| *n > 0) {
         Some(size) => s.execute_first_chunk(&target, size.min(1_000_000), token).await,
         None => s.execute(&target, token).await.map(|d| (d, None)),
     };
-    match run {
+    // 취소하면서 실행을 버린 세션(DB 쪽 취소를 지원하지 않는 드라이버)은 연결 상태를 알 수 없으므로 닫는다.
+    // 닫히면 DB 가 커밋하지 않은 변경을 롤백한다
+    if s.is_unusable() {
+        drop(s);
+        state.tx.remove(sid);
+        let msg = match run {
+            Ok(_) => SESSION_CLOSED.to_string(),
+            Err(e) => format!("{e}. {SESSION_CLOSED}"),
+        };
+        let mut out = fail(msg, Some(false));
+        out.tx_reset = true;
+        return out;
+    }
+    let mut out = match run {
         Ok((data, cursor)) => {
             let cursor_id = cursor.map(|c| register_cursor(state, &target.connection_url, c));
             s.cursor_id = cursor_id.clone();
             OutcomeDto::ok(target.id.clone(), data, executed_sql, cursor_id, Some(s.pending))
         }
         Err(e) => fail(e.to_string(), Some(s.pending)),
-    }
+    };
+    out.tx_reset = reset;
+    out
 }
+
+/// 수동 커밋 세션을 닫았을 때 오류 메시지에 붙이는 안내
+const SESSION_CLOSED: &str = "The session connection was closed because its state was unknown; uncommitted changes in this console were rolled back.";
 
 #[derive(Deserialize)]
 struct TxRequest {
@@ -1270,29 +1498,43 @@ struct GridApplyCancelRequest {
     apply_id: String,
 }
 
-/// 진행 중인 Apply 의 취소 토큰. drop 되면 목록에서 지운다
-struct ApplyRegistration {
-    applies: Arc<Mutex<HashMap<String, CancellationToken>>>,
+/// 진행 중인 작업(Apply, 쿼리 실행)의 취소 토큰. drop 되면 목록에서 지운다
+struct CancelRegistration {
+    list: Arc<Mutex<HashMap<String, CancellationToken>>>,
     id: Option<String>,
     token: CancellationToken,
 }
 
-impl ApplyRegistration {
-    fn new(state: &AppState, id: Option<String>) -> Self {
+impl CancelRegistration {
+    fn new(list: &Arc<Mutex<HashMap<String, CancellationToken>>>, id: Option<String>) -> Self {
         let token = CancellationToken::new();
         if let Some(id) = &id {
-            state.applies.lock().unwrap().insert(id.clone(), token.clone());
+            list.lock().unwrap().insert(id.clone(), token.clone());
         }
-        Self { applies: Arc::clone(&state.applies), id, token }
+        Self { list: Arc::clone(list), id, token }
     }
 }
 
-impl Drop for ApplyRegistration {
+impl Drop for CancelRegistration {
     fn drop(&mut self) {
         if let Some(id) = &self.id {
-            self.applies.lock().unwrap().remove(id);
+            self.list.lock().unwrap().remove(id);
         }
     }
+}
+
+#[derive(Deserialize)]
+struct QueryCancelRequest {
+    run_id: String,
+}
+
+/// 진행 중인 쿼리 실행을 취소한다: DB 에 실행 중인 문장을 멈추라고 요청한다 (cancel.rs).
+/// 결과(취소 오류 또는 취소 전에 끝난 결과)는 원래 /api/query/execute 요청의 응답으로 알려 준다.
+async fn query_cancel(State(state): State<AppState>, Json(req): Json<QueryCancelRequest>) -> StatusCode {
+    if let Some(token) = state.runs.lock().unwrap().get(&req.run_id) {
+        token.cancel();
+    }
+    StatusCode::NO_CONTENT
 }
 
 /// 진행 중인 Apply 를 취소한다. 커밋 전이면 그 Apply 의 변경을 롤백하고, 이미 끝났으면 아무 일도 하지 않는다.
@@ -1318,10 +1560,13 @@ struct GridApplyResponse {
     /// 수동 커밋 세션에서 실행했을 때: 커밋/롤백하지 않은 변경이 있는지
     #[serde(skip_serializing_if = "Option::is_none")]
     tx_pending: Option<bool>,
+    /// 수동 커밋 세션을 닫았다 (연결 상태를 알 수 없음, 커밋하지 않은 변경은 롤백됨)
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    tx_reset: bool,
 }
 
 fn apply_error(statements: Vec<ExecutedStatement>, msg: impl Into<String>) -> Json<GridApplyResponse> {
-    Json(GridApplyResponse { statements, committed: false, error: Some(msg.into()), tx_pending: None })
+    Json(GridApplyResponse { statements, committed: false, error: Some(msg.into()), tx_pending: None, tx_reset: false })
 }
 
 /// 그리드 변경을 SQL 로 만들어 하나의 트랜잭션으로 실행한다.
@@ -1340,7 +1585,7 @@ async fn grid_apply(
 
     if req.dry_run {
         let statements = sqls.into_iter().map(|sql| ExecutedStatement { sql, affected: 0 }).collect();
-        return Json(GridApplyResponse { statements, committed: false, error: None, tx_pending: None });
+        return Json(GridApplyResponse { statements, committed: false, error: None, tx_pending: None, tx_reset: false });
     }
 
     if is_read_only_connection(&state, &req.connection_url) {
@@ -1348,7 +1593,7 @@ async fn grid_apply(
     }
 
     // 취소 요청을 받을 수 있게 등록한다 (응답을 돌려줄 때 지운다)
-    let reg = ApplyRegistration::new(&state, req.apply_id.clone());
+    let reg = CancelRegistration::new(&state.applies, req.apply_id.clone());
     let cancel = reg.token.clone();
 
     // 수동 커밋 모드: 탭의 세션 트랜잭션 안에서 실행하고 커밋하지 않는다 (풀을 쓰지 않음)
@@ -1359,9 +1604,16 @@ async fn grid_apply(
         };
         let mut s = session.lock().await;
         close_session_cursor(&state, &mut s);
+        let reset = s.take_reset_notice();
         let outcome = s.apply_cancellable(sqls, &cancel).await;
         let statements = outcome.statements.into_iter().map(|(sql, affected)| ExecutedStatement { sql, affected }).collect();
-        return Json(GridApplyResponse { statements, committed: false, error: outcome.error, tx_pending: Some(s.pending) });
+        // 취소하면서 실행을 버린 세션은 닫는다 (DB 가 커밋하지 않은 변경을 롤백)
+        if s.is_unusable() {
+            drop(s);
+            state.tx.remove(sid);
+            return Json(GridApplyResponse { statements, committed: false, error: outcome.error, tx_pending: Some(false), tx_reset: true });
+        }
+        return Json(GridApplyResponse { statements, committed: false, error: outcome.error, tx_pending: Some(s.pending), tx_reset: reset });
     }
 
     // 커넥션 풀에서 빌린다. 트랜잭션을 깔끔히 끝내지 못한 연결(롤백/커밋 실패)은 풀에 돌려보내지 않는다
@@ -1370,6 +1622,10 @@ async fn grid_apply(
         Ok(c) => c,
         Err(e) => return apply_error(vec![], e.to_string()),
     };
+    // 트랜잭션이 끝날 때(end_op)까지는 작업 중: 요청이 끊겨 도중에 버려지면 연결을 풀에 돌려보내지 않고 닫는다
+    // (닫히면 DB 가 열린 트랜잭션을 롤백한다)
+    pooled.begin_op();
+    let handle = pooled.conn().cancel_handle();
     let conn = pooled.conn();
     if let Err(e) = conn.begin_transaction().await {
         pooled.discard();
@@ -1384,27 +1640,36 @@ async fn grid_apply(
             if conn.rollback().await.is_err() {
                 pooled.discard();
             }
+            pooled.end_op();
             return apply_error(done, cancelled_msg);
         }
-        // 드라이버가 취소 토큰을 보지 않으므로 실행 중인 문장은 취소 신호와 경쟁시켜 끊는다
-        let run = tokio::select! {
-            r = conn.execute_statement(&sql, &[], cancel.clone()) => Some(r),
-            _ = cancel.cancelled() => None,
-        };
-        let Some(run) = run else {
-            // 문장 실행 중 취소: 롤백을 시도하되, 연결 상태를 알 수 없으므로 풀에 돌려보내지 않는다.
+        // 실행 중인 문장은 취소 신호와 경쟁시킨다: DB 쪽 취소를 지원하면 문장을 멈추고 연결을 그대로 쓰며,
+        // 아니면(SQL Server) 실행을 버린다 (cancel.rs)
+        let run = db_drivers::cancel::run_cancellable(handle.clone(), &cancel, conn.execute_statement(&sql, &[], cancel.clone())).await;
+        if !run.clean {
+            // 실행을 버렸다: 롤백을 시도하되, 연결 상태를 알 수 없으므로 풀에 돌려보내지 않는다.
             // 롤백이 안 되어도 COMMIT 은 보내지 않았으므로 연결이 닫힐 때 DB 가 트랜잭션을 롤백한다
             let _ = tokio::time::timeout(std::time::Duration::from_secs(5), conn.rollback()).await;
             pooled.discard();
             done.push(ExecutedStatement { sql, affected: 0 });
             return apply_error(done, cancelled_msg);
-        };
-        match run {
+        }
+        if matches!(run.result, Err(db_core::DbError::Cancelled)) {
+            // DB 쪽에서 문장을 멈췄다: 연결은 그대로 쓸 수 있으므로 롤백하고 끝낸다
+            if conn.rollback().await.is_err() {
+                pooled.discard();
+            }
+            pooled.end_op();
+            done.push(ExecutedStatement { sql, affected: 0 });
+            return apply_error(done, cancelled_msg);
+        }
+        match run.result {
             Ok(1) => done.push(ExecutedStatement { sql, affected: 1 }),
             Ok(n) => {
                 if conn.rollback().await.is_err() {
                     pooled.discard();
                 }
+                pooled.end_op();
                 done.push(ExecutedStatement { sql, affected: n });
                 return apply_error(
                     done,
@@ -1415,6 +1680,7 @@ async fn grid_apply(
                 if conn.rollback().await.is_err() {
                     pooled.discard();
                 }
+                pooled.end_op();
                 done.push(ExecutedStatement { sql, affected: 0 });
                 return apply_error(done, format!("{e}. Rolled back."));
             }
@@ -1426,6 +1692,7 @@ async fn grid_apply(
         if conn.rollback().await.is_err() {
             pooled.discard();
         }
+        pooled.end_op();
         return apply_error(done, cancelled_msg);
     }
     if let Err(e) = conn.commit().await {
@@ -1433,8 +1700,9 @@ async fn grid_apply(
         pooled.discard();
         return apply_error(done, e.to_string());
     }
+    pooled.end_op();
     drop(reg);
-    Json(GridApplyResponse { statements: done, committed: true, error: None, tx_pending: None })
+    Json(GridApplyResponse { statements: done, committed: true, error: None, tx_pending: None, tx_reset: false })
 }
 
 // ------------------------------------------------------------------ 커서 (청크 더 가져오기)

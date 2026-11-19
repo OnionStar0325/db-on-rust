@@ -16,5 +16,5 @@ pub use diff::{CellDiff, RowChangeAction, RowDiff, SqlReverseGenerator};
 pub use env::{ConnectionProfile, EnvironmentLevel, EnvironmentTheme};
 pub use error::DbError;
 pub use model::*;
-pub use traits::{DbConnection, DbDriver, SchemaProvider};
+pub use traits::{CancelHandle, DbConnection, DbDriver, SchemaProvider};
 pub use txsql::{ends_transaction_sql, is_dml_sql, is_read_only_sql, is_transaction_control};

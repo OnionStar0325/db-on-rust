@@ -253,7 +253,7 @@ pub(crate) fn now_ms() -> u64 {
 }
 
 /// 임시 파일에 쓴 뒤 이름을 바꿔 저장 도중 중단되어도 기존 파일이 깨지지 않게 한다.
-fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }

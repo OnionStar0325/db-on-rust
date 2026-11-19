@@ -1056,7 +1056,7 @@ pub fn persist_cache(state: &AppState, url: &str) {
     match snapshot {
         Some(schemas) if !schemas.is_empty() => {
             if let Err(e) = store.save_cache_as(&file_id, &owner, &schemas) {
-                eprintln!("warning: could not save the schema cache: {e}");
+                tracing::warn!("could not save the schema cache: {e}");
             }
         }
         _ => store.delete_cache(&file_id),
@@ -1131,6 +1131,8 @@ mod tests {
             pool: db_drivers::ConnectionPool::new(),
             tx: db_drivers::TxSessions::new(),
             applies: Arc::new(Mutex::new(HashMap::new())),
+            runs: Arc::new(Mutex::new(HashMap::new())),
+            history: Arc::new(crate::history::HistoryStore::new(None)),
             cursors: Arc::new(Mutex::new(HashMap::new())),
             store: Some(Arc::new(store)),
             groups: Arc::new(Mutex::new(vec![])),

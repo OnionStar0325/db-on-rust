@@ -361,3 +361,115 @@ mod tests {
         assert_eq!(safe_file_stem(&"a".repeat(100)).len(), 60);
     }
 }
+
+// ---------------------------------------------------------------- Excel(.xlsx) 내보내기
+
+#[derive(Deserialize)]
+pub struct XlsxRequest {
+    name: String,
+    columns: Vec<String>,
+    rows: Vec<Vec<db_core::DataValue>>,
+}
+
+/// Excel 한 셀의 최대 글자 수
+const XLSX_MAX_CELL_CHARS: usize = 32_767;
+/// Excel 시트의 최대 행 수 (머리글 포함)
+const XLSX_MAX_ROWS: usize = 1_048_576;
+
+/// 결과 표를 .xlsx 로 만든다. 첫 행은 굵은 컬럼명, 숫자·불리언은 그 형식으로, 나머지(문자열·날짜·JSON)는 글자로, NULL 은 빈 칸.
+/// 2^53 을 넘는 정수는 Excel(배정밀도)에서 값이 바뀌므로 글자로 쓴다. 바이너리는 16진수 글자.
+pub fn build_xlsx(columns: &[String], rows: &[Vec<db_core::DataValue>]) -> Result<Vec<u8>, String> {
+    use db_core::DataValue as V;
+    use rust_xlsxwriter::{Format, Workbook};
+    if rows.len() + 1 > XLSX_MAX_ROWS {
+        return Err(format!("too many rows for one Excel sheet ({} > {})", rows.len(), XLSX_MAX_ROWS - 1));
+    }
+    let clip = |s: String| if s.chars().count() > XLSX_MAX_CELL_CHARS { s.chars().take(XLSX_MAX_CELL_CHARS).collect() } else { s };
+    let mut wb = Workbook::new();
+    let ws = wb.add_worksheet();
+    let bold = Format::new().set_bold();
+    let e = |e: rust_xlsxwriter::XlsxError| e.to_string();
+    for (c, name) in columns.iter().enumerate() {
+        ws.write_string_with_format(0, c as u16, clip(name.clone()), &bold).map_err(e)?;
+    }
+    for (r, row) in rows.iter().enumerate() {
+        let r = (r + 1) as u32;
+        for (c, v) in row.iter().enumerate() {
+            let c = c as u16;
+            match v {
+                V::Null => {}
+                V::Bool(b) => {
+                    ws.write_boolean(r, c, *b).map_err(e)?;
+                }
+                V::Int(i) if i.unsigned_abs() <= (1u64 << 53) => {
+                    ws.write_number(r, c, *i as f64).map_err(e)?;
+                }
+                V::Int(i) => {
+                    ws.write_string(r, c, i.to_string()).map_err(e)?;
+                }
+                V::Float(f) if f.is_finite() => {
+                    ws.write_number(r, c, *f).map_err(e)?;
+                }
+                V::Bytes(b) => {
+                    ws.write_string(r, c, clip(b.iter().map(|x| format!("{x:02X}")).collect())).map_err(e)?;
+                }
+                other => {
+                    ws.write_string(r, c, clip(other.to_display_string())).map_err(e)?;
+                }
+            }
+        }
+    }
+    ws.set_freeze_panes(1, 0).map_err(e)?;
+    wb.save_to_buffer().map_err(e)
+}
+
+/// .xlsx 내보내기. 데스크톱은 다운로드 폴더에 저장하고 경로를 돌려주고, 웹은 파일을 그대로 내려준다
+pub async fn export_xlsx(State(state): State<AppState>, Json(req): Json<XlsxRequest>) -> axum::response::Response {
+    use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
+    use axum::response::IntoResponse;
+    let bytes = match build_xlsx(&req.columns, &req.rows) {
+        Ok(b) => b,
+        Err(err) => return (StatusCode::BAD_REQUEST, err).into_response(),
+    };
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let file = format!("{}-{stamp}.xlsx", safe_file_stem(&req.name));
+    if state.desktop {
+        let dir = downloads_dir(&state);
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            return (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response();
+        }
+        let path = dir.join(&file);
+        if let Err(err) = std::fs::write(&path, &bytes) {
+            return (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response();
+        }
+        *state.last_export.lock().unwrap() = Some(path.clone());
+        return Json(ExportFileResponse { path: path.to_string_lossy().to_string() }).into_response();
+    }
+    (
+        [
+            (CONTENT_TYPE, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".to_string()),
+            (CONTENT_DISPOSITION, format!("attachment; filename=\"{file}\"")),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+#[cfg(test)]
+mod xlsx_tests {
+    use super::build_xlsx;
+    use db_core::DataValue as V;
+
+    #[test]
+    fn builds_a_valid_zip_with_typed_cells() {
+        let rows = vec![
+            vec![V::Int(1), V::Text("홍길동".into()), V::Null, V::Bool(true), V::Float(1.5), V::Int(i64::MAX)],
+            vec![V::Int(2), V::DateTime("2024-05-06 07:08:09".into()), V::Bytes(vec![0xde, 0xad]), V::Bool(false), V::Float(f64::NAN), V::Json(serde_json::json!({"a": 1}))],
+        ];
+        let cols: Vec<String> = ["id", "name", "n", "b", "f", "big"].iter().map(|s| s.to_string()).collect();
+        let bytes = build_xlsx(&cols, &rows).unwrap();
+        assert_eq!(&bytes[..2], b"PK", "xlsx is a zip file");
+        assert!(bytes.len() > 1000);
+    }
+}
+

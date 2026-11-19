@@ -98,6 +98,9 @@ pub struct PooledConnection {
     pool: Arc<ConnectionPool>,
     _permit: Option<OwnedSemaphorePermit>,
     keep: bool,
+    /// 작업(문장 실행, 트랜잭션) 중인지. 작업 도중에 drop 되면(요청이 끊겨 future 가 버려짐)
+    /// 연결이 문장 결과를 읽는 중이거나 트랜잭션이 열린 상태일 수 있으므로 풀에 돌려보내지 않고 닫는다
+    in_flight: bool,
     /// into_cursor 로 연결을 커서에 넘겼는지
     handed_over: bool,
     /// 유휴 연결을 재사용했는지 (false 면 새로 연결)
@@ -116,6 +119,16 @@ impl PooledConnection {
         self.keep = false;
     }
 
+    /// 작업을 시작한다. `end_op` 전에 drop 되면 연결을 닫는다 (작업 도중 버려진 연결은 다시 쓰지 않는다)
+    pub fn begin_op(&mut self) {
+        self.in_flight = true;
+    }
+
+    /// 작업이 끝나 연결이 깨끗한 상태임을 표시한다 (트랜잭션을 커밋/롤백했거나 열지 않았음)
+    pub fn end_op(&mut self) {
+        self.in_flight = false;
+    }
+
     /// 풀에서 떼어 낸다: 연결 수 집계에서 빠지고, 마지막 참조(예: 열린 커서)가 사라질 때 닫힌다.
     pub fn detach(mut self) -> Box<dyn DbConnection> {
         self.keep = false;
@@ -126,7 +139,7 @@ impl PooledConnection {
     /// `clean_if_partial`: 끝까지 읽지 않고 닫아도 세션이 깨끗한 드라이버인지 (아니면 다 읽었을 때만 재사용)
     pub fn into_cursor(mut self, cursor: Box<dyn RowCursor>, clean_if_partial: bool) -> Box<dyn RowCursor> {
         let conn = self.conn.take().expect("connection present until drop");
-        let keep = self.keep;
+        let keep = self.keep && !self.in_flight;
         {
             let mut slots = self.pool.slots.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(slot) = slots.get_mut(&self.key) {
@@ -174,8 +187,11 @@ impl RowCursor for PooledCursor {
 
     async fn fetch(&mut self, n: usize) -> Result<(Vec<RowData>, bool), DbError> {
         let cursor = self.cursor.as_mut().ok_or_else(|| DbError::Other("cursor closed".into()))?;
+        // 가져오는 도중에 버려지면(요청이 끊김) 결과를 읽다 만 연결이므로 다시 쓰지 않는다
+        let keep = std::mem::replace(&mut self.keep, false);
         match cursor.fetch(n).await {
             Ok((rows, done)) => {
+                self.keep = keep;
                 self.finished |= done;
                 Ok((rows, done))
             }
@@ -224,7 +240,7 @@ impl Drop for PooledConnection {
             if let Some(slot) = slots.get_mut(&self.key) {
                 slot.in_use = slot.in_use.saturating_sub(1);
                 match conn {
-                    Some(c) if self.keep => slot.idle.push(Idle { conn: c, since: Instant::now() }),
+                    Some(c) if self.keep && !self.in_flight => slot.idle.push(Idle { conn: c, since: Instant::now() }),
                     other => closing = other,
                 }
             } else {
@@ -232,6 +248,9 @@ impl Drop for PooledConnection {
             }
         }
         // 실제 연결 종료(네트워크)는 잠금 밖에서
+        if closing.is_some() {
+            tracing::info!(target: "db_drivers::pool", "closed connection {} (not returned to the pool{})", redact_url(&self.key), if self.in_flight { ": dropped mid-operation" } else { "" });
+        }
         drop(closing);
     }
 }
@@ -309,6 +328,7 @@ impl ConnectionPool {
             pool: Arc::clone(self),
             _permit: Some(permit),
             keep: true,
+            in_flight: false,
             handed_over: false,
             reused,
             acquire_time: start.elapsed(),
@@ -323,6 +343,7 @@ impl ConnectionPool {
                 slot.reused += 1;
             } else {
                 slot.opened += 1;
+                tracing::info!(target: "db_drivers::pool", "opened connection {} (in use {}/{})", redact_url(url), slot.in_use, slot.max);
             }
         }
     }
@@ -383,6 +404,25 @@ fn take_expired(slot: &mut Slot) -> Vec<Idle> {
     expired
 }
 
+/// 로그용 접속 URL: 비밀번호를 뺀다 (`scheme://user:pw@host` → `scheme://user@host`, ADO 형식의 Password=…)
+fn redact_url(url: &str) -> String {
+    if let Some((scheme, rest)) = url.split_once("://") {
+        let end = rest.find(['/', '?']).unwrap_or(rest.len());
+        let (auth, tail) = rest.split_at(end);
+        return match auth.rfind('@') {
+            Some(at) => {
+                let user = auth[..at].split(':').next().unwrap_or("");
+                format!("{scheme}://{user}@{}{tail}", &auth[at + 1..])
+            }
+            None => url.to_string(),
+        };
+    }
+    url.split(';')
+        .filter(|p| !matches!(p.split('=').next().unwrap_or("").trim().to_ascii_lowercase().as_str(), "password" | "pwd"))
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -430,6 +470,27 @@ mod tests {
         let s = pool.stats(&url).unwrap();
         assert_eq!((s.in_use, s.idle), (0, 0), "detached connection is not counted");
         drop(raw);
+    }
+
+    #[tokio::test]
+    async fn connection_dropped_mid_operation_is_closed_not_reused() {
+        // 요청이 끊겨 작업 도중 버려진 연결(트랜잭션이 열렸을 수 있음)은 풀에 돌아가지 않는다
+        let pool = ConnectionPool::new();
+        let factory = DriverFactory::new();
+        let url = sqlite_url("inflight");
+        let mut c = pool.acquire(&factory, DatabaseKind::Sqlite, &url, &cfg(2)).await.unwrap();
+        c.begin_op();
+        c.conn().begin_transaction().await.unwrap();
+        drop(c); // end_op 없이 버려짐
+        assert_eq!(pool.stats(&url).unwrap().idle, 0, "in-flight connection must be closed");
+        let mut c = pool.acquire(&factory, DatabaseKind::Sqlite, &url, &cfg(2)).await.unwrap();
+        assert!(!c.reused, "a fresh connection is opened");
+        // 끝낸 작업은 그대로 반납된다
+        c.begin_op();
+        c.conn().ping().await.unwrap();
+        c.end_op();
+        drop(c);
+        assert_eq!(pool.stats(&url).unwrap().idle, 1);
     }
 
     #[tokio::test]
@@ -526,5 +587,13 @@ mod tests {
         assert_eq!(pool.stats(&url).unwrap().idle, 0);
         pool.close(&url);
         assert!(pool.stats(&url).is_none());
+    }
+
+    #[test]
+    fn log_urls_never_contain_passwords() {
+        assert_eq!(redact_url("postgres://u:p%40ss@h:5432/db?sslmode=require"), "postgres://u@h:5432/db?sslmode=require");
+        assert_eq!(redact_url("oracle://scott:ti@ger@host:1521/XE"), "oracle://scott@host:1521/XE");
+        assert_eq!(redact_url("Server=db;User Id=sa;Password=secret;Encrypt=true"), "Server=db;User Id=sa;Encrypt=true");
+        assert_eq!(redact_url("sqlite://C:/data/a.db"), "sqlite://C:/data/a.db");
     }
 }

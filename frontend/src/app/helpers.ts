@@ -58,3 +58,9 @@ export const txModeOf = (tab: TabState, conn: ConnectionProfile | null): TxMode 
 export const SQL_COMMIT_DELAY = 300;
 /** 키 컬럼이 없을 때 넘기는 고정 배열 (매 렌더 새 배열이면 memo 된 그리드가 다시 그려진다) */
 export const NO_KEYS: string[] = [];
+
+/** 확인 창에 보여 줄 대상 환경 (이름 + 환경 색) */
+export const envBadgeOf = (c: ConnectionProfile): { label: string; color: string } => ({
+  label: `${c.name} · ${envNameOf(c)}`,
+  color: c.environment.primary_color,
+});

@@ -3,7 +3,7 @@ import type { TabState } from '../tabs/tabs';
 import type { TxMode } from '../types';
 import { postJson } from '../utils/api';
 import type { CursorActions } from './cursorActions';
-import { envNameOf, txModeOf } from './helpers';
+import { envBadgeOf, envNameOf, txModeOf } from './helpers';
 import type { AppState, TxResponse } from './state';
 
 // ---- 트랜잭션 모드 (탭별). 수동 커밋 탭은 서버의 전용 세션(세션 ID = 탭 ID)을 쓴다.
@@ -49,7 +49,7 @@ export function createTxActions(s: AppState & Pick<CursorActions, 'dropBuffer'>)
       const guarded = targets.filter((c) => c.environment.require_confirmation_for_dml);
       if (guarded.length > 0) {
         const env = guarded.map((c) => `${c.name} (${envNameOf(c)})`).join(', ');
-        if (!window.confirm(t('tx.confirmMultiCommit', { env, n: targets.length }))) return;
+        if (!(await message.confirm({ message: t('tx.confirmMultiCommit', { env, n: targets.length }), envs: guarded.map(envBadgeOf) }))) return;
       }
     }
     const results = await Promise.all(
@@ -77,12 +77,12 @@ export function createTxActions(s: AppState & Pick<CursorActions, 'dropBuffer'>)
   const multiToAuto = async (tab: TabState) => {
     const targets = multiTargetsOf(tab);
     if (tab.txPending) {
-      if (!window.confirm(t('tx.confirmAuto'))) return;
+      if (!(await message.confirm({ message: t('tx.confirmAuto'), envs: targets.map(envBadgeOf) }))) return;
       const pendingTargets = targets.filter((c) => tab.multiTxPending[c.id]);
       const guarded = pendingTargets.filter((c) => c.environment.require_confirmation_for_dml);
       if (guarded.length > 0) {
         const env = guarded.map((c) => `${c.name} (${envNameOf(c)})`).join(', ');
-        if (!window.confirm(t('tx.confirmMultiCommit', { env, n: pendingTargets.length }))) return;
+        if (!(await message.confirm({ message: t('tx.confirmMultiCommit', { env, n: pendingTargets.length }), envs: guarded.map(envBadgeOf) }))) return;
       }
     }
     const results = await Promise.all(
@@ -139,7 +139,7 @@ export function createTxActions(s: AppState & Pick<CursorActions, 'dropBuffer'>)
     }
     // 자동 커밋으로: 남은 변경은 커밋하고 세션을 닫는다 (커밋이 실패하면 수동 모드 유지)
     if (tab.txPending) {
-      if (!window.confirm(t('tx.confirmAuto'))) return;
+      if (!(await message.confirm({ message: t('tx.confirmAuto'), envs: currentConnection ? [envBadgeOf(currentConnection)] : undefined }))) return;
       const r = await txRequest('close', { session_id: tab.id, commit: true });
       dropSessionCursor();
       if (r.error) {

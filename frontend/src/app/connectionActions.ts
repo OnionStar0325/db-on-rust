@@ -1,4 +1,5 @@
 import type { DataSourceInput } from '../components/DataSourceModal';
+import { envBadgeOf } from './helpers';
 import { multiSessionId, tabIdOfSession } from '../tabs/tabs';
 import type { ConnectionProfile, DatabaseKind } from '../types';
 import { postJson } from '../utils/api';
@@ -151,7 +152,7 @@ export function createConnectionActions(
       const owners = ids.map(tabIdOfSession);
       const names = tabsRef.current.filter((x) => owners.includes(x.id)).map((x) => x.name);
       const env = typeof conn.environment.level === 'string' ? conn.environment.level.toUpperCase() : conn.environment.level.custom;
-      if (!window.confirm(t('conn.confirmDisconnect', { name: conn.name, env, tabs: names.join(', ') || ids.join(', ') }))) return;
+      if (!(await message.confirm({ message: t('conn.confirmDisconnect', { name: conn.name, env, tabs: names.join(', ') || ids.join(', ') }), envs: [envBadgeOf(conn)], danger: true }))) return;
       r = await request(true);
       if (!r || !r.disconnected) return;
     }

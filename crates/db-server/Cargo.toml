@@ -29,6 +29,10 @@ regex = { workspace = true }
 chrono = { workspace = true }
 rust-embed = "8"
 mime_guess = "2"
+getrandom = "0.2"
+rust_xlsxwriter = "0.90"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # 비밀번호는 OS 자격 증명 저장소에 보관 (플랫폼별 네이티브 백엔드)
 [target.'cfg(windows)'.dependencies]
@@ -39,3 +43,7 @@ keyring = { version = "3", default-features = false, features = ["apple-native"]
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 keyring = { version = "3", default-features = false, features = ["sync-secret-service", "crypto-rust"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

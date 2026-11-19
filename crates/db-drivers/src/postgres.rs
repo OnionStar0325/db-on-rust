@@ -9,7 +9,7 @@
 
 use async_trait::async_trait;
 use db_core::{
-    BoundValue, ColumnMeta, ColumnType, DataValue, DatabaseKind, DbConnection, DbDriver, DbError, QueryResult,
+    BoundValue, CancelHandle, ColumnMeta, ColumnType, DataValue, DatabaseKind, DbConnection, DbDriver, DbError, QueryResult,
     RoutineMeta, RoutineParam, RowCursor, RowData, SchemaProvider, TableMeta,
 };
 use std::collections::HashMap;
@@ -149,7 +149,15 @@ impl DbDriver for PostgresDriver {
     }
 
     async fn connect(&self, connection_url: &str) -> Result<Box<dyn DbConnection>, DbError> {
-        Ok(Box::new(PostgresConnection { client: connect_client(connection_url).await?, manual: false }))
+        let client = connect_client(connection_url).await?;
+        // 취소 요청은 연결할 때와 같은 방식(TLS 여부)으로 보낸다
+        let tls = connection_url
+            .trim()
+            .parse::<Config>()
+            .map(|c| !matches!(c.get_ssl_mode(), tokio_postgres::config::SslMode::Disable))
+            .unwrap_or(true);
+        let cancel = Arc::new(PgCancel { token: client.cancel_token(), tls });
+        Ok(Box::new(PostgresConnection { client, manual: false, cancel }))
     }
 
     async fn schema_provider(&self, connection_url: &str) -> Result<Box<dyn SchemaProvider>, DbError> {
@@ -278,6 +286,26 @@ pub struct PostgresConnection {
     client: Arc<Client>,
     /// 수동 커밋 모드: 문장 실행 전에 BEGIN 한다 (이미 트랜잭션 안이면 서버는 경고만 낸다)
     manual: bool,
+    cancel: Arc<PgCancel>,
+}
+
+/// PostgreSQL 취소 요청: 서버에 새 연결을 열어 이 세션(백엔드 PID)의 실행 중인 문장을 멈추게 한다.
+/// 연결은 그대로 쓸 수 있다 (트랜잭션 안이었다면 그 트랜잭션은 오류 상태가 되어 롤백해야 한다)
+struct PgCancel {
+    token: tokio_postgres::CancelToken,
+    tls: bool,
+}
+
+#[async_trait]
+impl CancelHandle for PgCancel {
+    async fn cancel(&self) -> Result<(), DbError> {
+        let res = if self.tls {
+            self.token.cancel_query(tls_connector()?).await
+        } else {
+            self.token.cancel_query(tokio_postgres::NoTls).await
+        };
+        res.map_err(|e| DbError::QueryError(format!("cancel request failed: {e}")))
+    }
 }
 
 impl PostgresConnection {
@@ -365,6 +393,10 @@ fn is_cursor_query(sql: &str) -> bool {
 
 #[async_trait]
 impl DbConnection for PostgresConnection {
+    fn cancel_handle(&self) -> Option<Arc<dyn CancelHandle>> {
+        Some(self.cancel.clone())
+    }
+
     async fn execute_query(
         &mut self,
         sql: &str,

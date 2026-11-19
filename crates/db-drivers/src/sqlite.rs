@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use db_core::{
-    BoundValue, ColumnMeta, ColumnType, DataValue, DatabaseKind, DbConnection, DbDriver, DbError,
+    BoundValue, CancelHandle, ColumnMeta, ColumnType, DataValue, DatabaseKind, DbConnection, DbDriver, DbError,
     QueryResult, RowCursor, RowData, SchemaProvider, TableMeta,
 };
 use rusqlite::types::ValueRef;
@@ -39,9 +39,11 @@ impl DbDriver for SqliteDriver {
         .map_err(|e| DbError::ConnectionError(e.to_string()))?
         .map_err(|e| DbError::ConnectionError(e.to_string()))?;
 
+        let cancel = Arc::new(SqliteCancel(conn.get_interrupt_handle()));
         Ok(Box::new(SqliteConnection {
             conn: Arc::new(Mutex::new(conn)),
             manual: false,
+            cancel,
         }))
     }
 
@@ -144,6 +146,18 @@ pub struct SqliteConnection {
     conn: Arc<Mutex<Connection>>,
     /// 수동 커밋 모드: 문장 실행 전에 열린 트랜잭션이 없으면 BEGIN 한다
     manual: bool,
+    cancel: Arc<SqliteCancel>,
+}
+
+/// SQLite 취소: 실행 중인 문장을 sqlite3_interrupt 로 멈춘다 (연결은 그대로 쓸 수 있다)
+struct SqliteCancel(rusqlite::InterruptHandle);
+
+#[async_trait]
+impl CancelHandle for SqliteCancel {
+    async fn cancel(&self) -> Result<(), DbError> {
+        self.0.interrupt();
+        Ok(())
+    }
 }
 
 /// 수동 커밋 모드에서 열린 트랜잭션이 없으면 시작한다 (SQLite 에는 세션 단위 autocommit 설정이 없다).
@@ -157,6 +171,10 @@ fn ensure_tx(conn: &Connection, manual: bool, sql: &str) -> Result<(), DbError> 
 
 #[async_trait]
 impl DbConnection for SqliteConnection {
+    fn cancel_handle(&self) -> Option<Arc<dyn CancelHandle>> {
+        Some(self.cancel.clone())
+    }
+
     async fn execute_query(
         &mut self,
         sql: &str,

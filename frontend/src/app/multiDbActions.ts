@@ -1,10 +1,11 @@
 import { multiSessionId } from '../tabs/tabs';
+import { newRunId, throwIfCancelled } from '../utils/runCancel';
 import type { ConnectionProfile, MultiDbResult, QueryResult } from '../types';
 import { dbTimeOf } from '../types';
 import { postJson } from '../utils/api';
 import { dbKindFromUrl } from '../utils/dbKind';
-import { isMutating, isUnboundedWrite, splitOptionsFor, splitStatements, statementAtOffset } from '../utils/sqlStatements';
-import { preview, txModeOf } from './helpers';
+import { classifyWrites, isUnboundedWrite, splitOptionsFor, splitStatements, statementAtOffset } from '../utils/sqlStatements';
+import { preview, txModeOf, envBadgeOf } from './helpers';
 import type { RunMode } from './helpers';
 import type { AppState } from './state';
 import type { TxActions } from './txActions';
@@ -50,17 +51,23 @@ export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPend
     const allStatements = [...new Set(plans.flatMap((p) => p.statements))];
     if (settings.exec.warnNoWhere) {
       for (const st of allStatements) {
-        if (isUnboundedWrite(st) && !window.confirm(t('app.confirmNoWhere', { sql: preview(st) }))) return;
+        if (isUnboundedWrite(st) && !(await message.confirm({ message: t('app.confirmNoWhere', { sql: preview(st) }), envs: targets.map(envBadgeOf), danger: true }))) return;
       }
     }
     if (settings.exec.confirmDml) {
-      const guarded = plans.filter((p) => p.c.environment.require_confirmation_for_dml && p.statements.some(isMutating));
+      // 조회가 아닌 문장 판정은 서버의 읽기 전용 기준과 같다 (대상 DB 문법으로)
+      const writesOf = await Promise.all(
+        plans.map((p) => (p.c.environment.require_confirmation_for_dml ? classifyWrites(dbKindFromUrl(p.c.connection_url), p.statements) : Promise.resolve([]))),
+      );
+      const guarded = plans
+        .map((p, k) => ({ ...p, writes: writesOf[k] }))
+        .filter((p) => p.c.environment.require_confirmation_for_dml && p.writes.some(Boolean));
       if (guarded.length > 0) {
         const env = guarded
           .map((p) => `${p.c.name} (${typeof p.c.environment.level === 'string' ? p.c.environment.level : p.c.environment.level.custom})`)
           .join(', ');
-        const st = guarded[0].statements.find(isMutating) ?? text;
-        if (!window.confirm(t('app.confirmDml', { env, sql: preview(st) }))) return;
+        const st = guarded[0].statements.find((_s, i) => guarded[0].writes[i]) ?? text;
+        if (!(await message.confirm({ message: t('app.confirmDml', { env, sql: preview(st) }), envs: guarded.map((p) => envBadgeOf(p.c)), danger: true }))) return;
       }
     }
 
@@ -79,8 +86,13 @@ export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPend
       executed_sql?: string;
       tx_pending?: boolean | null;
     };
-    const post = (body: unknown) =>
-      postJson('/api/query/execute', body, controller.signal);
+    // 요청마다 실행 ID 를 붙인다 (취소하면 서버가 DB 쪽에서 문장을 멈춘다). 취소된 실행은 결과를 보여 주지 않는다
+    const post = async (body: Record<string, unknown>) => {
+      const timeout_secs = settings.exec.queryTimeoutSec > 0 ? settings.exec.queryTimeoutSec : undefined;
+      const res = await postJson('/api/query/execute', { ...body, run_id: newRunId(controller), timeout_secs, history: true }, controller.signal);
+      throwIfCancelled(controller);
+      return res;
+    };
     const targetDto = (c: ConnectionProfile, sql: string) => ({
       id: c.id,
       kind: dbKindFromUrl(c.connection_url),
@@ -95,7 +107,9 @@ export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPend
         await Promise.all(
           batch.map(async ({ c, sql }) => {
             const res = await post({ targets: [targetDto(c, sql)], tx_session: multiSessionId(tabId, c.id) });
-            const o: Outcome | undefined = res.ok ? (await res.json()).outcomes?.[0] : undefined;
+            const o: (Outcome & { tx_reset?: boolean }) | undefined = res.ok ? (await res.json()).outcomes?.[0] : undefined;
+            // 수동 커밋 세션의 연결 상태를 알 수 없어 서버가 세션을 닫았다 (커밋하지 않은 변경은 롤백됨)
+            if (o?.tx_reset) message.warning(t('tx.sessionResetTarget', { name: c.name }));
             out.set(c.id, o ? { ...o, target_id: c.id } : fail(c.id, res.ok ? t('ds.errUnknown') : `HTTP ${res.status}`));
           }),
         );

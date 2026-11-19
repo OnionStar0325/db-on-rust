@@ -8,7 +8,7 @@
 
 use async_trait::async_trait;
 use db_core::{
-    BoundValue, ColumnMeta, ColumnType, DataValue, DatabaseKind, DbConnection, DbDriver, DbError, QueryResult,
+    BoundValue, CancelHandle, ColumnMeta, ColumnType, DataValue, DatabaseKind, DbConnection, DbDriver, DbError, QueryResult,
     RoutineMeta, RoutineParam, RowCursor, RowData, SchemaProvider, TableMeta,
 };
 use mysql_async::consts::ColumnType as MyType;
@@ -66,7 +66,8 @@ impl DbDriver for MysqlDriver {
 
     async fn connect(&self, connection_url: &str) -> Result<Box<dyn DbConnection>, DbError> {
         let conn = connect_conn(connection_url).await?;
-        Ok(Box::new(MysqlConnection { conn: Arc::new(tokio::sync::Mutex::new(conn)) }))
+        let cancel = Arc::new(MysqlCancel { url: connection_url.to_string(), id: conn.id() });
+        Ok(Box::new(MysqlConnection { conn: Arc::new(tokio::sync::Mutex::new(conn)), cancel }))
     }
 
     async fn schema_provider(&self, connection_url: &str) -> Result<Box<dyn SchemaProvider>, DbError> {
@@ -226,6 +227,23 @@ fn convert_row(row: &Row, cols: &[Column]) -> RowData {
 
 pub struct MysqlConnection {
     conn: Arc<tokio::sync::Mutex<Conn>>,
+    cancel: Arc<MysqlCancel>,
+}
+
+/// MySQL/MariaDB 취소 요청: 새 연결에서 `KILL QUERY <연결 ID>` 로 실행 중인 문장만 멈춘다 (연결은 유지)
+struct MysqlCancel {
+    url: String,
+    id: u32,
+}
+
+#[async_trait]
+impl CancelHandle for MysqlCancel {
+    async fn cancel(&self) -> Result<(), DbError> {
+        let mut killer = connect_conn(&self.url).await?;
+        let res = killer.query_drop(format!("KILL QUERY {}", self.id)).await;
+        let _ = killer.disconnect().await;
+        res.map_err(|e| DbError::QueryError(format!("cancel request failed: {e}")))
+    }
 }
 
 struct FetchCmd {
@@ -262,6 +280,10 @@ impl RowCursor for MysqlCursor {
 
 #[async_trait]
 impl DbConnection for MysqlConnection {
+    fn cancel_handle(&self) -> Option<Arc<dyn CancelHandle>> {
+        Some(self.cancel.clone())
+    }
+
     async fn execute_query(
         &mut self,
         sql: &str,

@@ -1,3 +1,6 @@
+import type { DatabaseKind } from '../types';
+import { postJson } from './api';
+
 export interface SqlStatement {
   text: string;
   /** 원문 내 시작 오프셋 (앞쪽 공백 제외) */
@@ -146,6 +149,24 @@ const stripLeading = (sql: string): string =>
 /** 데이터/스키마를 변경하는 문장인지 */
 export const isMutating = (sql: string): boolean =>
   /^(insert|update|delete|drop|alter|truncate|create|merge|replace|grant|revoke)\b/i.test(stripLeading(sql));
+
+/**
+ * 문장마다 조회가 아닌지(데이터·스키마·세션을 바꿀 수 있는지) 서버에 묻는다.
+ * 읽기 전용 접속 차단과 같은 기준이다: WITH … DELETE, SELECT … INTO, EXEC/CALL, BEGIN … END 블록, SET/USE 등도 포함한다.
+ * 서버에 물을 수 없으면 첫 단어로 판정한다 (isMutating).
+ */
+export const classifyWrites = async (kind: DatabaseKind, statements: string[]): Promise<boolean[]> => {
+  try {
+    const res = await postJson('/api/sql/classify', { kind, statements });
+    if (res.ok) {
+      const data: { writes?: boolean[] } = await res.json();
+      if (Array.isArray(data.writes) && data.writes.length === statements.length) return data.writes;
+    }
+  } catch {
+    // 아래 대체 판정
+  }
+  return statements.map(isMutating);
+};
 
 /** 행을 바꾸는 DML 인지 (반영된 레코드 수가 의미 있는 문장). DDL 은 제외 */
 export const isDml = (sql: string): boolean => /^(insert|update|delete|merge|replace|upsert)\b/i.test(stripLeading(sql));

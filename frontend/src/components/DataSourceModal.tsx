@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useMessage } from './MessageDialog';
 import { X, Plus, Trash2, Copy, Link2, PlugZap, CheckCircle2, AlertCircle, Eye, EyeOff, Database, Folder, FolderPlus, ChevronDown, ChevronRight, Pencil } from 'lucide-react';
 import { ConnectionProfile } from '../types';
 import {
@@ -31,12 +32,14 @@ export interface DataSourceInput {
 
 type DbType = 'postgres' | 'mysql' | 'mssql' | 'sqlite' | 'oracle';
 
-const DB_TYPES: { kind: DbType; label: string; port: string; color: string }[] = [
-  { kind: 'postgres', label: 'PostgreSQL', port: '5432', color: '#336791' },
-  { kind: 'mysql', label: 'MySQL', port: '3306', color: '#E48E00' },
-  { kind: 'mssql', label: 'SQL Server', port: '1433', color: '#CC2927' },
-  { kind: 'sqlite', label: 'SQLite', port: '', color: '#0F80CC' },
-  { kind: 'oracle', label: 'Oracle', port: '1521', color: '#F80000' },
+// DB 종류는 이름으로만 구분하고 아이콘은 기본 아이콘 색(jb.icon)을 쓴다.
+// 빨강·주황 등 브랜드 색은 환경 색(운영/검증)과 헷갈리므로 쓰지 않는다 (DESIGN.md: 색은 환경과 상태에만)
+const DB_TYPES: { kind: DbType; label: string; port: string }[] = [
+  { kind: 'postgres', label: 'PostgreSQL', port: '5432' },
+  { kind: 'mysql', label: 'MySQL', port: '3306' },
+  { kind: 'mssql', label: 'SQL Server', port: '1433' },
+  { kind: 'sqlite', label: 'SQLite', port: '' },
+  { kind: 'oracle', label: 'Oracle', port: '1521' },
 ];
 
 const LEVELS: { value: string; color: string }[] = [
@@ -232,6 +235,7 @@ export const DataSourceModal: React.FC<Props> = ({
   isOpen, connections, groups, onLayoutChange, initial, onClose, onSave, onDelete, onTest, onConnect,
 }) => {
   const { t } = useI18n();
+  const confirmDialog = useMessage();
   const sections = React.useMemo(() => buildSections(connections, groups), [connections, groups]);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [drag, setDrag] = useState<{ type: 'conn'; id: string } | { type: 'group'; name: string } | null>(null);
@@ -255,8 +259,8 @@ export const DataSourceModal: React.FC<Props> = ({
     }
   };
 
-  const removeSection = (name: string) => {
-    if (window.confirm(t('group.confirmDelete', { name }))) commit(deleteGroup(sections, name));
+  const removeSection = async (name: string) => {
+    if (await confirmDialog.confirm({ message: t('group.confirmDelete', { name }), danger: true })) commit(deleteGroup(sections, name));
   };
 
   const pos = (e: React.DragEvent) => {
@@ -352,7 +356,7 @@ export const DataSourceModal: React.FC<Props> = ({
   };
 
   const handleDelete = async (p: ConnectionProfile) => {
-    if (!window.confirm(t('ds.confirmDelete', { name: p.name }))) return;
+    if (!(await confirmDialog.confirm({ message: t('ds.confirmDelete', { name: p.name }), envs: [{ label: `${p.name}`, color: p.environment.primary_color }], danger: true }))) return;
     await onDelete(p.id);
     if (selectedId === p.id) select(null);
   };
@@ -423,7 +427,7 @@ export const DataSourceModal: React.FC<Props> = ({
                       >
                         <span className="flex items-center space-x-1 min-w-0">
                           {isOpen ? <ChevronDown className="w-3 h-3 text-jb-muted shrink-0" /> : <ChevronRight className="w-3 h-3 text-jb-muted shrink-0" />}
-                          <Folder className="w-3.5 h-3.5 text-amber-500/80 shrink-0" />
+                          <Folder className="w-3.5 h-3.5 text-jb-icon shrink-0" />
                           <span className="truncate font-semibold">{section.name ?? t('group.ungrouped')}</span>
                           <span className="text-[10px] text-jb-muted">({section.items.length})</span>
                         </span>
@@ -432,7 +436,7 @@ export const DataSourceModal: React.FC<Props> = ({
                             <button title={t('group.rename')} onClick={(e) => { e.stopPropagation(); renameSection(section.name as string); }} className="p-1 hover:text-jb-text">
                               <Pencil className="w-3 h-3" />
                             </button>
-                            <button title={t('group.delete')} onClick={(e) => { e.stopPropagation(); removeSection(section.name as string); }} className="p-1 hover:text-red-400">
+                            <button title={t('group.delete')} onClick={(e) => { e.stopPropagation(); removeSection(section.name as string); }} className="p-1 hover:text-jb-error">
                               <Trash2 className="w-3 h-3" />
                             </button>
                           </span>
@@ -493,7 +497,7 @@ export const DataSourceModal: React.FC<Props> = ({
                                 <button title={t('ds.duplicate')} onClick={(e) => { e.stopPropagation(); handleDuplicate(c); }} className="p-1 hover:text-jb-text">
                                   <Copy className="w-3 h-3" />
                                 </button>
-                                <button title={t('ds.delete')} onClick={(e) => { e.stopPropagation(); handleDelete(c); }} className="p-1 hover:text-red-400">
+                                <button title={t('ds.delete')} onClick={(e) => { e.stopPropagation(); handleDelete(c); }} className="p-1 hover:text-jb-error">
                                   <Trash2 className="w-3 h-3" />
                                 </button>
                               </div>
@@ -557,7 +561,7 @@ export const DataSourceModal: React.FC<Props> = ({
                           active ? 'border-jb-accent bg-jb-hover text-jb-text' : 'border-jb-border text-jb-muted hover:text-jb-text hover:bg-jb-hover'
                         } disabled:cursor-default`}
                       >
-                        <Database className="w-4 h-4 mb-1" style={{ color: dt.color }} />
+                        <Database className="w-4 h-4 mb-1 text-jb-icon" />
                         {dt.label}
                       </button>
                     );
@@ -683,6 +687,8 @@ export const DataSourceModal: React.FC<Props> = ({
                           type={showPw ? 'text' : 'password'}
                           value={form.password}
                           onChange={(e) => set('password', e.target.value)}
+                          // 저장된 접속의 비밀번호는 화면으로 받지 않는다: 비워 두면 저장된 비밀번호를 그대로 쓴다
+                          placeholder={selectedId ? t('ds.passwordKeep') : undefined}
                           className={`${inputCls} pr-7`}
                           autoComplete="new-password"
                         />
@@ -828,7 +834,7 @@ export const DataSourceModal: React.FC<Props> = ({
             <div className="shrink-0 border-t border-jb-border bg-jb-header px-4 py-2.5 flex items-center justify-between">
               <div className="min-w-0 mr-3 truncate">
                 {msg && (
-                  <span className={`flex items-center space-x-1 ${msg.ok ? 'text-green-400' : 'text-red-400'}`} title={msg.text}>
+                  <span className={`flex items-center space-x-1 ${msg.ok ? 'text-jb-success' : 'text-jb-error'}`} title={msg.text}>
                     {msg.ok ? <CheckCircle2 className="w-3.5 h-3.5 shrink-0" /> : <AlertCircle className="w-3.5 h-3.5 shrink-0" />}
                     <span className="truncate">{msg.text}</span>
                   </span>

@@ -69,8 +69,14 @@ A high-performance multi-DBMS client built on Rust. It connects to Oracle, SQL S
 - **color.env.production**: `#E53935` — Production environment profile color
 - **color.env.staging**: `#FFB300` — Staging environment profile color
 - **color.error**: `#f75464` — Errors
+- **color.grid.added-bg**: `#022c22` — Result grid: background of added rows (used at 30% opacity)
+- **color.grid.deleted**: `#f87171` — Result grid: text of rows marked for delete
+- **color.grid.deleted-bg**: `#450a0a` — Result grid: background of rows marked for delete (used at 30% opacity)
+- **color.grid.edited**: `#fcd34d` — Result grid: text of edited cells; pending Apply SQL text
+- **color.grid.edited-bg**: `#451a03` — Result grid: background of edited cells (used at 40% opacity)
 - **color.hover**: `#35373c` — Row and button hover background
 - **color.icon**: `#aeb3c0` — Default icon color
+- **color.key**: `#fbbf24` — Primary key column marker (grid header, sidebar column tree)
 - **color.panel**: `#2b2d30` — Sidebar, toolbar, panel and top header background
 - **color.success**: `#57965c` — Run button; successful results
 - **color.syntax.column**: `#C77DBB` — SQL editor column names
@@ -109,6 +115,10 @@ Required.
 - Environment colors (color.env.*) mark the connection target only; do not mix them with the success/warning/error status colors
 
 - Dark is the only theme. No light theme tokens are defined
+
+- Database type icons, folder icons and routine icons use color.icon; search-match highlights use a color.accent tint (no decorative red, orange or green)
+
+- Result grid change states use color.grid.* tokens and primary key markers use color.key; other status text uses color.error, color.warning or color.success
 <!-- design-md:claim-end -->
 
 <!-- design-md:section typography-assets -->

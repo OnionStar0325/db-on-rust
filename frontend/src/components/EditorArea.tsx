@@ -191,7 +191,7 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
             <button
               onClick={() => onAction('cancel')}
               title={t('editor.cancelTitle', { key: keys.cancel })}
-              className="flex items-center space-x-1 px-2 py-1 text-red-400 hover:bg-jb-hover rounded transition"
+              className="flex items-center space-x-1 px-2 py-1 text-jb-error hover:bg-jb-hover rounded transition"
             >
               <Square className="w-3.5 h-3.5 fill-current" />
               <span className="text-[11px]">{t('editor.cancel')}</span>

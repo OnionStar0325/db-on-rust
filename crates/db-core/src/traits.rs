@@ -4,9 +4,24 @@ use crate::model::{BoundValue, ColumnMeta, DatabaseKind, QueryResult, RoutineMet
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
+/// 실행 중인 문장을 DB 쪽에서 멈추는 수단. 문장을 실행하는 태스크와 다른 태스크에서 부른다
+/// (연결을 빌려 쓰는 중이어도 부를 수 있도록 연결과 따로 둔다).
+#[async_trait]
+pub trait CancelHandle: Send + Sync {
+    /// 지금 실행 중인 문장을 취소해 달라고 DB 에 요청한다. 실행 중인 문장이 없으면 아무 일도 하지 않는다.
+    /// 취소된 문장은 원래 실행 호출에서 오류로 끝난다.
+    async fn cancel(&self) -> Result<(), DbError>;
+}
+
 /// 단일 데이터베이스 연결 인스턴스 인터페이스
 #[async_trait]
 pub trait DbConnection: Send + Sync {
+    /// 실행 중인 문장을 DB 쪽에서 취소할 수단. 지원하지 않는 드라이버는 None 이며,
+    /// 그때 호출하는 쪽은 실행을 버리고 연결을 닫아서 멈춘다 (연결이 닫히면 DB 가 문장과 트랜잭션을 정리한다)
+    fn cancel_handle(&self) -> Option<std::sync::Arc<dyn CancelHandle>> {
+        None
+    }
+
     /// 단일 쿼리 실행 (즉각 취소를 위한 CancellationToken 전달)
     async fn execute_query(
         &mut self,

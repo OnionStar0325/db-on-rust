@@ -60,6 +60,7 @@ fn window_icon() -> Option<Icon> {
 }
 
 fn main() {
+    db_server::init_logging();
     prepend_instantclient_to_path();
     let data = data_dir();
     let _ = std::fs::create_dir_all(&data);

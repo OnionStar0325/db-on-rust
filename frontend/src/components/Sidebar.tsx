@@ -590,7 +590,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return (
       <>
         {name.slice(0, i)}
-        <span className="bg-amber-400/30 text-amber-200 rounded-sm">{name.slice(i, i + q.length)}</span>
+        <span className="bg-jb-accent/40 text-jb-text rounded-sm">{name.slice(i, i + q.length)}</span>
         {name.slice(i + q.length)}
       </>
     );
@@ -628,7 +628,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <span>{t('tree.loading')}</span>
               </div>
             ) : colState.status === 'error' ? (
-              <div className="px-1 text-[10px] text-red-400 break-words">{colState.error}</div>
+              <div className="px-1 text-[10px] text-jb-error break-words">{colState.error}</div>
             ) : (
               colState.columns.map((col) => (
                 <div
@@ -643,11 +643,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 >
                   <div className="flex items-center space-x-1 min-w-0 text-jb-text">
                     {col.is_pk ? (
-                      <Key className="w-3 h-3 text-amber-400 shrink-0" />
+                      <Key className="w-3 h-3 text-jb-key shrink-0" />
                     ) : (
                       <span className="w-3 shrink-0 text-center text-jb-muted">·</span>
                     )}
-                    <span className={col.is_pk ? 'text-amber-300 font-semibold truncate' : 'truncate'}>{col.name}</span>
+                    <span className={col.is_pk ? 'text-jb-key font-semibold truncate' : 'truncate'}>{col.name}</span>
                   </div>
                   <span className="text-[9px] text-jb-muted ml-2 shrink-0">{col.type_name}</span>
                 </div>
@@ -718,10 +718,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       {r.is_function ? (
                         <SquareFunction className="w-3.5 h-3.5 text-orange-400 shrink-0" />
                       ) : (
-                        <Workflow className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        <Workflow className="w-3.5 h-3.5 text-jb-icon shrink-0" />
                       )}
-                      <span className={`font-semibold truncate group-hover:text-jb-accent ${r.valid ? 'text-jb-text' : 'text-red-400 line-through'}`}>{mark(r.name)}</span>
-                      {!r.valid && <AlertCircle className="w-3 h-3 text-red-400 shrink-0" />}
+                      <span className={`font-semibold truncate group-hover:text-jb-accent ${r.valid ? 'text-jb-text' : 'text-jb-error line-through'}`}>{mark(r.name)}</span>
+                      {!r.valid && <AlertCircle className="w-3 h-3 text-jb-error shrink-0" />}
                       {nodeBadge(nodeId)}
                     </div>
                     {r.params && <span className="ml-2 shrink-0 text-[10px] text-jb-muted">{args.length}</span>}
@@ -959,7 +959,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </div>
                 ) : tree.status === 'error' ? (
                   <div className="px-1.5 py-1 space-y-1">
-                    <div className="flex items-start space-x-1.5 text-red-400">
+                    <div className="flex items-start space-x-1.5 text-jb-error">
                       <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                       <span className="break-words">{t('tree.error', { error: tree.error })}</span>
                     </div>
@@ -984,18 +984,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           className={`flex items-center space-x-1 px-1.5 py-0.5 rounded cursor-pointer text-jb-muted hover:text-jb-text ${selClass(schemaId)}`}
                         >
                           {isOpen(schemaId, true) ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
-                          <Folder className="w-3.5 h-3.5 shrink-0 text-amber-500/80" />
+                          <Folder className="w-3.5 h-3.5 shrink-0 text-jb-icon" />
                           <span
                             className="font-medium text-jb-text truncate"
                             title={sch.loaded_at_ms ? t('tree.cachedAt', { time: new Date(sch.loaded_at_ms).toLocaleString() }) : undefined}
                           >
                             {sch.name}
                           </span>
-                          {sch.error && <AlertCircle className="w-3 h-3 text-red-400 shrink-0" />}
+                          {sch.error && <AlertCircle className="w-3 h-3 text-jb-error shrink-0" />}
                           {nodeBadge(schemaId)}
                         </div>
                         {isOpen(schemaId) && sch.error && (
-                          <div className="ml-6 mt-0.5 text-[10px] text-red-400 break-words">{sch.error}</div>
+                          <div className="ml-6 mt-0.5 text-[10px] text-jb-error break-words">{sch.error}</div>
                         )}
                         {isOpen(schemaId) && !sch.error && sch.tables.length === 0 && !sch.routines?.length && !sch.synonyms?.length && (
                           <div className="ml-6 mt-0.5 text-[10px] text-jb-muted">{t('tree.noObjects')}</div>

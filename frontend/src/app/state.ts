@@ -86,6 +86,9 @@ export interface AppState {
   /** 진행 중인 Apply (DB 반영 요청을 보내고 응답을 기다리는 중). 취소를 누르면 cancelling */
   applying: 'idle' | 'running' | 'cancelling';
   setApplying: Setter<'idle' | 'running' | 'cancelling'>;
+  /** 그리드 변경 되돌리기: 변경 직전에 기록 / 변경을 통째로 바꿀 때(새 결과, 탭 전환, Revert) 기록 비우기 */
+  pushGridUndo: () => void;
+  resetGridUndo: () => void;
   /** 진행 중인 Apply 의 ID (서버에 취소를 요청할 때 쓴다) */
   applyIdRef: MutableRefObject<string | null>;
   /** 적용 대기 중인 변경 수 */

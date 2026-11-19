@@ -12,6 +12,7 @@ export const DEFAULT_EXEC: ExecOptions = {
   scriptStopOnError: true,
   fetchSize: 500,
   prefetch: true,
+  queryTimeoutSec: 300,
 };
 
 /** DataGrip 기본 단축키를 참조한 기본 키맵 */
@@ -26,6 +27,7 @@ export const DEFAULT_KEYMAP: Keymap = {
   settings: 'Ctrl+Alt+S',
   switchTab: 'Ctrl+E',
   switchConnection: 'Ctrl+Shift+E',
+  queryHistory: 'Ctrl+Alt+H',
   newTab: 'Ctrl+Alt+N',
   closeTab: 'Ctrl+F4',
   toggleColumnMode: 'Ctrl+Shift+I',

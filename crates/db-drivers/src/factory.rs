@@ -1,3 +1,4 @@
+use crate::cancel::run_cancellable;
 use crate::mssql::MssqlDriver;
 use crate::mysql::MysqlDriver;
 use crate::oracle::OracleDriver;
@@ -78,6 +79,13 @@ impl Checkout {
             Checkout::Fresh(c) => c.as_mut(),
         }
     }
+
+    /// 풀 연결이면 작업 시작을 표시한다 (작업 도중 버려지면 풀에 돌아가지 않음)
+    fn begin_op(&mut self) {
+        if let Checkout::Pooled(p) = self {
+            p.begin_op();
+        }
+    }
 }
 
 async fn checkout(
@@ -136,6 +144,7 @@ fn clean_if_partial(kind: DatabaseKind) -> bool {
 /// 실행이 끝난 연결 정리: 세션을 바꿨거나 취소됐거나 오류 후 응답이 없으면 풀에서 버린다
 async fn settle(mut c: Checkout, kind: DatabaseKind, sqls: &[&str], cancelled: bool, failed: bool) {
     if let Checkout::Pooled(p) = &mut c {
+        p.end_op();
         let mut drop_it = cancelled || sqls.iter().any(|s| alters_session(kind, s));
         if !drop_it && failed {
             drop_it = tokio::time::timeout(Duration::from_secs(5), p.conn().ping()).await.map_or(true, |r| r.is_err());
@@ -202,16 +211,20 @@ async fn run_one(
 ) -> Result<QueryResult, DbError> {
     let start = Instant::now();
     let (mut c, connect_time) = checkout(factory, pool, target).await?;
-    let result = async {
+    c.begin_op();
+    // 취소 신호가 오면 DB 쪽에서 문장을 멈춘다 (cancel.rs). 취소되면 settle 이 연결을 풀에 돌려보내지 않는다
+    let handle = c.conn().cancel_handle();
+    let run = run_cancellable(handle, &token, async {
         run_pre(c.conn(), &target.pre, &token).await?;
         let db_start = Instant::now();
         let mut r = c.conn().execute_query(&target.sql, &target.params, token.clone()).await?;
         r.db_time_ms = db_start.elapsed().as_millis() as u64;
         Ok::<_, DbError>(r)
-    }
+    })
     .await;
+    let result = run.result;
     let sqls: Vec<&str> = target.pre.iter().map(String::as_str).chain(std::iter::once(target.sql.as_str())).collect();
-    settle(c, target.kind, &sqls, token.is_cancelled(), result.is_err()).await;
+    settle(c, target.kind, &sqls, token.is_cancelled() || !run.clean, result.is_err()).await;
     result.map(|mut r| {
         r.connect_time_ms = connect_time.as_millis() as u64;
         r.execution_time_ms = start.elapsed().as_millis() as u64;
@@ -241,20 +254,25 @@ pub async fn execute_first_chunk_pooled(
 ) -> Result<(QueryResult, Option<Box<dyn RowCursor>>), DbError> {
     let start = Instant::now();
     let (mut c, connect_time) = checkout(factory, pool, target).await?;
-    let opened = async {
+    c.begin_op();
+    let handle = c.conn().cancel_handle();
+    let run = run_cancellable(handle, &cancel_token, async {
         run_pre(c.conn(), &target.pre, &cancel_token).await?;
         let db_start = Instant::now();
         let mut cursor = c.conn().open_cursor(&target.sql, &target.params, cancel_token.clone()).await?;
         let (rows, done) = cursor.fetch(fetch_size).await?;
         Ok::<_, DbError>((cursor, rows, done, db_start.elapsed()))
-    }
+    })
     .await;
+    // 취소되어 실행을 버렸으면 연결 상태를 알 수 없다
+    let cancelled = cancel_token.is_cancelled() || !run.clean;
+    let opened = run.result;
 
     let sqls: Vec<&str> = target.pre.iter().map(String::as_str).chain(std::iter::once(target.sql.as_str())).collect();
     let (cursor, rows, done, db_time) = match opened {
         Ok(v) => v,
         Err(e) => {
-            settle(c, target.kind, &sqls, cancel_token.is_cancelled(), true).await;
+            settle(c, target.kind, &sqls, cancelled, true).await;
             return Err(e);
         }
     };
@@ -264,7 +282,7 @@ pub async fn execute_first_chunk_pooled(
     if done {
         // 끝난 커서를 먼저 닫고 연결을 돌려준다
         drop(cursor);
-        settle(c, target.kind, &sqls, cancel_token.is_cancelled(), false).await;
+        settle(c, target.kind, &sqls, cancelled, false).await;
         let result = QueryResult {
             columns,
             total_rows: rows.len(),
@@ -280,7 +298,8 @@ pub async fn execute_first_chunk_pooled(
     // 세션을 바꾼 문장이면 재사용하지 않는다.
     let cursor = match c {
         Checkout::Pooled(mut p) => {
-            if sqls.iter().any(|s| alters_session(target.kind, s)) {
+            p.end_op();
+            if cancelled || sqls.iter().any(|s| alters_session(target.kind, s)) {
                 p.discard();
             }
             p.into_cursor(cursor, clean_if_partial(target.kind))

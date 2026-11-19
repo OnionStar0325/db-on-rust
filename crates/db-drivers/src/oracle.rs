@@ -342,7 +342,8 @@ impl DbDriver for OracleDriver {
     #[cfg(feature = "oracle")]
     async fn connect(&self, connection_url: &str) -> Result<Box<dyn DbConnection>, DbError> {
         let conn = native::open(connection_url).await?;
-        Ok(Box::new(native::NativeOracleConnection { conn, auto_commit: true }))
+        let breaker = native::breaker_of(&conn)?;
+        Ok(Box::new(native::NativeOracleConnection { conn, auto_commit: true, breaker }))
     }
 
     #[cfg(not(feature = "oracle"))]
@@ -370,26 +371,71 @@ mod native {
     use crate::util::text_or_json;
     use async_trait::async_trait;
     use db_core::{
-        BoundValue, ColumnMeta, ColumnType, DataValue, DbConnection, DbError, QueryResult, RowCursor,
+        BoundValue, CancelHandle, ColumnMeta, ColumnType, DataValue, DbConnection, DbError, QueryResult, RowCursor,
         RoutineMeta, RoutineParam, RowData, SchemaProvider, SynonymMeta, TableMeta,
     };
     use std::collections::HashMap;
     use oracle::sql_type::OracleType;
     use oracle::Connection;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
     use std::time::Instant;
     use tokio::task;
     use tokio_util::sync::CancellationToken;
 
-    /// 연결은 가변 설정(autocommit)과 커서 스레드 공유가 필요해서 Arc<Mutex<..>> 로 보관한다.
-    pub type SharedConn = Arc<Mutex<Connection>>;
+    /// 연결은 가변 설정(autocommit)과 커서 스레드 공유가 필요해서 Arc 로 보관한다.
+    /// - exec: 한 연결에서 문장을 한 번에 하나씩만 실행하게 한다
+    /// - conn: 실행은 읽기 잠금(&Connection)으로, autocommit 변경만 쓰기 잠금으로 쓴다.
+    ///   그래서 문장이 실행되는 동안에도 다른 스레드가 읽기 잠금으로 break_execution(취소)을 부를 수 있다
+    ///   (oracle::Connection 은 Sync 이고 dpiConn_breakExecution 은 실행 중인 다른 스레드에 쓰도록 만들어졌다)
+    pub struct OracleShared {
+        exec: Mutex<()>,
+        conn: RwLock<Connection>,
+    }
+    pub type SharedConn = Arc<OracleShared>;
+
+    /// 실행용 잠금: exec + 읽기 잠금
+    pub struct ConnGuard<'a> {
+        _exec: MutexGuard<'a, ()>,
+        conn: RwLockReadGuard<'a, Connection>,
+    }
+    impl std::ops::Deref for ConnGuard<'_> {
+        type Target = Connection;
+        fn deref(&self) -> &Connection {
+            &self.conn
+        }
+    }
+
+    /// autocommit 변경용 잠금: exec + 쓰기 잠금
+    pub struct ConnGuardMut<'a> {
+        _exec: MutexGuard<'a, ()>,
+        conn: RwLockWriteGuard<'a, Connection>,
+    }
+    impl std::ops::Deref for ConnGuardMut<'_> {
+        type Target = Connection;
+        fn deref(&self) -> &Connection {
+            &self.conn
+        }
+    }
+    impl std::ops::DerefMut for ConnGuardMut<'_> {
+        fn deref_mut(&mut self) -> &mut Connection {
+            &mut self.conn
+        }
+    }
 
     fn qerr(e: oracle::Error) -> DbError {
         DbError::QueryError(e.to_string())
     }
 
-    fn lock(conn: &SharedConn) -> Result<std::sync::MutexGuard<'_, Connection>, DbError> {
-        conn.lock().map_err(|e| DbError::Other(e.to_string()))
+    fn lock(conn: &SharedConn) -> Result<ConnGuard<'_>, DbError> {
+        let exec = conn.exec.lock().map_err(|e| DbError::Other(e.to_string()))?;
+        let c = conn.conn.read().map_err(|e| DbError::Other(e.to_string()))?;
+        Ok(ConnGuard { _exec: exec, conn: c })
+    }
+
+    fn lock_mut(conn: &SharedConn) -> Result<ConnGuardMut<'_>, DbError> {
+        let exec = conn.exec.lock().map_err(|e| DbError::Other(e.to_string()))?;
+        let c = conn.conn.write().map_err(|e| DbError::Other(e.to_string()))?;
+        Ok(ConnGuardMut { _exec: exec, conn: c })
     }
 
     pub async fn open(url: &str) -> Result<SharedConn, DbError> {
@@ -400,7 +446,7 @@ mod native {
                 .map_err(|e| DbError::ConnectionError(format!("Oracle connection failed: {e}")))?;
             // 콘솔은 Auto-Commit 이 기본 (명시적 트랜잭션은 begin_transaction 에서 해제)
             conn.set_autocommit(true);
-            Ok::<_, DbError>(Arc::new(Mutex::new(conn)))
+            Ok::<_, DbError>(Arc::new(OracleShared { exec: Mutex::new(()), conn: RwLock::new(conn) }))
         })
         .await
         .map_err(|e| DbError::ConnectionError(e.to_string()))?
@@ -479,6 +525,29 @@ mod native {
         pub conn: SharedConn,
         /// 세션의 기본 커밋 모드. commit/rollback 뒤 이 값으로 되돌린다 (false = 수동 커밋 모드)
         pub auto_commit: bool,
+        /// 실행 중인 문장을 멈추는 데 쓰는 같은 세션의 복제본 (실행 중에는 conn 이 잠겨 있으므로 따로 둔다)
+        pub breaker: Arc<OracleCancel>,
+    }
+
+    /// Oracle 취소: OCIBreak 로 실행 중인 문장을 멈춘다 (ORA-01013). 세션은 그대로 쓸 수 있다.
+    /// 실행 잠금(exec)은 잡지 않고 읽기 잠금만 잡으므로 실행 중에도 부를 수 있다
+    pub struct OracleCancel(SharedConn);
+
+    pub fn breaker_of(conn: &SharedConn) -> Result<Arc<OracleCancel>, DbError> {
+        Ok(Arc::new(OracleCancel(Arc::clone(conn))))
+    }
+
+    #[async_trait]
+    impl CancelHandle for OracleCancel {
+        async fn cancel(&self) -> Result<(), DbError> {
+            let shared = Arc::clone(&self.0);
+            task::spawn_blocking(move || {
+                let c = shared.conn.read().map_err(|e| DbError::Other(e.to_string()))?;
+                c.break_execution().map_err(|e| DbError::QueryError(format!("cancel request failed: {e}")))
+            })
+            .await
+            .map_err(|e| DbError::QueryError(e.to_string()))?
+        }
     }
 
     fn run_query(conn: &Connection, sql: &str) -> Result<QueryResult, DbError> {
@@ -551,6 +620,10 @@ mod native {
 
     #[async_trait]
     impl DbConnection for NativeOracleConnection {
+        fn cancel_handle(&self) -> Option<Arc<dyn CancelHandle>> {
+            Some(self.breaker.clone())
+        }
+
         async fn execute_query(
             &mut self,
             sql: &str,
@@ -683,7 +756,7 @@ mod native {
         async fn begin_transaction(&mut self) -> Result<(), DbError> {
             let conn = Arc::clone(&self.conn);
             task::spawn_blocking(move || {
-                lock(&conn)?.set_autocommit(false);
+                lock_mut(&conn)?.set_autocommit(false);
                 Ok(())
             })
             .await
@@ -694,7 +767,7 @@ mod native {
             let conn = Arc::clone(&self.conn);
             let auto_commit = self.auto_commit;
             task::spawn_blocking(move || {
-                let mut guard = lock(&conn)?;
+                let mut guard = lock_mut(&conn)?;
                 guard.commit().map_err(|e| DbError::TransactionError(e.to_string()))?;
                 guard.set_autocommit(auto_commit);
                 Ok(())
@@ -707,7 +780,7 @@ mod native {
             let conn = Arc::clone(&self.conn);
             let auto_commit = self.auto_commit;
             task::spawn_blocking(move || {
-                let mut guard = lock(&conn)?;
+                let mut guard = lock_mut(&conn)?;
                 guard.rollback().map_err(|e| DbError::TransactionError(e.to_string()))?;
                 guard.set_autocommit(auto_commit);
                 Ok(())
@@ -719,7 +792,7 @@ mod native {
         async fn set_auto_commit(&mut self, on: bool) -> Result<(), DbError> {
             let conn = Arc::clone(&self.conn);
             task::spawn_blocking(move || {
-                lock(&conn)?.set_autocommit(on);
+                lock_mut(&conn)?.set_autocommit(on);
                 Ok::<_, DbError>(())
             })
             .await

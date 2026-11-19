@@ -140,11 +140,16 @@ export const sqlLiteral = (value: DataValue, kind: DatabaseKind, rawType = ''): 
   }
 };
 
+/** Oracle 은 IN 목록 하나에 1000개까지만 넣을 수 있다 (ORA-01795) */
+export const ORACLE_IN_LIMIT = 1000;
+
 /**
  * 행 × 컬럼 값을 IN 목록으로. 컬럼이 하나면 `a, b, c`, 여럿이면 `(a, 1), (b, 2)`.
  * 같은 값(묶음)은 한 번만 넣는다 (처음 나온 순서 유지).
+ * Oracle 에서 1000개를 넘고 컬럼 이름(colNames)을 알면 목록만으로는 쓸 수 없으므로
+ * 컬럼 이름을 포함한 조건 전체를 1000개씩 나눠 만든다: `("C" IN (…) OR "C" IN (…))`.
  */
-export const toSqlInList = (rows: DataValue[][], kind: DatabaseKind, rawTypes: string[] = []): string => {
+export const toSqlInList = (rows: DataValue[][], kind: DatabaseKind, rawTypes: string[] = [], colNames?: string[]): string => {
   const multi = (rows[0]?.length ?? 0) > 1;
   const seen = new Set<string>();
   const items: string[] = [];
@@ -154,6 +159,15 @@ export const toSqlInList = (rows: DataValue[][], kind: DatabaseKind, rawTypes: s
     if (item === undefined || seen.has(item)) continue;
     seen.add(item);
     items.push(item);
+  }
+  if (kind === 'oracle' && items.length > ORACLE_IN_LIMIT && colNames && colNames.length > 0) {
+    const ident = (n: string) => `"${n.replace(/"/g, '""')}"`;
+    const lhs = colNames.length > 1 ? `(${colNames.map(ident).join(', ')})` : ident(colNames[0]);
+    const parts: string[] = [];
+    for (let i = 0; i < items.length; i += ORACLE_IN_LIMIT) {
+      parts.push(`${lhs} IN (${items.slice(i, i + ORACLE_IN_LIMIT).join(', ')})`);
+    }
+    return `(${parts.join('\n OR ')})`;
   }
   return items.join(', ');
 };

@@ -106,7 +106,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
         const cls = JSON_TOKEN_CLASS[tok.kind];
         parts.push(
           inMark(a) ? (
-            <mark key={a} className={`bg-amber-400/40 rounded-sm ${cls}`}>
+            <mark key={a} className={`bg-jb-accent/40 rounded-sm ${cls}`}>
               {piece}
             </mark>
           ) : (
@@ -150,7 +150,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
           >
             <CheckCircle2 className="w-3.5 h-3.5" />
             <span>{t('right.tabApply')}</span>
-            {applySql && <span className="w-1.5 h-1.5 rounded-full bg-amber-400 absolute top-1 right-1"></span>}
+            {applySql && <span className="w-1.5 h-1.5 rounded-full bg-jb-grid-edited absolute top-1 right-1"></span>}
           </button>
         </div>
 
@@ -179,7 +179,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
               }}
               title={search.error ? t('right.regexError', { error: search.error }) : undefined}
               className={`flex-1 bg-jb-bg border px-2 py-1 text-[11px] rounded text-jb-text font-mono focus:outline-none ${
-                search.error ? 'border-red-500 focus:border-red-500' : 'border-jb-border focus:border-jb-accent'
+                search.error ? 'border-jb-error focus:border-jb-error' : 'border-jb-border focus:border-jb-accent'
               }`}
             />
             <button
@@ -200,7 +200,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
             className="flex-1 overflow-auto py-3 font-mono text-[11px] text-jb-syntax-text leading-relaxed select-text"
           >
             {search.error && (
-              <div className="px-3 pb-2 text-[10px] text-red-400">{t('right.regexError', { error: search.error })}</div>
+              <div className="px-3 pb-2 text-[10px] text-jb-error">{t('right.regexError', { error: search.error })}</div>
             )}
             {filtering && selectedCellData && jsonLines.length === 0 ? (
               <div className="px-3 text-jb-muted italic">{t('right.jsonNoMatch')}</div>
@@ -243,7 +243,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
             )}
           </div>
 
-          <div className="flex-1 overflow-auto p-3 font-mono text-[11px] text-amber-300 leading-relaxed select-text">
+          <div className="flex-1 overflow-auto p-3 font-mono text-[11px] text-jb-grid-edited leading-relaxed select-text">
             {applyError ? (
               <div className="text-jb-error">{applyError}</div>
             ) : applySql ? (

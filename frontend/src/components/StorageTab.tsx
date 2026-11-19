@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useMessage } from './MessageDialog';
 import { FolderOpen, Download, Upload, Trash2, AlertCircle, CheckCircle2, ShieldCheck } from 'lucide-react';
 import { useI18n } from '../i18n';
 
@@ -49,6 +50,7 @@ async function api<T>(path: string, body?: unknown, method?: string): Promise<T>
 
 export const StorageTab: React.FC<Props> = ({ onConnectionsChanged, onCacheChanged }) => {
   const { t } = useI18n();
+  const confirmDialog = useMessage();
   const [info, setInfo] = useState<StorageInfo | null>(null);
   const [includePasswords, setIncludePasswords] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
@@ -78,7 +80,7 @@ export const StorageTab: React.FC<Props> = ({ onConnectionsChanged, onCacheChang
 
   const doExport = () =>
     run(async () => {
-      if (includePasswords && !window.confirm(t('storage.confirmPasswords'))) return;
+      if (includePasswords && !(await confirmDialog.confirm({ message: t('storage.confirmPasswords') }))) return;
       if (info?.desktop) {
         // 데스크톱: 다운로드 폴더에 직접 저장
         const r = await api<{ path: string }>('/api/connections/export-file', { include_passwords: includePasswords });
@@ -115,7 +117,7 @@ export const StorageTab: React.FC<Props> = ({ onConnectionsChanged, onCacheChang
 
   const deleteCache = (connectionId?: string) =>
     run(async () => {
-      if (!connectionId && !window.confirm(t('storage.confirmDeleteAll'))) return;
+      if (!connectionId && !(await confirmDialog.confirm({ message: t('storage.confirmDeleteAll'), danger: true }))) return;
       await api('/api/storage/cache/delete', connectionId ? { connection_id: connectionId } : {});
       onCacheChanged();
       load();
@@ -129,7 +131,7 @@ export const StorageTab: React.FC<Props> = ({ onConnectionsChanged, onCacheChang
       <div>
         <div className={sectionTitle}>{t('storage.location')}</div>
         {!info.persist ? (
-          <div className="flex items-start space-x-2 p-2.5 rounded border border-amber-500/40 bg-amber-500/10 text-amber-300">
+          <div className="flex items-start space-x-2 p-2.5 rounded border border-jb-warn/40 bg-jb-warn/10 text-jb-warn">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>{t('storage.persistOff')}</span>
           </div>
@@ -157,14 +159,14 @@ export const StorageTab: React.FC<Props> = ({ onConnectionsChanged, onCacheChang
                 </button>
               )}
             </div>
-            <div className="flex items-center space-x-1.5 font-sans text-green-400">
+            <div className="flex items-center space-x-1.5 font-sans text-jb-success">
               <ShieldCheck className="w-3.5 h-3.5" />
               <span>{t('storage.secretStore')}</span>
             </div>
           </div>
         )}
         {info.warnings.map((w) => (
-          <div key={w} className="mt-2 flex items-start space-x-1.5 text-red-400 break-words">
+          <div key={w} className="mt-2 flex items-start space-x-1.5 text-jb-error break-words">
             <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
             <span>{w}</span>
           </div>
@@ -244,7 +246,7 @@ export const StorageTab: React.FC<Props> = ({ onConnectionsChanged, onCacheChang
                     <td className="px-2 py-1.5 text-right">{formatSize(f.size_bytes)}</td>
                     <td className="px-2 py-1.5 text-jb-muted">{f.saved_at_ms ? new Date(f.saved_at_ms).toLocaleString() : '—'}</td>
                     <td className="px-2 py-1.5 text-right">
-                      <button title={t('storage.deleteFile')} onClick={() => deleteCache(f.connection_id)} className="p-1 rounded hover:bg-jb-hover text-jb-muted hover:text-red-400">
+                      <button title={t('storage.deleteFile')} onClick={() => deleteCache(f.connection_id)} className="p-1 rounded hover:bg-jb-hover text-jb-muted hover:text-jb-error">
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </td>
@@ -265,7 +267,7 @@ export const StorageTab: React.FC<Props> = ({ onConnectionsChanged, onCacheChang
       )}
 
       {message && (
-        <div className={`flex items-start space-x-1.5 break-words ${message.ok ? 'text-green-400' : 'text-red-400'}`}>
+        <div className={`flex items-start space-x-1.5 break-words ${message.ok ? 'text-jb-success' : 'text-jb-error'}`}>
           {message.ok ? <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" /> : <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />}
           <span>{message.text}</span>
         </div>

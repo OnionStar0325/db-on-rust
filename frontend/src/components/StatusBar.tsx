@@ -37,9 +37,9 @@ export const StatusBar: React.FC<StatusBarProps> = ({
     : 'CUSTOM';
 
   return (
-    <footer className="h-6 bg-jb-panel border-t border-jb-border flex items-center justify-between px-3 text-[11px] text-jb-muted select-none font-mono shrink-0">
+    <footer className="h-6 bg-jb-panel border-t border-jb-border flex items-center justify-between gap-3 px-3 text-[11px] text-jb-muted select-none font-mono shrink-0 whitespace-nowrap overflow-hidden">
       {/* 좌측: 현재 세션 & 환경 정보 */}
-      <div className="flex items-center space-x-3">
+      <div className="flex items-center space-x-3 min-w-0 shrink-0">
         <div className="flex items-center space-x-1.5 text-jb-text font-semibold">
           <Database className="w-3.5 h-3.5 text-jb-accent" />
           <span>{currentConnection?.name || t('status.noConnection')}</span>
@@ -85,7 +85,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       </div>
 
       {/* 우측: 쿼리 통계, 인코딩, 버퍼 상태 */}
-      <div className="flex items-center space-x-3">
+      <div className="flex items-center space-x-3 min-w-0 overflow-hidden">
         {dirtyCount > 0 && (
           <span className="text-jb-warn font-semibold">
             {t('status.pending', { n: dirtyCount })}

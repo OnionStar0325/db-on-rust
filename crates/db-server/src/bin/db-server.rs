@@ -86,17 +86,20 @@ async fn main() {
         std::process::exit(2);
     }
 
+    db_server::init_logging();
     prepend_instantclient_to_path();
 
     let mut cfg = ServerConfig::loopback(args.port, args.data_dir);
     cfg.static_dir = args.static_dir;
     cfg.persist = args.persist;
     if !loopback {
-        // 원격 허용: 외부 호스트명을 알 수 없으므로 Host 검사는 끄고 Origin 은 Host 와의 동일 출처만 허용
+        // 원격 허용: 외부 호스트명을 알 수 없으므로 Host 검사는 끄고 Origin 은 Host 와의 동일 출처만 허용.
+        // 대신 시작할 때 만든 토큰이 있어야 쓸 수 있다 (토큰이 든 주소로 열면 브라우저 세션 쿠키로 기억)
         cfg.allowed_hosts.clear();
-        eprintln!("WARNING: listening on {} without authentication.", args.host);
+        cfg.access_token = Some(db_server::generate_access_token());
     }
 
+    let cfg_token = cfg.access_token.clone();
     let app = build_app(cfg).await;
     let addr = format!("{}:{}", args.host, args.port);
     let listener = match tokio::net::TcpListener::bind(&addr).await {
@@ -107,6 +110,11 @@ async fn main() {
         }
     };
     println!("db-on-rust web server listening on http://{addr}");
+    if let Some(token) = &cfg_token {
+        // 0.0.0.0 처럼 모든 주소에서 받는 경우 실제 접속할 호스트 이름으로 바꿔서 연다
+        println!("Remote access requires the token. Open: http://{addr}/?token={token}");
+        println!("(Replace {} with this machine's host name if needed. Anyone with this URL can run SQL with your data sources.)", args.host);
+    }
     if let Err(e) = axum::serve(listener, app).await {
         eprintln!("server error: {e}");
         std::process::exit(1);

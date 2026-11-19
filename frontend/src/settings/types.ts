@@ -19,6 +19,8 @@ export interface ExecOptions {
   fetchSize: number;
   /** 결과 그리드에 보이는 청크 다음 청크를 미리 읽어 둔다 (미리 읽기 버퍼) */
   prefetch: boolean;
+  /** 쿼리 실행 시간 제한(초). 넘으면 DB 쪽에서 문장을 멈춘다. 0 이면 제한 없음 */
+  queryTimeoutSec: number;
 }
 
 export type ActionId =
@@ -32,6 +34,7 @@ export type ActionId =
   | 'settings'
   | 'switchTab'
   | 'switchConnection'
+  | 'queryHistory'
   | 'newTab'
   | 'closeTab'
   | 'toggleColumnMode';

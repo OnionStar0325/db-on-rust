@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useMessage } from './MessageDialog';
 import { X, RefreshCw, Trash2, Plus, ListPlus, Loader2, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { ConnectionProfile } from '../types';
 import { useI18n } from '../i18n';
@@ -44,6 +45,7 @@ const btnCls =
 
 export const SchemaCacheModal: React.FC<Props> = ({ isOpen, connection, onClose, onSaveSchemas, onChanged }) => {
   const { t } = useI18n();
+  const message = useMessage();
   const [status, setStatus] = useState<CacheStatus | null>(null);
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [newName, setNewName] = useState('');
@@ -124,7 +126,14 @@ export const SchemaCacheModal: React.FC<Props> = ({ isOpen, connection, onClose,
 
   const clear = (schemas?: string[]) =>
     withBusy(schemas?.join(',') ?? '*', async () => {
-      if (!schemas && !window.confirm(status?.shared_cache ? t('cache.confirmClearShared', { name: status.shared_cache }) : t('cache.confirmClear'))) return;
+      if (
+        !schemas &&
+        !(await message.confirm({
+          message: status?.shared_cache ? t('cache.confirmClearShared', { name: status.shared_cache }) : t('cache.confirmClear'),
+          danger: true,
+        }))
+      )
+        return;
       setStatus(await call('/api/cache/clear', schemas ? { schemas } : {}));
       onChanged();
     });
@@ -200,7 +209,7 @@ export const SchemaCacheModal: React.FC<Props> = ({ isOpen, connection, onClose,
                     title={t('cache.remove')}
                     onClick={() => removeSchema(name)}
                     disabled={anyBusy}
-                    className="hover:text-red-400 disabled:opacity-40"
+                    className="hover:text-jb-error disabled:opacity-40"
                   >
                     <X className="w-3 h-3" />
                   </button>
@@ -307,13 +316,13 @@ export const SchemaCacheModal: React.FC<Props> = ({ isOpen, connection, onClose,
                               <span>{t('cache.statusLoading')}</span>
                             </span>
                           ) : s.error ? (
-                            <span className="flex items-center space-x-1 text-red-400" title={s.error}>
+                            <span className="flex items-center space-x-1 text-jb-error" title={s.error}>
                               <AlertCircle className="w-3 h-3 shrink-0" />
                               <span className="truncate max-w-[140px]">{t('cache.statusError')}</span>
                             </span>
                           ) : s.cached ? (
                             <span
-                              className={`flex items-center space-x-1 ${noObjects ? 'text-jb-warn' : 'text-green-400'}`}
+                              className={`flex items-center space-x-1 ${noObjects ? 'text-jb-warn' : 'text-jb-success'}`}
                               title={noObjects ? t('cache.noteEmptySchema') : undefined}
                             >
                               <CheckCircle2 className="w-3 h-3" />
@@ -328,7 +337,7 @@ export const SchemaCacheModal: React.FC<Props> = ({ isOpen, connection, onClose,
                             <button title={t('cache.refresh')} onClick={() => refresh([s.name])} disabled={anyBusy} className="p-1 rounded hover:bg-jb-hover text-jb-muted hover:text-jb-text disabled:opacity-40">
                               <RefreshCw className="w-3.5 h-3.5" />
                             </button>
-                            <button title={t('cache.clear')} onClick={() => clear([s.name])} disabled={anyBusy || !s.cached} className="p-1 rounded hover:bg-jb-hover text-jb-muted hover:text-red-400 disabled:opacity-40">
+                            <button title={t('cache.clear')} onClick={() => clear([s.name])} disabled={anyBusy || !s.cached} className="p-1 rounded hover:bg-jb-hover text-jb-muted hover:text-jb-error disabled:opacity-40">
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
@@ -349,7 +358,7 @@ export const SchemaCacheModal: React.FC<Props> = ({ isOpen, connection, onClose,
             <p className="text-[11px] text-jb-muted leading-relaxed">{t('cache.hint')}</p>
           </div>
 
-          {error && <div className="text-red-400 bg-red-500/10 border border-red-500/30 rounded px-2 py-1.5 break-words">{error}</div>}
+          {error && <div className="text-jb-error bg-jb-error/10 border border-jb-error/30 rounded px-2 py-1.5 break-words">{error}</div>}
         </div>
       </div>
     </div>

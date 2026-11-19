@@ -1,0 +1,54 @@
+# 푸시/PR 마다 빌드와 테스트를 돌린다.
+# - 프런트엔드: 타입 검사(tsc), 린트(eslint, 오류만), 단위 테스트(vitest), 빌드(vite)
+# - Rust: 워크스페이스 단위 테스트. 라이브 DB 테스트는 환경변수(DB_TEST_*, ORACLE_TEST_URL)가 없으면 건너뛰고,
+#   Oracle 기능(--features oracle)은 Instant Client 가 필요해 CI 에서는 빌드하지 않는다.
+#   데스크톱 앱(wry)과 OS 자격 증명 저장소를 쓰므로 개발 환경과 같은 Windows 에서 돌린다.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npx tsc
+      # 오류만 실패로 본다 (경고: 남은 any 타입, 일부 hook 의존성)
+      - run: npm run lint
+      - run: npm test
+      - run: npx vite build
+
+  rust:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      # db-server 는 frontend/dist 를 실행 파일에 넣으므로 먼저 빌드한다
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npx vite build
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --workspace

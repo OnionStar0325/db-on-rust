@@ -12,15 +12,18 @@ import {
   AlertCircle,
   ListEnd,
   Rows3,
-  PanelTop
+  PanelTop,
+  History
 } from 'lucide-react';
-import { DatabaseKind, QueryResult, DataValue, ConsoleEntry, RecordField, MultiDbRun, MultiView, dbTimeOf } from '../types';
+import { ConnectionProfile, DatabaseKind, QueryResult, DataValue, ConsoleEntry, RecordField, MultiDbRun, MultiView, dbTimeOf } from '../types';
 import { ResultGrid, Cell as GridCell } from './ResultGrid';
+import { HistoryPanel } from './HistoryPanel';
 import { useI18n } from '../i18n';
 import { useMessage } from './MessageDialog';
 import { ExportFormat, ExportTable, saveExport, saveTextFile } from '../utils/exportResult';
 import { DmlKind, DmlTarget, dmlUnavailable, generateDml, keyColumnsOf } from '../utils/sqlGenerate';
 import { mergeMultiRun } from '../utils/multiMerge';
+import { dbKindFromUrl } from '../utils/dbKind';
 import { isDml } from '../utils/sqlStatements';
 
 // 멀티 DB 결과 그리드는 읽기 전용: 편집 관련 props 는 고정 값 (memo 가 깨지지 않도록 모듈 상수)
@@ -29,6 +32,7 @@ const NO_NEW_ROWS: DataValue[][] = [];
 const NO_DELETED = new Set<number>();
 const NO_KEYS: string[] = [];
 const noop = () => undefined;
+const NO_CONNECTIONS: ConnectionProfile[] = [];
 
 interface BottomPanelProps {
   data: QueryResult | null;
@@ -61,9 +65,23 @@ interface BottomPanelProps {
   deletedRows: Set<number>;
   onNewRowChange: (newRowIndex: number, colIndex: number, value: DataValue) => void;
   onAddRow: () => void;
+  /** 붙여넣기로 넘친 줄을 새 행으로 추가 */
+  onAddRows?: (rows: DataValue[][]) => void;
   /** 선택 행들(셀 영역에 걸친 행 포함)을 삭제 표시 */
   onDeleteRow: (rows: number[]) => void;
   onRevert: () => void;
+  /** 실행 기록 탭: 접속 이름 표시, 에디터에 넣기, 현재 접속에서 다시 실행 */
+  connections?: ConnectionProfile[];
+  currentConnectionId?: string | null;
+  onInsertSql?: (sql: string) => void;
+  onRunSql?: (sql: string) => void;
+  canRunSql?: boolean;
+  /** 그리드 변경 되돌리기: 변경 직전 기록 / 되돌리기 / 다시 실행 */
+  onBeforeGridEdit?: () => void;
+  onUndo?: () => void;
+  onRedo?: () => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
   /** 현재 선택된 접속 이름 (콘솔 표시용, 없으면 null) */
   connectionName: string | null;
   /** 현재 접속의 DB 종류 (그리드의 IN 조건 값 복사 형식) */
@@ -105,8 +123,19 @@ export const BottomPanel = React.memo(function BottomPanel({
   deletedRows,
   onNewRowChange,
   onAddRow,
+  onAddRows,
   onDeleteRow,
   onRevert,
+  onBeforeGridEdit,
+  connections = NO_CONNECTIONS,
+  currentConnectionId = null,
+  onInsertSql = noop,
+  onRunSql = noop,
+  canRunSql = false,
+  onUndo,
+  onRedo,
+  canUndo = false,
+  canRedo = false,
   connectionName,
   dbKind,
   multiRun,
@@ -116,7 +145,7 @@ export const BottomPanel = React.memo(function BottomPanel({
 }: BottomPanelProps) {
   const { t } = useI18n();
   const message = useMessage();
-  const [activeTab, setActiveTab] = useState<'result' | 'console' | 'multi'>('result');
+  const [activeTab, setActiveTab] = useState<'result' | 'console' | 'multi' | 'history'>('result');
   const [filterText, setFilterText] = useState<string>('');
 
   const dirtyCount = pendingCount;
@@ -158,6 +187,15 @@ export const BottomPanel = React.memo(function BottomPanel({
   const merged = multiView === 'merged';
   const connColumn = t('bottom.multiConnColumn');
   const mergedData = useMemo(() => (multiRun ? mergeMultiRun(multiRun, connColumn) : null), [multiRun, connColumn]);
+  // 멀티 DB 결과의 DB 종류 (값 복사·SQL 문 생성의 리터럴 형식). 합친 결과는 모든 대상이 같은 종류일 때만
+  const kindOfConn = (id: string | undefined): DatabaseKind => {
+    const c = id ? connections.find((x) => x.id === id) : undefined;
+    return c ? dbKindFromUrl(c.connection_url) : 'custom';
+  };
+  const mergedKind: DatabaseKind = (() => {
+    const kinds = [...new Set((multiRun?.results ?? []).map((r) => kindOfConn(r.connectionId)))];
+    return kinds.length === 1 ? kinds[0] : 'custom';
+  })();
   const multiFailed = multiRun?.results.filter((r) => !r.success) ?? [];
 
   // 헤더 통계/내보내기에 쓰는 "지금 보이는 결과"
@@ -182,7 +220,7 @@ export const BottomPanel = React.memo(function BottomPanel({
   const sqlTargetOf = (cols: { name: string; rawType?: string; is_primary_key?: boolean }[]): DmlTarget => {
     const single = activeTab === 'result';
     return {
-      kind: single ? dbKind ?? 'custom' : 'custom',
+      kind: single ? dbKind ?? 'custom' : merged ? mergedKind : kindOfConn(multiSel?.connectionId),
       table: single ? tableName || null : null,
       schema: single ? tableSchema : null,
       columns: cols,
@@ -198,7 +236,7 @@ export const BottomPanel = React.memo(function BottomPanel({
     setExportMenu(false);
     const getTable = exportRef.current;
     if (!getTable || !shownData) return;
-    if (shownHasMore && !window.confirm(t('export.partial', { n: shownData.rows.length }))) return;
+    if (shownHasMore && !(await message.confirm({ message: t('export.partial', { n: shownData.rows.length }) }))) return;
     const table = getTable();
     const target = sqlTargetOf(
       table.columns.map((name, i) => ({ name, rawType: table.types?.[i], is_primary_key: table.keys?.[i] })),
@@ -218,7 +256,7 @@ export const BottomPanel = React.memo(function BottomPanel({
     setExportMenu(false);
     const getTable = exportRef.current;
     if (!getTable || !shownData) return;
-    if (shownHasMore && !window.confirm(t('export.partial', { n: shownData.rows.length }))) return;
+    if (shownHasMore && !(await message.confirm({ message: t('export.partial', { n: shownData.rows.length }) }))) return;
     const table = getTable();
     const name = activeTab === 'multi' ? multiSel?.connectionName ?? 'result' : tableName || 'result';
     try {
@@ -232,8 +270,8 @@ export const BottomPanel = React.memo(function BottomPanel({
   return (
     <div className="h-full bg-jb-bg border-t border-jb-border flex flex-col select-none text-xs">
       {/* 1. DataGrip 탭 헤더 */}
-      <div className="h-8 bg-jb-header border-b border-jb-border flex items-center justify-between px-2">
-        <div className="flex items-center space-x-1 h-full">
+      <div className="h-8 bg-jb-header border-b border-jb-border flex items-center justify-between px-2 gap-2 whitespace-nowrap">
+        <div className="flex items-center space-x-1 h-full min-w-0 overflow-x-auto">
           <button
             onClick={() => setActiveTab('result')}
             className={`flex items-center space-x-1.5 px-3 h-full font-medium text-xs border-r border-jb-border transition ${
@@ -253,6 +291,16 @@ export const BottomPanel = React.memo(function BottomPanel({
           >
             <Terminal className="w-3.5 h-3.5" />
             <span>{t('bottom.console')}</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('history')}
+            className={`flex items-center space-x-1.5 px-3 h-full font-medium text-xs border-r border-jb-border transition ${
+              activeTab === 'history' ? 'bg-jb-bg text-jb-accent border-b-2 border-b-jb-accent' : 'text-jb-muted hover:text-jb-text'
+            }`}
+          >
+            <History className="w-3.5 h-3.5" />
+            <span>{t('bottom.history')}</span>
           </button>
 
           {multiRun && (
@@ -345,7 +393,7 @@ export const BottomPanel = React.memo(function BottomPanel({
             disabled={dirtyCount === 0}
             className={`flex items-center space-x-1 px-2.5 py-0.5 rounded text-[11px] font-bold transition ${
               dirtyCount > 0
-                ? 'bg-jb-warn hover:brightness-110 text-slate-950 shadow'
+                ? 'bg-jb-warn hover:brightness-110 text-jb-bg shadow'
                 : 'text-jb-muted opacity-40 cursor-not-allowed'
             }`}
           >
@@ -392,7 +440,7 @@ export const BottomPanel = React.memo(function BottomPanel({
             </button>
             {exportMenu && (
               <div className="absolute right-0 top-full mt-1 z-30 w-44 bg-jb-panel border border-jb-border rounded shadow-2xl py-1 text-xs text-jb-text">
-                {(['csv', 'tsv', 'json', 'md'] as const).map((f) => (
+                {(['csv', 'tsv', 'json', 'md', 'xlsx'] as const).map((f) => (
                   <button key={f} onClick={() => doExport(f)} className="w-full text-left px-3 py-1.5 hover:bg-jb-hover">
                     {t(`export.${f}`)}
                   </button>
@@ -421,7 +469,16 @@ export const BottomPanel = React.memo(function BottomPanel({
       </div>
 
       {/* 3. 테이블 그리드 또는 콘솔 본문 */}
-      {activeTab === 'result' ? (
+      {activeTab === 'history' ? (
+        <HistoryPanel
+          connections={connections}
+          currentConnectionId={currentConnectionId}
+          refreshKey={consoleLog.length}
+          onInsert={onInsertSql}
+          onRun={onRunSql}
+          canRun={canRunSql}
+        />
+      ) : activeTab === 'result' ? (
         <div className="flex-1 min-h-0 bg-jb-bg">
           <ResultGrid
             data={data}
@@ -443,9 +500,15 @@ export const BottomPanel = React.memo(function BottomPanel({
             onFetchMore={onFetchMore}
             onFetchAll={onFetchAll}
             onAddRow={onAddRow}
+            onAddRows={onAddRows}
             onDeleteRow={onDeleteRow}
             onRevert={onRevert}
             pendingCount={pendingCount}
+            onBeforeEdit={onBeforeGridEdit}
+            onUndo={onUndo}
+            onRedo={onRedo}
+            canUndo={canUndo}
+            canRedo={canRedo}
             primaryKeys={primaryKeys}
             notice={notice}
             exportRef={exportRef}
@@ -480,6 +543,7 @@ export const BottomPanel = React.memo(function BottomPanel({
             {mergedData ? (
               <ResultGrid
                 key={`${multiSeq}-merged`}
+                dbKind={mergedKind}
                 data={mergedData}
                 dirtyCells={NO_DIRTY}
                 onCellChange={noop}
@@ -531,6 +595,7 @@ export const BottomPanel = React.memo(function BottomPanel({
             {multiSel?.success && multiSel.data ? (
               <ResultGrid
                 key={`${multiSeq}-${multiIdx}`}
+                dbKind={kindOfConn(multiSel?.connectionId)}
                 data={multiSel.data}
                 dirtyCells={NO_DIRTY}
                 onCellChange={noop}

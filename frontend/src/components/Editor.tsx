@@ -74,7 +74,7 @@ interface SqlEditorProps {
 export const SqlEditor: React.FC<SqlEditorProps> = ({
   doc,
   onChange,
-  primaryColor = '#3b82f6',
+  primaryColor,
   connectionUrl,
   onAction,
   onSelectionChange,
@@ -504,9 +504,10 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
 
   return (
     <div
-      className="relative flex-1 h-full w-full border-t border-slate-700 overflow-hidden"
+      className="relative flex-1 h-full w-full border-t border-jb-border overflow-hidden"
       style={{
-        boxShadow: `inset 0 2px 8px -2px ${primaryColor}40`,
+        // 접속 환경 색의 안쪽 빛 (접속이 없으면 없음). 색은 상위가 환경 토큰에서 넘긴다
+        boxShadow: primaryColor ? `inset 0 2px 8px -2px ${primaryColor}40` : undefined,
       }}
     >
       <Editor

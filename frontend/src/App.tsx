@@ -18,6 +18,7 @@ import { ConnectionProfile, QueryResult, DataValue, GridContext, ConsoleEntry, S
 import { TabBar, TabItem } from './components/TabBar';
 import { TabSwitcher } from './components/TabSwitcher';
 import { ConnectionSwitcher } from './components/ConnectionSwitcher';
+import { HistoryPalette } from './components/HistoryPalette';
 import { SchemaCacheModal } from './components/SchemaCacheModal';
 import { TabState, loadInitialTabs } from './tabs/tabs';
 import { useStableCallback } from './utils/useStableCallback';
@@ -27,12 +28,14 @@ import { postJson } from './utils/api';
 import { dbKindFromUrl } from './utils/dbKind';
 import { DEFAULT_SQL, NO_KEYS, RunMode, firstLine, txModeOf } from './app/helpers';
 import type { AppState, FetchChunk } from './app/state';
-import { useCurrentSchema, useEditorSql, useGlobalShortcuts, useInitialConnections, useTxHeartbeat } from './app/hooks';
+import { NARROW_RIGHT, NARROW_SIDEBAR, useCurrentSchema, useEditorSql, useGlobalShortcuts, useInitialConnections, useTxHeartbeat, useViewportWidth } from './app/hooks';
+import { ChevronRight } from 'lucide-react';
 import { createCursorActions } from './app/cursorActions';
 import { createTxActions } from './app/txActions';
 import { createMultiDbActions } from './app/multiDbActions';
 import { createQueryActions } from './app/queryActions';
 import { createGridActions } from './app/gridActions';
+import { GridEdits, useGridUndo } from './app/gridUndo';
 import { createTabActions } from './app/tabActions';
 import { createConnectionActions } from './app/connectionActions';
 
@@ -51,6 +54,7 @@ export default function App() {
   const activeTab = tabs.find((x) => x.id === activeTabId);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [connSwitcherOpen, setConnSwitcherOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   // 스키마 캐시 관리 창 / 캐시 변경 알림 (사이드바 트리 갱신용)
   const [cacheModalOpen, setCacheModalOpen] = useState(false);
   const [cacheVersion, setCacheVersion] = useState(0);
@@ -101,7 +105,8 @@ export default function App() {
   const [dirtyCells, setDirtyCells] = useState<Record<string, { original: DataValue; current: DataValue }>>({});
 
   // 우측 패널 상태 및 선택된 셀 데이터
-  const [isRightPanelOpen, setIsRightPanelOpen] = useState<boolean>(true);
+  // 좁은 화면(900px 미만)에서는 닫힌 상태로 시작한다 (아래 useNarrowLayout)
+  const [isRightPanelOpen, setIsRightPanelOpen] = useState<boolean>(() => window.innerWidth >= NARROW_RIGHT);
   const [selectedCellData, setSelectedCellData] = useState<SelectedCell | null>(null);
 
   // Apply SQL 역생성 상태
@@ -123,6 +128,20 @@ export default function App() {
   // 패널 크기 (px)
   const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
   const [sidebarW, setSidebarW] = useState<number>(256);
+  // 좁은 화면: 오른쪽 패널은 열면 위에 겹쳐 띄우고, 사이드바는 버튼으로 여는 서랍이 된다 (DESIGN.md 320px / 200% 확대)
+  const viewportW = useViewportWidth();
+  const narrowRight = viewportW < NARROW_RIGHT;
+  const narrowSidebar = viewportW < NARROW_SIDEBAR;
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  // 넓은 화면에서 좁은 화면으로 바뀌는 순간 오른쪽 패널을 닫는다 (좁은 상태에서 직접 연 패널은 그대로 둔다)
+  const wasNarrowRight = useRef(narrowRight);
+  useEffect(() => {
+    if (narrowRight && !wasNarrowRight.current) setIsRightPanelOpen(false);
+    wasNarrowRight.current = narrowRight;
+  }, [narrowRight]);
+  useEffect(() => {
+    if (!narrowSidebar) setDrawerOpen(false);
+  }, [narrowSidebar]);
   const [rightW, setRightW] = useState<number>(320);
   const [bottomH, setBottomH] = useState<number>(256);
   const dragStart = useRef({ sidebarW: 256, rightW: 320, bottomH: 256 });
@@ -176,14 +195,24 @@ export default function App() {
     ? t('grid.keyMissing', { keys: missingKeys.join(', ') })
     : null;
 
+  // 그리드 변경 되돌리기(Ctrl+Z) / 다시 실행(Ctrl+Shift+Z)
+  const restoreGridEdits = useCallback((e: GridEdits) => {
+    setDirtyCells(e.dirtyCells);
+    setNewRows(e.newRows);
+    setDeletedRows(e.deletedRows);
+  }, []);
+  const gridUndo = useGridUndo({ dirtyCells, newRows, deletedRows }, restoreGridEdits);
+  const resetGridUndo = gridUndo.reset; // 고정 함수 (useCallback 의존성)
+
   // Revert: 모든 대기 변경(셀 수정/추가/삭제) 취소
   const handleRevert = useCallback(() => {
+    resetGridUndo();
     setDirtyCells({});
     setNewRows([]);
     setDeletedRows(new Set());
     setApplySql(null);
     setApplyError(null);
-  }, []);
+  }, [resetGridUndo]);
 
   // ---- 이 렌더의 상태 묶음과 동작 (뒤 모듈이 앞 모듈의 동작을 쓴다: 커서 → 트랜잭션 → 멀티 DB → 실행 → 그리드 → 탭 → 접속)
   const state: AppState = {
@@ -195,6 +224,7 @@ export default function App() {
     queryResult, setQueryResult, gridContext, setGridContext, fetchInfo, setFetchInfo, cursorChain, prefetched,
     dirtyCells, setDirtyCells, newRows, setNewRows, deletedRows, setDeletedRows, selectedCellData, setSelectedCellData,
     applySql, setApplySql, applyError, setApplyError, applying, setApplying, applyIdRef, pendingCount, editable, handleRevert,
+    pushGridUndo: gridUndo.push, resetGridUndo: gridUndo.reset,
     isRightPanelOpen, setIsRightPanelOpen, setVariableModal, setApplyModalOpen, setTargetPickerOpen, setCacheVersion, setPoolTick,
   };
   const cursorActions = createCursorActions(state);
@@ -283,12 +313,22 @@ export default function App() {
       case 'settings': setSettingsOpen(true); break;
       case 'switchTab': setSwitcherOpen(true); break;
       case 'switchConnection': setConnSwitcherOpen(true); break;
+      case 'queryHistory': setHistoryOpen(true); break;
       case 'newTab': addTab(); break;
       case 'closeTab': closeTab(activeTabId); break;
       case 'toggleColumnMode': setColumnMode((c) => !c); break;
       default: break; // duplicateLine / deleteLine 은 에디터가 직접 처리
     }
   };
+  // 에디터의 커서 위치(선택 영역이면 그 자리)에 SQL 을 넣는다 (실행 기록에서). 앞 글자가 줄바꿈이 아니면 줄을 바꿔 넣는다
+  const insertSql = (text: string) => {
+    const { start, end, offset } = selectionRef.current;
+    const from = start ?? offset;
+    const to = end ?? offset;
+    const before = sqlRef.current.slice(0, from);
+    replaceSqlRange(from, to, before && !before.endsWith('\n') ? `\n${text}` : text);
+  };
+
   const handleActionRef = useRef(handleAction);
   handleActionRef.current = handleAction;
 
@@ -317,6 +357,8 @@ export default function App() {
 
   // Add row: 빈 행을 맨 아래에 추가
   const handleAddRow = useStableCallback(gridActions.handleAddRow);
+  // 붙여넣기로 넘친 줄을 새 행으로 추가 (되돌리기 기록은 그리드가 붙여넣기 전에 남긴다)
+  const handleAddRows = useCallback((added: DataValue[][]) => setNewRows((prev) => [...prev, ...added]), []);
 
   const handleNewRowChange = useCallback(
     (k: number, col: number, value: DataValue) =>
@@ -372,8 +414,26 @@ export default function App() {
     <div className="flex flex-col h-screen w-screen bg-jb-bg text-jb-text overflow-hidden font-sans select-none">
       {/* 메인 3단 DataGrip 레이아웃: 좌측 사이드바 + 중앙 (에디터 & 결과 그리드) + 우측 인스펙터 패널 */}
       <div className="flex-1 flex overflow-hidden">
-        {/* [1] 좌측 커넥션 & 스키마 트리 (Database Explorer) */}
-        <div style={{ width: sidebarW }} className="shrink-0 h-full">
+        {/* [1] 좌측 커넥션 & 스키마 트리 (Database Explorer). 좁은 화면에서는 버튼으로 여는 서랍 */}
+        {narrowSidebar && !drawerOpen && (
+          <button
+            onClick={() => setDrawerOpen(true)}
+            title={t('layout.openSidebar')}
+            aria-label={t('layout.openSidebar')}
+            className="w-7 shrink-0 bg-jb-panel border-r border-jb-border flex flex-col items-center py-3 text-jb-muted hover:text-jb-text hover:bg-jb-hover"
+          >
+            <ChevronRight className="w-4 h-4 mb-3" />
+            <span className="[writing-mode:vertical-rl] text-[11px] font-semibold tracking-wider uppercase">{t('sidebar.title')}</span>
+          </button>
+        )}
+        {narrowSidebar && drawerOpen && (
+          <div className="fixed inset-0 z-30 bg-black/40" onMouseDown={() => setDrawerOpen(false)} aria-hidden="true" />
+        )}
+        <div
+          style={{ width: narrowSidebar ? Math.min(sidebarW, viewportW - 28) : sidebarW }}
+          className={narrowSidebar ? (drawerOpen ? 'fixed inset-y-0 left-0 z-40 shadow-2xl' : 'hidden') : 'shrink-0 h-full'}
+          onKeyDown={(e) => narrowSidebar && e.key === 'Escape' && setDrawerOpen(false)}
+        >
           <Sidebar
             connections={connections}
             currentConnection={currentConnection}
@@ -389,11 +449,13 @@ export default function App() {
             onDisconnect={disconnectConnection}
           />
         </div>
+        {!narrowSidebar && (
         <ResizeHandle
           direction="horizontal"
           onDragStart={() => (dragStart.current.sidebarW = sidebarW)}
           onDrag={(d) => setSidebarW(clamp(dragStart.current.sidebarW + d, 160, 600))}
         />
+        )}
 
         {/* [2] 중앙 에디터 및 하단 결과 영역 */}
         <main className="flex-1 flex flex-col min-w-0 overflow-hidden">
@@ -471,8 +533,19 @@ export default function App() {
               deletedRows={deletedRows}
               onNewRowChange={handleNewRowChange}
               onAddRow={handleAddRow}
+              onAddRows={handleAddRows}
               onDeleteRow={handleDeleteRow}
               onRevert={handleRevert}
+              onBeforeGridEdit={gridUndo.push}
+              connections={connections}
+              currentConnectionId={currentConnection?.id ?? null}
+              onInsertSql={insertSql}
+              onRunSql={(sql) => handleRun('statement', sql)}
+              canRunSql={!isRunning && activeTab?.kind !== 'multi'}
+              onUndo={gridUndo.undo}
+              onRedo={gridUndo.redo}
+              canUndo={gridUndo.canUndo}
+              canRedo={gridUndo.canRedo}
               connectionName={currentConnection?.name ?? null}
               dbKind={currentConnection ? dbKindFromUrl(currentConnection.connection_url) : undefined}
               multiRun={multiRun}
@@ -484,14 +557,18 @@ export default function App() {
         </main>
 
         {/* [3] 우측: 스크립트 및 JSON-VIEW 인스펙터 패널 */}
-        {isRightPanelOpen && (
+        {isRightPanelOpen && !narrowRight && (
           <ResizeHandle
             direction="horizontal"
             onDragStart={() => (dragStart.current.rightW = rightW)}
             onDrag={(d) => setRightW(clamp(dragStart.current.rightW - d, 220, 800))}
           />
         )}
-        <div style={isRightPanelOpen ? { width: rightW } : undefined} className="shrink-0 h-full">
+        {/* 좁은 화면에서 연 오른쪽 패널은 편집기 위에 겹쳐 띄운다 (편집기 너비를 빼앗지 않도록) */}
+        <div
+          style={isRightPanelOpen ? { width: narrowRight ? Math.min(rightW, viewportW - 28) : rightW } : undefined}
+          className={isRightPanelOpen && narrowRight ? 'fixed top-0 right-0 bottom-6 z-30 shadow-2xl' : 'shrink-0 h-full'}
+        >
           <RightPanel
             isOpen={isRightPanelOpen}
             onToggle={() => setIsRightPanelOpen(!isRightPanelOpen)}
@@ -547,6 +624,14 @@ export default function App() {
         onSelect={switchTab}
         onClose={closeTab}
         onDismiss={() => setSwitcherOpen(false)}
+      />
+
+      <HistoryPalette
+        isOpen={historyOpen}
+        connectionId={currentConnection?.id ?? null}
+        connectionName={currentConnection?.name ?? null}
+        onInsert={insertSql}
+        onDismiss={() => setHistoryOpen(false)}
       />
 
       <ConnectionSwitcher

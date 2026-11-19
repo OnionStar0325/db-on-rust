@@ -8,7 +8,9 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "build:web": "vite build && cargo build --release -p db-server --manifest-path ../Cargo.toml",
-    "build:desktop": "vite build && cargo build --release -p db-desktop --manifest-path ../Cargo.toml"
+    "build:desktop": "vite build && cargo build --release -p db-desktop --manifest-path ../Cargo.toml",
+    "test": "vitest run",
+    "lint": "eslint src"
   },
   "dependencies": {
     "@monaco-editor/react": "^4.7.0",
@@ -18,14 +20,20 @@
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@eslint/js": "^9.39.1",
     "@types/node": "^22.13.1",
     "@types/react": "^19.0.8",
     "@types/react-dom": "^19.0.3",
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.4.20",
+    "eslint": "^9.39.1",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "globals": "^16.4.0",
     "postcss": "^8.5.1",
     "tailwindcss": "^3.4.17",
     "typescript": "~5.7.2",
-    "vite": "^6.1.0"
+    "typescript-eslint": "^8.46.2",
+    "vite": "^6.1.0",
+    "vitest": "^3.2.4"
   }
 }

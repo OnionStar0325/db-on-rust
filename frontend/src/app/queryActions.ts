@@ -1,12 +1,13 @@
 import type { RunError, RunMark } from '../tabs/tabs';
+import { cancelRun, newRunId, throwIfCancelled } from '../utils/runCancel';
 import type { DatabaseKind, QueryResult } from '../types';
 import { dbTimeOf } from '../types';
 import { postJson } from '../utils/api';
 import { dbKindFromUrl } from '../utils/dbKind';
 import { fitSelection } from '../utils/formatSelection';
-import { isMutating, isUnboundedWrite, splitOptionsFor, splitStatements, statementAtOffset } from '../utils/sqlStatements';
+import { classifyWrites, isUnboundedWrite, splitOptionsFor, splitStatements, statementAtOffset } from '../utils/sqlStatements';
 import type { CursorActions } from './cursorActions';
-import { explainPlan, preview, txModeOf } from './helpers';
+import { envBadgeOf, explainPlan, preview, txModeOf } from './helpers';
 import type { RunMode } from './helpers';
 import type { MultiDbActions } from './multiDbActions';
 import type { AppState } from './state';
@@ -18,7 +19,7 @@ export function createQueryActions(
 ) {
   const {
     t, message, settings, tabs, setTabs, activeTabId, currentConnection, sqlRef, selectionRef, replaceSql, replaceSqlRange,
-    pendingRun, abortRef, lastRun, isRunning, setIsRunning, setResultSeq, log, setVariableModal, setCacheVersion,
+    pendingRun, abortRef, lastRun, isRunning, setIsRunning, setResultSeq, log, setVariableModal, setCacheVersion, resetGridUndo,
     fetchInfo, setFetchInfo, setQueryResult, setGridContext, setSelectedCellData, setDirtyCells, setNewRows, setDeletedRows,
     setApplySql, setApplyError, closeCursor, setTabTx, handleRunMultiDb,
   } = s;
@@ -76,14 +77,15 @@ export function createQueryActions(
     return statementAtOffset(sql, offset, splitOptionsFor(kind))?.text ?? '';
   };
 
-  const handleRun = async (mode: RunMode = 'statement') => {
+  // overrideText: 에디터 대신 이 SQL 을 실행한다 (실행 기록에서 다시 실행)
+  const handleRun = async (mode: RunMode = 'statement', overrideText?: string) => {
     // 멀티 DB 탭은 대상 DB 들에 실행한다
     if (tabs.find((x) => x.id === activeTabId)?.kind === 'multi') {
       await handleRunMultiDb(mode);
       return;
     }
     if (!currentConnection || isRunning) return;
-    const text = resolveRunText(mode);
+    const text = overrideText ?? resolveRunText(mode);
     if (!text.trim()) {
       message.warning(t('app.nothingToRun'));
       return;
@@ -146,15 +148,21 @@ export function createQueryActions(
     if (mode !== 'explain') {
       const env = currentConnection.environment;
       const envName = typeof env.level === 'string' ? env.level : env.level.custom;
-      for (const st of statements) {
-        if (settings.exec.warnNoWhere && isUnboundedWrite(st) && !window.confirm(t('app.confirmNoWhere', { sql: preview(st) }))) {
+      // 조회가 아닌 문장 판정은 서버의 읽기 전용 기준과 같다 (확인이 필요한 환경에서만 묻는다)
+      const writes = settings.exec.confirmDml && env.require_confirmation_for_dml ? await classifyWrites(kind, statements) : [];
+      for (const [i, st] of statements.entries()) {
+        if (
+          settings.exec.warnNoWhere &&
+          isUnboundedWrite(st) &&
+          !(await message.confirm({ message: t('app.confirmNoWhere', { sql: preview(st) }), envs: [envBadgeOf(currentConnection)], danger: true }))
+        ) {
           return;
         }
         if (
           settings.exec.confirmDml &&
           env.require_confirmation_for_dml &&
-          isMutating(st) &&
-          !window.confirm(t('app.confirmDml', { env: envName, sql: preview(st) }))
+          writes[i] &&
+          !(await message.confirm({ message: t('app.confirmDml', { env: envName, sql: preview(st) }), envs: [envBadgeOf(currentConnection)], danger: true }))
         ) {
           return;
         }
@@ -209,13 +217,20 @@ export function createQueryActions(
           ],
           fetch_size: settings.exec.fetchSize > 0 ? settings.exec.fetchSize : undefined,
           tx_session: txSession,
+          run_id: newRunId(controller),
+          timeout_secs: settings.exec.queryTimeoutSec > 0 ? settings.exec.queryTimeoutSec : undefined,
+          history: true,
         }, controller.signal);
+        // 사용자가 취소했으면 결과·오류를 보여 주지 않고 조용히 끝낸다 (서버가 DB 쪽에서 문장을 멈춘 뒤 응답)
+        throwIfCancelled(controller);
 
         if (!res.ok) {
           failure = `HTTP ${res.status}`;
         } else {
           const first = (await res.json()).outcomes?.[0];
           if (typeof first?.tx_pending === 'boolean') setTabTx(runTabId, { txPending: first.tx_pending });
+          // 수동 커밋 세션의 연결 상태를 알 수 없어 서버가 세션을 닫았다 (커밋하지 않은 변경은 롤백됨)
+          if (first?.tx_reset) message.warning(t('tx.sessionReset'));
           const executedSql: string = first?.executed_sql ?? statements[i];
           if (first?.success && first.data) {
             last = first.data;
@@ -268,6 +283,7 @@ export function createQueryActions(
         if (last.columns.length > 0) setResultSeq((n) => n + 1);
         // 새 결과: JSON View 를 비우고, 그리드가 선택을 유지하면 그 셀의 새 값으로 다시 채운다
         setSelectedCellData(null);
+        resetGridUndo();
         setDirtyCells({});
         setNewRows([]);
         setDeletedRows(new Set());
@@ -298,7 +314,8 @@ export function createQueryActions(
   const setTabRunMarks = (id: string, runMarks: RunMark[] | null) =>
     setTabs((prev) => prev.map((x) => (x.id === id && x.runMarks !== runMarks ? { ...x, runMarks } : x)));
 
-  const handleCancel = () => abortRef.current?.abort();
+  // 실행 취소: 서버에 DB 쪽 취소를 요청한다 (응답이 늦으면 요청을 끊는다)
+  const handleCancel = () => cancelRun(abortRef.current);
 
   // 결과를 만든 SQL 이 단일 테이블 SELECT 인지, PK 는 무엇인지 서버에 문의
   const loadGridContext = async (sqlText: string) => {
