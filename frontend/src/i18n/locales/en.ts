@@ -421,6 +421,7 @@ export const en: Record<MessageKey, string> = {
   'keymap.action.toggleColumnMode': 'Toggle column selection mode',
   'keymap.action.selectNextOccurrence': 'Add next occurrence to selection',
   'keymap.action.unselectOccurrence': 'Remove last added selection',
+  'keymap.action.closeTabAlt': 'Close tab (second key: use in browsers instead of Ctrl+F4)',
   'editor.columnMode': 'Column Edit Mode',
   'editor.columnModeTitle': 'Toggle column selection mode ({key})',
   'editor.runMark.running': 'Running',

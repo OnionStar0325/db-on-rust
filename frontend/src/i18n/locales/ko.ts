@@ -434,6 +434,7 @@ export const ko = {
   'keymap.action.toggleColumnMode': '컬럼 선택 모드 토글 (세로 편집)',
   'keymap.action.selectNextOccurrence': '다음 항목을 선택에 추가',
   'keymap.action.unselectOccurrence': '마지막에 추가한 선택 빼기',
+  'keymap.action.closeTabAlt': '탭 닫기 (보조 키: 브라우저에서 Ctrl+F4 대신)',
   'editor.columnMode': '컬럼 편집 모드',
   'editor.columnModeTitle': '컬럼 선택 모드 토글 ({key})',
   'editor.runMark.running': '실행 중',

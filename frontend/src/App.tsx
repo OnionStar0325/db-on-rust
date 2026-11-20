@@ -29,7 +29,7 @@ import { postJson } from './utils/api';
 import { dbKindFromUrl } from './utils/dbKind';
 import { DEFAULT_SQL, NO_KEYS, RunMode, firstLine, txModeOf } from './app/helpers';
 import type { AppState, FetchChunk } from './app/state';
-import { NARROW_RIGHT, NARROW_SIDEBAR, useCurrentSchema, useEditorSql, useGlobalShortcuts, useInitialConnections, useTxHeartbeat, useViewportWidth } from './app/hooks';
+import { NARROW_RIGHT, NARROW_SIDEBAR, useCurrentSchema, useEditorSql, useGlobalShortcuts, useInitialConnections, useLeaveGuard, useTxHeartbeat, useViewportWidth } from './app/hooks';
 import { ChevronRight } from 'lucide-react';
 import { createCursorActions } from './app/cursorActions';
 import { createTxActions } from './app/txActions';
@@ -365,7 +365,8 @@ export default function App() {
       case 'switchConnection': setConnSwitcherOpen(true); break;
       case 'queryHistory': setHistoryOpen(true); break;
       case 'newTab': addTab(); break;
-      case 'closeTab': closeTab(activeTabId); break;
+      case 'closeTab':
+      case 'closeTabAlt': closeTab(activeTabId); break;
       case 'toggleColumnMode': setColumnMode((c) => !c); break;
       default: break; // duplicateLine / deleteLine 은 에디터가 직접 처리
     }
@@ -384,6 +385,12 @@ export default function App() {
 
   // 에디터 밖(그리드 등)에서도 전역 단축키 동작. 에디터 안에서는 Monaco 가 처리하므로 중복 실행 방지.
   useGlobalShortcuts(settings, handleActionRef);
+  // 웹 빌드: SQL 이 있는 탭이 있으면 브라우저 탭을 닫기 전에 묻는다
+  // (처음 콘솔의 기본 문구만 있으면 작업이 없는 것으로 본다)
+  useLeaveGuard(() => {
+    const hasSql = (text: string) => text.trim() !== '' && text.trim() !== DEFAULT_SQL.trim();
+    return hasSql(sqlRef.current) || tabsRef.current.some((x) => hasSql(x.sql));
+  });
 
   // 멀티 DB 결과 보기 방식 (탭별). BottomPanel 이 memo 이므로 고정 참조
   const activeTabIdForView = useRef(activeTabId);

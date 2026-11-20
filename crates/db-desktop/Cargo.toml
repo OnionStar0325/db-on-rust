@@ -20,6 +20,11 @@ wry = "0.57"
 [target.'cfg(not(windows))'.dependencies]
 png = "0.17"
 
+# Windows: WebView2 가 브라우저 단축키로 먹는 키(Ctrl+F4)를 받아 페이지로 넘긴다 (wry 와 같은 버전)
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_UI_Input_KeyboardAndMouse"] }
+
 # 실행 파일 아이콘 리소스 (Windows SDK 의 rc.exe 사용)
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

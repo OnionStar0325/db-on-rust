@@ -7,6 +7,9 @@
 //! - 데이터(데모 SQLite 등)는 사용자 데이터 폴더에 둔다. `DBTOOL_DATA_DIR` 로 바꿀 수 있다.
 //! - Windows 는 WebView2 런타임이 필요하다 (Windows 11 에는 기본 포함).
 //! - 아이콘: 실행 파일 리소스(build.rs, assets/app-icon.ico)와 창 아이콘에 같은 그림을 쓴다.
+//! - Windows: WebView2 는 Ctrl+F4 를 브라우저 단축키(탭 닫기)로 먹어 페이지에 전달하지 않는다.
+//!   그 키를 네이티브에서 받아 페이지의 키맵(`window.__dbtoolKey`)으로 넘긴다 (앱의 탭 닫기 등).
+//!   Alt+F4(창 닫기)는 그대로 둔다.
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
 use db_server::{build_app, prepend_instantclient_to_path, serve, ServerConfig};
@@ -22,6 +25,46 @@ use wry::{WebContext, WebViewBuilder};
 enum UserEvent {
     /// 종료 전 화면 상태 저장 완료
     Flushed,
+    /// WebView2 가 먹은 단축키를 페이지 키맵으로 넘긴다 (예: "Ctrl+F4")
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Key(&'static str),
+}
+
+/// WebView2 가 브라우저 단축키로 처리해 페이지에 오지 않는 키를 받아 앱 이벤트로 보낸다 (Windows)
+#[cfg(windows)]
+fn forward_reserved_keys(webview: &wry::WebView, proxy: tao::event_loop::EventLoopProxy<UserEvent>) {
+    use webview2_com::AcceleratorKeyPressedEventHandler;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+    };
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_F4, VK_MENU, VK_SHIFT};
+    use wry::WebViewExtWindows;
+
+    let pressed = |vk: u16| unsafe { GetKeyState(vk as i32) } < 0;
+    let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+        let mut key = 0u32;
+        unsafe {
+            args.KeyEventKind(&mut kind)?;
+            args.VirtualKey(&mut key)?;
+        }
+        // Ctrl+F4 만 (Alt 가 함께면 창 닫기 등 시스템 키이므로 건드리지 않는다)
+        let ctrl_f4 = kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+            && key == VK_F4.0 as u32
+            && pressed(VK_CONTROL.0)
+            && !pressed(VK_MENU.0)
+            && !pressed(VK_SHIFT.0);
+        if ctrl_f4 {
+            unsafe { args.SetHandled(true)? };
+            let _ = proxy.send_event(UserEvent::Key("Ctrl+F4"));
+        }
+        Ok(())
+    }));
+    let mut token = 0i64;
+    if let Err(e) = unsafe { webview.controller().add_AcceleratorKeyPressed(&handler, &mut token) } {
+        eprintln!("warning: cannot listen to accelerator keys: {e}");
+    }
 }
 
 /// 사용자별 데이터 폴더
@@ -90,6 +133,8 @@ fn main() {
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+    #[cfg(windows)]
+    let key_proxy = event_loop.create_proxy();
     let window = WindowBuilder::new()
         .with_title("db-on-rust")
         .with_window_icon(window_icon())
@@ -111,6 +156,8 @@ fn main() {
         })
         .build(&window)
         .expect("cannot create the web view (is the WebView2 runtime installed?)");
+    #[cfg(windows)]
+    forward_reserved_keys(&webview, key_proxy);
 
     let mut closing = false;
     event_loop.run(move |event, _, control_flow| match event {
@@ -136,6 +183,10 @@ fn main() {
             };
         }
         Event::UserEvent(UserEvent::Flushed) if closing => *control_flow = ControlFlow::Exit,
+        Event::UserEvent(UserEvent::Key(combo)) if !closing => {
+            let _ = webview.evaluate_script(&format!("window.__dbtoolKey && window.__dbtoolKey({combo:?})"));
+            *control_flow = ControlFlow::Wait;
+        }
         Event::NewEvents(StartCause::ResumeTimeReached { .. }) if closing => *control_flow = ControlFlow::Exit,
         _ if !closing => *control_flow = ControlFlow::Wait,
         _ => {}

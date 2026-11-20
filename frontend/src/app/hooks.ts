@@ -4,7 +4,7 @@ import type { EditorDoc } from '../components/Editor';
 import type { useMessage } from '../components/MessageDialog';
 import type { TFunction } from '../i18n';
 import type { ActionId, Settings } from '../settings';
-import { comboFromEvent } from '../settings/keymap';
+import { ACTION_IDS, comboFromEvent } from '../settings/keymap';
 import { multiSessionId } from '../tabs/tabs';
 import type { TabState, loadInitialTabs } from '../tabs/tabs';
 import type { ConnectionProfile } from '../types';
@@ -199,7 +199,7 @@ export function useTxHeartbeat(
 /** 에디터 밖(그리드 등)에서도 전역 단축키 동작. 에디터 안에서는 Monaco 가 처리하므로 중복 실행 방지. */
 export function useGlobalShortcuts(settings: Settings, handleActionRef: RefObject<(id: ActionId) => void>) {
   useEffect(() => {
-    const globalActions: ActionId[] = ['settings', 'switchTab', 'switchConnection', 'queryHistory', 'newTab', 'closeTab', 'toggleColumnMode'];
+    const globalActions: ActionId[] = ['settings', 'switchTab', 'switchConnection', 'queryHistory', 'newTab', 'closeTab', 'closeTabAlt', 'toggleColumnMode'];
     const onKey = (e: KeyboardEvent) => {
       const combo = comboFromEvent(e);
       // Ctrl+Shift+I 등 브라우저 기본 동작(개발자 도구 등) 방지
@@ -219,8 +219,37 @@ export function useGlobalShortcuts(settings: Settings, handleActionRef: RefObjec
       }
     };
     window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
+    // 데스크톱 앱: WebView2 가 먹는 키(Ctrl+F4)를 앱이 받아 이 함수로 넘긴다 (그 키에 묶인 동작 실행)
+    const w = window as unknown as { __dbtoolKey?: (combo: string) => void };
+    w.__dbtoolKey = (combo: string) => {
+      const id = ACTION_IDS.find((a) => settings.keymap[a] === combo);
+      if (id) handleActionRef.current(id);
+    };
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      delete w.__dbtoolKey;
+    };
   }, [settings.keymap]);
+}
+
+/**
+ * 웹 빌드(브라우저): 브라우저 탭을 닫거나 새로고침할 때 "사이트를 나갈까요?" 를 묻는다.
+ * Ctrl+F4 는 브라우저가 먼저 처리해 브라우저 탭을 닫으므로, 실수로 눌러도 작업을 잃지 않게 한다.
+ * SQL 이 들어 있는 탭이 있을 때만 묻는다. 데스크톱 앱(window.ipc)은 창 닫기 흐름이 따로 있어 묻지 않는다.
+ */
+export function useLeaveGuard(hasWork: () => boolean) {
+  const ref = useRef(hasWork);
+  ref.current = hasWork;
+  useEffect(() => {
+    if ((window as unknown as { ipc?: unknown }).ipc) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (!ref.current()) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, []);
 }
 
 /** 이 너비보다 좁으면 오른쪽 패널을 접는다 / 사이드바를 서랍으로 바꾼다 (px) */

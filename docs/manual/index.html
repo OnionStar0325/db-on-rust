@@ -1,0 +1,712 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>db-on-rust 사용 설명서</title>
+<meta name="description" content="db-on-rust 멀티 DBMS 클라이언트의 설치, 실행, 설정과 기능별 사용 방법">
+<style>
+  /* 색은 앱의 디자인 토큰(DESIGN.md, frontend/tailwind.config.js 의 jb.*)과 같다. 다크 테마만 쓴다 */
+  :root {
+    --bg: #1e1f22;
+    --panel: #2b2d30;
+    --hover: #35373c;
+    --border: #393b40;
+    --border-strong: #4e5157;
+    --text: #dfe1e5;
+    --muted: #9ba0a8;
+    --accent: #336fe6;
+    --success: #57965c;
+    --warning: #f78a2e;
+    --error: #f75464;
+    --env-prod: #E53935;
+    --env-stg: #FFB300;
+    --env-dev: #4CAF50;
+    --env-local: #9E9E9E;
+    --code: "JetBrains Mono", Consolas, Menlo, monospace;
+    --ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: 16px; }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--ui);
+    font-size: 15px;
+    line-height: 1.7;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+  }
+  /* 링크: 기본 글자색 + 강조색 밑줄 (강조색 글자는 배경 대비 4.5:1 미만) */
+  a { color: var(--text); text-decoration-color: var(--accent); text-underline-offset: 2px; }
+  a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .layout { display: grid; grid-template-columns: 260px minmax(0, 1fr); min-height: 100vh; }
+  nav.toc {
+    position: sticky; top: 0; height: 100vh; overflow-y: auto;
+    background: var(--panel); border-right: 1px solid var(--border);
+    padding: 20px 14px 40px; font-size: 13px;
+  }
+  nav.toc .brand { font-weight: 700; font-size: 15px; margin: 0 6px 4px; }
+  nav.toc .ver { color: var(--muted); font-size: 12px; margin: 0 6px 16px; }
+  nav.toc ol { list-style: none; margin: 0; padding: 0; }
+  nav.toc li a { display: block; padding: 3px 8px; border-radius: 4px; color: var(--text); text-decoration: none; }
+  nav.toc li a:hover { background: var(--hover); }
+  nav.toc li li a { padding-left: 22px; color: var(--muted); font-size: 12.5px; }
+  nav.toc li li a:hover { color: var(--text); }
+  main { padding: 32px 48px 120px; max-width: 1080px; min-width: 0; }
+  h1 { font-size: 28px; line-height: 1.3; margin: 0 0 8px; }
+  h2 { font-size: 21px; margin: 56px 0 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+  h3 { font-size: 16.5px; margin: 32px 0 8px; }
+  h4 { font-size: 14.5px; margin: 20px 0 6px; color: var(--text); }
+  p, li { color: var(--text); }
+  .lead { color: var(--muted); font-size: 16px; margin: 0 0 20px; }
+  code, kbd, pre { font-family: var(--code); font-size: 13px; }
+  code { background: var(--panel); border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px; }
+  kbd {
+    background: var(--panel); border: 1px solid var(--border-strong); border-bottom-width: 2px;
+    border-radius: 4px; padding: 0 5px; font-size: 12px; white-space: nowrap;
+  }
+  pre {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 6px;
+    padding: 12px 14px; overflow-x: auto; line-height: 1.55;
+  }
+  pre code { background: none; border: 0; padding: 0; }
+  table { width: 100%; border-collapse: collapse; margin: 10px 0 18px; font-size: 13.5px; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { background: var(--panel); color: var(--muted); font-weight: 600; }
+  .table-wrap { overflow-x: auto; }
+  figure { margin: 16px 0 24px; }
+  figure img {
+    display: block; max-width: 100%; height: auto; border: 1px solid var(--border);
+    border-radius: 6px; background: var(--panel); cursor: zoom-in;
+  }
+  figcaption { color: var(--muted); font-size: 13px; margin-top: 6px; }
+  .note, .warn, .tip {
+    border: 1px solid var(--border); border-left-width: 3px; border-radius: 4px;
+    background: var(--panel); padding: 10px 14px; margin: 14px 0;
+  }
+  .note { border-left-color: var(--accent); }
+  .warn { border-left-color: var(--warning); }
+  .tip { border-left-color: var(--success); }
+  .note > :first-child, .warn > :first-child, .tip > :first-child { margin-top: 0; }
+  .note > :last-child, .warn > :last-child, .tip > :last-child { margin-bottom: 0; }
+  .env { display: inline-flex; align-items: center; gap: 6px; margin-right: 12px; white-space: nowrap; }
+  .env i { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .grid2 figure { margin: 0; }
+  /* 이미지 크게 보기 */
+  dialog#zoom { padding: 0; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); max-width: 96vw; max-height: 94vh; }
+  dialog#zoom::backdrop { background: rgba(0,0,0,.7); }
+  dialog#zoom img { display: block; max-width: 96vw; max-height: 94vh; }
+  .title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+  .print-btn {
+    flex: none; margin-top: 4px; background: var(--accent); color: #fff; border: 0; border-radius: 4px;
+    padding: 7px 14px; font: 600 13px var(--ui); cursor: pointer;
+  }
+  .print-btn:hover { filter: brightness(1.1); }
+  .print-only { display: none; }
+  /* PDF 저장(인쇄): 목차·버튼을 숨기고 화면과 같은 다크 색을 그대로 찍는다 (배경색 인쇄 강제) */
+  @media print {
+    @page { size: A4; margin: 12mm; }
+    html, body { background: var(--bg); -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    body { font-size: 11.5pt; }
+    .layout { display: block; }
+    nav.toc, .menu-btn, .print-btn, dialog#zoom { display: none !important; }
+    main { padding: 0; max-width: none; }
+    .print-only { display: block; color: var(--muted); font-size: 10pt; margin: 0 0 12px; }
+    h2 { break-before: page; border-top: 0; margin-top: 0; }
+    h2, h3, h4 { break-after: avoid; }
+    figure, table, pre, .note, .warn, .tip, tr { break-inside: avoid; }
+    figure img { cursor: default; }
+    .table-wrap { overflow: visible; }
+    .grid2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    a { text-decoration: none; }
+  }
+  .menu-btn { display: none; }
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: minmax(0, 1fr); }
+    nav.toc { position: static; height: auto; max-height: none; border-right: 0; border-bottom: 1px solid var(--border); display: none; }
+    nav.toc.open { display: block; }
+    .menu-btn {
+      display: block; position: sticky; top: 0; z-index: 5; width: 100%; text-align: left;
+      background: var(--panel); color: var(--text); border: 0; border-bottom: 1px solid var(--border);
+      padding: 12px 16px; font: 600 14px var(--ui);
+    }
+    main { padding: 20px 16px 80px; }
+    .grid2 { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<button class="menu-btn" type="button" aria-expanded="false" aria-controls="toc" onclick="const n=document.getElementById('toc');n.classList.toggle('open');this.setAttribute('aria-expanded',n.classList.contains('open'))">☰ 목차</button>
+<div class="layout">
+<nav class="toc" id="toc" aria-label="목차">
+  <div class="brand">db-on-rust</div>
+  <div class="ver">사용 설명서 · 2026-11-20</div>
+  <ol>
+    <li><a href="#intro">1. 소개와 화면 구성</a></li>
+    <li><a href="#install">2. 설치와 실행</a>
+      <ol>
+        <li><a href="#req">요구 사항</a></li>
+        <li><a href="#web">웹 빌드</a></li>
+        <li><a href="#desktop">데스크톱 앱</a></li>
+        <li><a href="#dev">개발 모드</a></li>
+        <li><a href="#server-opts">서버 옵션</a></li>
+        <li><a href="#remote">원격 접속과 보안</a></li>
+        <li><a href="#data">데이터 저장 위치</a></li>
+      </ol>
+    </li>
+    <li><a href="#connect">3. 데이터 소스 (접속)</a>
+      <ol>
+        <li><a href="#ds-new">접속 만들기</a></li>
+        <li><a href="#ds-options">접속 옵션</a></li>
+        <li><a href="#env">환경(운영·스테이징·개발·로컬)</a></li>
+      </ol>
+    </li>
+    <li><a href="#sidebar">4. 사이드바 오브젝트 트리</a></li>
+    <li><a href="#editor">5. SQL 에디터</a>
+      <ol>
+        <li><a href="#run">실행·스크립트·Explain·취소</a></li>
+        <li><a href="#complete">자동 완성과 검사</a></li>
+        <li><a href="#vars">변수 바인딩</a></li>
+        <li><a href="#tx">트랜잭션 (자동/수동 커밋)</a></li>
+        <li><a href="#tabs">탭</a></li>
+        <li><a href="#split">에디터 분할</a></li>
+        <li><a href="#palettes">전환 팔레트</a></li>
+      </ol>
+    </li>
+    <li><a href="#grid">6. 결과 그리드</a>
+      <ol>
+        <li><a href="#grid-basic">보기·정렬·필터</a></li>
+        <li><a href="#grid-edit">편집과 Apply</a></li>
+        <li><a href="#grid-copy">복사·SQL 생성</a></li>
+        <li><a href="#export">내보내기</a></li>
+        <li><a href="#compare">행 비교</a></li>
+        <li><a href="#json">JSON View</a></li>
+      </ol>
+    </li>
+    <li><a href="#multi">7. 멀티 DB 탭</a></li>
+    <li><a href="#safety">8. 안전 장치</a></li>
+    <li><a href="#history">9. 실행 기록</a></li>
+    <li><a href="#cache">10. 스키마 캐시</a></li>
+    <li><a href="#settings">11. 설정</a></li>
+    <li><a href="#keys">12. 단축키</a></li>
+    <li><a href="#layout">13. 좁은 화면</a></li>
+    <li><a href="#trouble">14. 문제 해결</a></li>
+  </ol>
+</nav>
+
+<main>
+<div class="title-row">
+  <h1>db-on-rust 사용 설명서</h1>
+  <button class="print-btn" type="button" onclick="savePdf()" title="인쇄 창에서 대상을 'PDF로 저장'으로 고르세요">PDF로 저장</button>
+</div>
+<p class="print-only">2026-11-20 판</p>
+<p class="lead">Rust 로 만든 멀티 DBMS 클라이언트입니다. Oracle, SQL Server, MySQL/MariaDB, PostgreSQL, SQLite 에 접속해 SQL 을 실행하고, 결과를 그리드에서 편집해 반영합니다.</p>
+
+<!-- ============================================================ 1 -->
+<h2 id="intro">1. 소개와 화면 구성</h2>
+<figure>
+  <img src="img/01-overview.png" alt="전체 화면: 왼쪽 사이드바에 접속과 오브젝트 트리, 가운데 SQL 에디터와 결과 그리드, 오른쪽 JSON View, 아래 상태 표시줄" width="1440" height="860">
+  <figcaption>그림 1. 전체 화면 (dev-postgres 접속에서 doc_orders 조회)</figcaption>
+</figure>
+<div class="table-wrap"><table>
+  <thead><tr><th>영역</th><th>설명</th></tr></thead>
+  <tbody>
+    <tr><td>왼쪽 사이드바</td><td>접속 선택(Active Data Source), 오브젝트 검색, 접속 중인 DB 마다 오브젝트 트리(스키마·테이블·뷰·루틴·시노님)</td></tr>
+    <tr><td>가운데 위: 에디터</td><td>탭, 실행 도구 모음(실행·스크립트 실행·Explain·포맷팅·변수 바인딩), 현재 스키마와 트랜잭션 모드, SQL 에디터. 위쪽 선의 색이 접속 환경을 나타냅니다.</td></tr>
+    <tr><td>가운데 아래: 하단 패널</td><td>결과 그리드(Result), Console Output, 실행 기록, 멀티 DB 결과</td></tr>
+    <tr><td>오른쪽 패널</td><td>JSON View(선택한 행·셀의 값), Apply SQL(그리드 변경으로 만든 SQL 미리보기와 적용)</td></tr>
+    <tr><td>상태 표시줄</td><td>현재 접속과 환경, 연결 상태, 읽기/쓰기, 실행 시간과 행 수, 커넥션 풀, 언어, 줄바꿈 방식</td></tr>
+  </tbody>
+</table></div>
+<p>화면 언어는 상태 표시줄의 언어 메뉴에서 한국어/English 로 바꿀 수 있습니다.</p>
+
+<!-- ============================================================ 2 -->
+<h2 id="install">2. 설치와 실행</h2>
+<p>같은 서버(<code>crates/db-server</code>)와 UI(<code>frontend</code>)를 두 형태로 빌드합니다. 두 빌드 모두 UI 를 실행 파일에 넣으므로 파일 하나만 배포하면 됩니다.</p>
+<div class="table-wrap"><table>
+  <thead><tr><th></th><th>웹 빌드</th><th>데스크톱 앱</th></tr></thead>
+  <tbody>
+    <tr><td>크레이트</td><td><code>db-server</code></td><td><code>db-desktop</code></td></tr>
+    <tr><td>형태</td><td>HTTP 서버 (브라우저로 접속)</td><td>네이티브 창 안에 같은 서버와 UI</td></tr>
+    <tr><td>빌드 스크립트</td><td><code>scripts/build-web.ps1</code> (<code>.sh</code>)</td><td><code>scripts/build-desktop.ps1</code> (<code>.sh</code>)</td></tr>
+    <tr><td>결과 파일</td><td><code>release/web/db-server(.exe)</code></td><td><code>release/desktop/db-on-rust(.exe)</code></td></tr>
+    <tr><td>주소</td><td>기본 <code>http://127.0.0.1:8080</code></td><td>시작할 때마다 임의의 빈 포트 (외부 접근 불가)</td></tr>
+    <tr><td>데이터 폴더</td><td><code>./data</code> (<code>--data-dir</code>)</td><td>사용자 데이터 폴더 (예: <code>%APPDATA%\DbTool</code>)</td></tr>
+    <tr><td>접속 정보 저장</td><td><code>--persist</code> 를 줄 때만</td><td>항상</td></tr>
+  </tbody>
+</table></div>
+
+<h3 id="req">요구 사항</h3>
+<ul>
+  <li><b>빌드</b>: Rust stable, Node.js 22 (프런트엔드 빌드)</li>
+  <li><b>데스크톱 앱</b>: Windows 는 WebView2 런타임(Windows 11 기본 포함), Linux 는 webkit2gtk</li>
+  <li><b>Oracle</b>: Oracle Instant Client. <code>instantclient*</code> 폴더를 실행 파일 옆에 두면 자동으로 PATH 에 추가됩니다. 소스에서 빌드할 때는 <code>--features oracle</code> 이 필요합니다.</li>
+</ul>
+
+<h3 id="web">웹 빌드</h3>
+<pre><code># 빌드 (프런트엔드 빌드 후 서버에 넣는다)
+scripts/build-web.ps1          # Linux/macOS: scripts/build-web.sh
+
+# 실행
+release/web/db-server.exe --port 8080 --persist
+# 브라우저에서 http://127.0.0.1:8080 접속</code></pre>
+<p>소스에서 바로 실행할 수도 있습니다.</p>
+<pre><code>cd frontend &amp;&amp; npm install &amp;&amp; npm run build &amp;&amp; cd ..
+cargo run -p db-server</code></pre>
+
+<h3 id="desktop">데스크톱 앱</h3>
+<pre><code>scripts/build-desktop.ps1      # 또는 cargo build -p db-desktop --release
+release/desktop/db-on-rust.exe</code></pre>
+<p><code>cargo build</code> / <code>cargo test</code> 의 기본 대상에는 데스크톱 셸이 빠져 있습니다(WebView 의존성). 데스크톱은 <code>-p db-desktop</code> 으로 빌드합니다.</p>
+
+<h3 id="dev">개발 모드</h3>
+<pre><code># 터미널 1: API 서버
+cargo run -p db-server
+
+# 터미널 2: Vite 핫 리로드 (/api 는 8080 으로 프록시)
+cd frontend
+npm run dev                    # http://localhost:3000</code></pre>
+<p>디버그 빌드는 UI 를 파일 시스템에서 읽으므로 프런트엔드를 다시 빌드하면 바로 반영됩니다. 검사와 테스트:</p>
+<pre><code>cargo test --workspace         # Rust 단위·HTTP 테스트
+cd frontend
+npx tsc &amp;&amp; npm run lint &amp;&amp; npm test &amp;&amp; npx vite build</code></pre>
+<p>실제 DB 를 쓰는 테스트는 환경 변수가 있을 때만 돕니다: <code>DB_TEST_KIND</code>, <code>DB_TEST_URL</code> (PostgreSQL/MySQL/SQL Server), <code>ORACLE_TEST_URL</code> (<code>--features oracle</code>). <code>--test-threads=1</code> 로 실행하세요.</p>
+
+<h3 id="server-opts">서버 옵션</h3>
+<div class="table-wrap"><table>
+  <thead><tr><th>옵션</th><th>환경 변수</th><th>기본값</th><th>설명</th></tr></thead>
+  <tbody>
+    <tr><td><code>--host</code></td><td><code>DBTOOL_HOST</code></td><td>127.0.0.1</td><td>바인딩 주소. 루프백이 아니면 <code>--allow-remote</code> 가 필요합니다.</td></tr>
+    <tr><td><code>--port</code></td><td><code>DBTOOL_PORT</code></td><td>8080</td><td>포트</td></tr>
+    <tr><td><code>--data-dir</code></td><td><code>DBTOOL_DATA_DIR</code></td><td>./data</td><td>데이터 폴더 (샘플 SQLite DB, 접속 정보, 캐시, 실행 기록)</td></tr>
+    <tr><td><code>--static-dir</code></td><td><code>DBTOOL_STATIC_DIR</code></td><td>(내장 UI)</td><td>이 폴더의 UI 를 대신 제공</td></tr>
+    <tr><td><code>--persist</code></td><td><code>DBTOOL_PERSIST=1</code></td><td>꺼짐</td><td>접속 정보와 스키마 캐시를 데이터 폴더에 저장</td></tr>
+    <tr><td><code>--allow-remote</code></td><td><code>DBTOOL_ALLOW_REMOTE=1</code></td><td>꺼짐</td><td>다른 컴퓨터에서 접속 허용 (아래 보안 참고)</td></tr>
+    <tr><td></td><td><code>RUST_LOG</code></td><td>info</td><td>로그 수준. 예: <code>RUST_LOG=db_server=debug</code></td></tr>
+  </tbody>
+</table></div>
+<p>로그는 표준 오류로 나갑니다. 요청 한 줄(메서드·경로·상태·시간), 실행 결과(접속 ID·시간·행 수), 커넥션 풀 열림/닫힘을 남기며, SQL 문과 비밀번호는 남기지 않습니다.</p>
+
+<h3 id="remote">원격 접속과 보안</h3>
+<div class="warn">
+  <p>서버는 등록된 접속 정보로 SQL 을 실행합니다. 기본값은 루프백(<code>127.0.0.1</code>)에서만 받습니다. 모든 요청은 <code>Host</code>/<code>Origin</code> 을 검사해, 다른 웹사이트가 로컬 API 를 부르거나 DNS 리바인딩으로 접근하는 것을 막습니다.</p>
+</div>
+<p><code>--allow-remote</code> 로 시작하면 서버가 시작할 때 접근 토큰(128비트 난수)을 만들어 출력합니다.</p>
+<pre><code>db-on-rust web server listening on http://0.0.0.0:8080
+Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt;</code></pre>
+<ul>
+  <li>토큰이 붙은 주소를 한 번 열면 브라우저에 쿠키(<code>dbtool_token</code>, HttpOnly, SameSite=Strict)를 심고 토큰 없는 주소로 이동합니다.</li>
+  <li>스크립트에서는 <code>X-DBTool-Token</code> 헤더로 보냅니다. 토큰이 없거나 틀리면 401 을 돌려줍니다.</li>
+  <li>토큰이 든 주소를 가진 사람은 누구나 SQL 을 실행할 수 있습니다. 인증 프록시나 VPN 뒤에서만 쓰세요.</li>
+</ul>
+
+<h3 id="data">데이터 저장 위치</h3>
+<pre><code>&lt;데이터 폴더&gt;/
+  connections.json       접속 목록 (비밀번호를 뺀 URL)
+  cache/&lt;접속 id&gt;.json    접속별 스키마 오브젝트 캐시
+  history/&lt;접속 id&gt;.jsonl 실행 기록 (접속마다 최근 1000건)
+  client-state.json      탭·설정 등 화면 상태</code></pre>
+<ul>
+  <li><b>비밀번호</b>는 파일이 아니라 OS 자격 증명 저장소(Windows 자격 증명 관리자, macOS 키체인, Linux Secret Service)에 보관합니다. 찾지 못하면 비밀번호 없이 불러오고 ⚠ 로 표시합니다. 접속 편집에서 다시 입력하세요.</li>
+  <li>화면(브라우저)에는 비밀번호를 보내지 않습니다. 화면은 비밀번호를 뺀 URL 을 쓰고, 서버가 저장된 비밀번호를 붙여 접속합니다.</li>
+  <li>파일은 임시 파일에 쓴 뒤 이름을 바꾸므로 중간에 종료되어도 기존 파일이 깨지지 않습니다. 접속 파일이 손상되면 <code>connections.json.bad</code> 로 보관하고 새로 시작합니다.</li>
+</ul>
+
+<!-- ============================================================ 3 -->
+<h2 id="connect">3. 데이터 소스 (접속)</h2>
+<h3 id="ds-new">접속 만들기</h3>
+<p>사이드바 머리글의 <b>+</b>(새 Data Source 추가)를 누르면 Connection Manager 가 열립니다. 왼쪽은 저장된 접속 목록(그룹, 끌어서 순서·그룹 변경, 복제·삭제), 오른쪽은 편집 양식입니다.</p>
+<figure>
+  <img src="img/02-datasource.png" alt="Connection Manager: 저장된 접속 목록과 PostgreSQL 접속 편집 양식" width="1440" height="860">
+  <figcaption>그림 2. Connection Manager. 비밀번호 칸은 비워 두면 저장된 비밀번호를 유지합니다.</figcaption>
+</figure>
+<ol>
+  <li><b>Connection Type</b> 에서 PostgreSQL, MySQL, SQL Server, SQLite, Oracle 중 하나를 고릅니다.</li>
+  <li>Host, Port, User, Password, Default Database 를 입력합니다. <b>Import from URL</b> 로 <code>postgres://user:pass@host:5432/db</code> 같은 URL 을 붙여 넣을 수도 있습니다.</li>
+  <li>DB 별 항목:
+    <ul>
+      <li>SQL Server: SSL 사용과 서버 인증서 신뢰, 인증 방식(SQL Server 인증 / Windows 인증 NTLM + 도메인)</li>
+      <li>Oracle: Connection String(호스트·포트·서비스 이름) 또는 TNS(tnsnames.ora 위치 + TNS_NAME)</li>
+      <li>SQLite: DB 파일 경로</li>
+    </ul>
+  </li>
+  <li><b>Test</b> 로 접속을 확인하고 <b>Save</b> 로 저장합니다. <b>Connect</b> 는 저장하고 바로 그 접속으로 전환합니다.</li>
+</ol>
+<div class="note"><p>URL 에서 비밀번호의 특수 문자는 퍼센트 인코딩합니다. 예: <code>!</code> → <code>%21</code></p></div>
+
+<h3 id="ds-options">접속 옵션</h3>
+<figure>
+  <img src="img/02b-datasource-mssql.png" alt="SQL Server 접속 편집 양식" width="1440" height="860">
+  <figcaption>그림 3. SQL Server 접속. 아래쪽에 접속 옵션이 있습니다.</figcaption>
+</figure>
+<div class="table-wrap"><table>
+  <thead><tr><th>옵션</th><th>설명</th></tr></thead>
+  <tbody>
+    <tr><td>그룹</td><td>사이드바·접속 목록에서 묶어 보일 그룹 이름</td></tr>
+    <tr><td>캐시 대상 스키마</td><td>오브젝트를 캐시할 스키마 (비우면 모두)</td></tr>
+    <tr><td>공용 캐시</td><td>같은 이름을 지정한 접속끼리 스키마 캐시를 함께 씁니다 (같은 구조의 여러 DB).</td></tr>
+    <tr><td>커넥션 풀</td><td>최대 연결 수(기본 5)와 유휴 연결 유지 시간(기본 10분)</td></tr>
+    <tr><td>트랜잭션 모드</td><td>새 탭의 기본 모드: 자동 커밋 / 수동 커밋 (<a href="#tx">5. 트랜잭션</a>)</td></tr>
+    <tr><td>Environment</td><td>Production / Staging / Development / Local (<a href="#env">아래</a>)</td></tr>
+    <tr><td>읽기 전용</td><td>조회가 아닌 문장(INSERT/UPDATE/DELETE/DDL, CTE 안의 변경 포함)을 서버가 거부합니다.</td></tr>
+    <tr><td>SELECT 에 WITH (NOLOCK) 이 없으면 경고</td><td>SQL Server 만. 켜면 SELECT 의 테이블마다 <code>WITH (NOLOCK)</code> 이 없을 때 에디터에 경고 구불선을 표시합니다 (<a href="#complete">5. 검사</a>).</td></tr>
+  </tbody>
+</table></div>
+
+<h3 id="env">환경 (운영·스테이징·개발·로컬)</h3>
+<p>
+  <span class="env"><i style="background:var(--env-prod)"></i>Production</span>
+  <span class="env"><i style="background:var(--env-stg)"></i>Staging</span>
+  <span class="env"><i style="background:var(--env-dev)"></i>Development</span>
+  <span class="env"><i style="background:var(--env-local)"></i>Local</span>
+</p>
+<p>환경 색은 에디터 탭 바의 위쪽 선과 배경, 에디터 안쪽 빛, 탭의 점, 상태 표시줄에 항상 보입니다. Production 은 변경 쿼리 실행과 그리드 적용 전에 확인을 받습니다 (<a href="#safety">8. 안전 장치</a>).</p>
+
+<!-- ============================================================ 4 -->
+<h2 id="sidebar">4. 사이드바 오브젝트 트리</h2>
+<figure>
+  <img src="img/03-sidebar.png" alt="사이드바: 세 접속의 트리와 doc 검색 결과" width="300" height="560" style="max-width:300px">
+  <figcaption>그림 4. 접속 중인 세 DB 의 트리와 "doc" 검색 결과</figcaption>
+</figure>
+<ul>
+  <li><b>Active Data Source</b>: 입력해서 찾는 접속 선택 상자. 연필은 접속 편집, 플러그 아이콘은 이 접속의 DB 연결 끊기입니다.</li>
+  <li><b>루트 노드</b>: 현재 접속과 DB 연결이 열려 있는 모든 접속을 보여 줍니다. 서버 아이콘 색이 연결 상태입니다 (녹색 연결됨, 파랑 연결 중, 회색 끊김).</li>
+  <li>다른 접속의 루트를 클릭하면 에디터가 그 접속의 탭으로 바뀝니다 (탭이 없으면 새 콘솔). 현재 접속의 루트는 펼치기/접기입니다.</li>
+  <li><b>오브젝트 검색</b>: 이름 일부로 거릅니다. 입력이 멈추고 0.3초 뒤에 적용되며, Esc 나 X 로 바로 지웁니다.</li>
+  <li><b>모두 펼치기/접기</b>: 검색창 아래 두 아이콘은 모든 트리, 루트 행에 마우스를 올리면 나오는 아이콘은 그 트리만. 펼치기는 스키마와 폴더까지 엽니다 (컬럼은 열지 않습니다).</li>
+  <li><b>선택 시 펼침</b>(기본 켬): 접속을 고르면 그 트리를 펼칩니다. <b>활성 DB만</b>(기본 끔): 접속을 고르면 다른 접속의 트리를 접습니다.</li>
+  <li>테이블을 펼치면 컬럼과 타입이 나오고, PK 는 열쇠 아이콘으로 표시됩니다.</li>
+  <li><b>더블클릭</b>: 테이블은 새 탭에 Quick Query(상위 행 조회), 프로시저/함수는 정의를 새 탭에 엽니다.</li>
+  <li><b>우클릭</b>: 이름 복사, 스키마 포함 이름 복사, 선택한 오브젝트의 캐시 갱신, 전체 갱신, 연결 끊기. Ctrl/Shift+클릭으로 여러 노드를 골라 함께 갱신합니다.</li>
+</ul>
+
+<!-- ============================================================ 5 -->
+<h2 id="editor">5. SQL 에디터</h2>
+<h3 id="run">실행·스크립트·Explain·취소</h3>
+<div class="table-wrap"><table>
+  <thead><tr><th>동작</th><th>키</th><th>설명</th></tr></thead>
+  <tbody>
+    <tr><td>실행</td><td><kbd>Ctrl+Enter</kbd></td><td>선택 영역, 없으면 커서가 있는 문장을 실행합니다.</td></tr>
+    <tr><td>스크립트 실행</td><td><kbd>Ctrl+Shift+F10</kbd></td><td>전체(또는 선택 영역)를 문장으로 나눠 차례로 실행합니다. 오류 시 멈출지는 설정에서 고릅니다.</td></tr>
+    <tr><td>Explain</td><td><kbd>Ctrl+Alt+Shift+E</kbd></td><td>실행 계획</td></tr>
+    <tr><td>취소</td><td><kbd>Ctrl+F2</kbd></td><td>DB 에서 실행 중인 문장을 멈춥니다 (PostgreSQL·MySQL·Oracle·SQLite 는 DB 취소, SQL Server 는 연결을 버리고 다시 엽니다).</td></tr>
+    <tr><td>포맷팅</td><td><kbd>Ctrl+Alt+L</kbd></td><td>선택 영역만 또는 전체. 방식은 설정에서 고릅니다.</td></tr>
+  </tbody>
+</table></div>
+<p>실행한 문장의 줄 번호 옆에 진행 표시(회전 → 녹색)가 나오고, 실패하면 에디터 아래에 오류와 해당 문장 표시가 남습니다. 실행 시간 제한(기본 300초)을 넘으면 DB 에서 문장을 멈추고 오류로 알립니다.</p>
+<figure>
+  <img src="img/27-run-error.png" alt="오류 표시: 잘못된 컬럼명에 빨간 구불선, 에디터 아래 오류 메시지" width="1190" height="520">
+  <figcaption>그림 5. 실행 오류. 스키마 검사가 잘못된 컬럼명에 구불선을 긋고, 실행 오류는 에디터 아래에 남습니다.</figcaption>
+</figure>
+
+<h3 id="complete">자동 완성과 검사</h3>
+<figure>
+  <img src="img/04-autocomplete.png" alt="별칭 o 뒤에서 customer 컬럼을 추천하는 자동 완성" width="900" height="420">
+  <figcaption>그림 6. 스키마 캐시 기반 자동 완성 (별칭 <code>o.</code> 뒤 컬럼)</figcaption>
+</figure>
+<ul>
+  <li>입력 중이나 <kbd>Ctrl+Space</kbd> 로 테이블·뷰·컬럼·스키마·함수·키워드를 추천합니다. 밑줄을 빼고 쳐도 찾습니다 (<code>tbabc</code> → <code>TB_ABC_DEF</code>).</li>
+  <li><b>Live Templates</b>: 약어를 치고 <kbd>Tab</kbd> 을 누르면 문장으로 펼칩니다 (예: <code>sel</code>, <code>ins</code>, <code>ij</code>). 설정에서 편집합니다.</li>
+  <li>입력이 멈추면 서버가 구문과 스키마(없는 테이블·컬럼)를 검사해 빨간 구불선을 긋습니다.</li>
+  <li><b>NOLOCK 경고</b>(SQL Server, 접속 옵션): SELECT 안의 테이블마다 <code>WITH (NOLOCK)</code> 이 없으면 주황 구불선을 긋습니다. 서브쿼리·CTE 본문·<code>INSERT ... SELECT</code> 원본까지 보고, 임시 테이블(<code>#</code>)·테이블 변수(<code>@</code>)·CTE 이름·변경 대상은 보지 않습니다. <code>READUNCOMMITTED</code> 와 예전 문법 <code>t (NOLOCK)</code> 도 인정합니다.</li>
+</ul>
+<figure>
+  <img src="img/15-nolock.png" alt="NOLOCK 이 없는 테이블에 경고 구불선과 메시지" width="900" height="300">
+  <figcaption>그림 7. NOLOCK 경고. 서브쿼리의 테이블에는 힌트가 있어 경고가 없습니다.</figcaption>
+</figure>
+<p>편집 단축키: <kbd>Ctrl+D</kbd> 줄 복제, <kbd>Ctrl+Y</kbd> 줄 삭제, <kbd>Alt+J</kbd> 다음 같은 항목을 선택에 추가, <kbd>Alt+Shift+J</kbd> 마지막에 추가한 선택 빼기, <kbd>Ctrl+Shift+I</kbd> 컬럼(세로) 선택 모드. 앱 단축키와 겹치는 Monaco 기본 단축키는 해제되어 앱 동작만 실행됩니다 (다시 실행은 <kbd>Ctrl+Shift+Z</kbd>).</p>
+
+<h3 id="vars">변수 바인딩</h3>
+<p><code>:name</code>, <code>$name</code>, <code>$1</code>, <code>#{name}</code> 같은 변수가 있으면 실행할 때 값을 묻습니다. 문자열은 따옴표를 붙여 입력합니다. 값은 DB 별 바인딩으로 넘어가므로 SQL 에 그대로 붙지 않습니다. 도구 모음의 <b>변수 바인딩</b> 으로 미리 확인할 수 있습니다.</p>
+<figure>
+  <img src="img/05-variables.png" alt="변수 바인딩 입력 창: min_amount 와 status 값 입력" width="1440" height="860">
+  <figcaption>그림 8. 변수 바인딩</figcaption>
+</figure>
+
+<h3 id="tx">트랜잭션 (자동/수동 커밋)</h3>
+<p>도구 모음 오른쪽의 <b>Tx</b> 를 눌러 탭의 모드를 바꿉니다. 수동 커밋 탭은 커넥션 풀과 별개인 전용 연결 하나를 쓰고, 변경이 있으면 탭에 <b>TX</b>, 도구 모음에 <b>● 커밋 대기</b> 가 표시됩니다. <b>커밋</b>/<b>롤백</b> 버튼으로 끝냅니다.</p>
+<figure>
+  <img src="img/13-manual-commit.png" alt="수동 커밋 탭: 커밋/롤백 버튼과 커밋 대기 표시" width="1190" height="140">
+  <figcaption>그림 9. 수동 커밋 모드에서 UPDATE 를 실행한 뒤</figcaption>
+</figure>
+<ul>
+  <li>커밋하지 않은 변경이 있는 탭을 닫거나 접속을 바꾸면 롤백할지 묻습니다.</li>
+  <li>브라우저가 오래 응답하지 않으면 서버가 세션을 닫고(롤백) 다음 실행 때 알려 줍니다.</li>
+</ul>
+
+<h3 id="tabs">탭</h3>
+<ul>
+  <li><b>+</b> 새 콘솔 탭(<kbd>Ctrl+Alt+N</kbd>), 옆 화살표로 멀티 탭. 탭 더블클릭은 이름 바꾸기, 가운데 클릭은 닫기(<kbd>Ctrl+F4</kbd>).</li>
+  <li>우클릭: 이름 바꾸기, 닫기, 다른 탭/오른쪽 탭/모두 닫기, 오른쪽·아래로 분할, 창 닫기.</li>
+  <li>탭의 점은 접속 환경 색, <span style="color:var(--warning)">●</span> 은 적용하지 않은 그리드 변경, <b>TX</b> 는 커밋 대기입니다.</li>
+  <li>탭 구성(설정 &gt; 에디터): <b>접속별 세트</b>(기본)는 접속마다 탭 묶음을 따로 두고, <b>탭별 접속</b>은 모든 탭을 한 줄에 두고 탭마다 접속을 가집니다.</li>
+  <li>같은 창에서 실행 중인 탭에서 다른 탭으로 바꾸면 쿼리가 취소된다는 확인 창이 뜹니다. 다른 창으로 옮기면 쿼리는 계속 실행되고, 돌아오면 결과를 보여 줍니다.</li>
+  <li>탭·SQL·분할 배치는 저장되어 새로고침하거나 앱을 다시 열어도 복원됩니다.</li>
+</ul>
+
+<h3 id="split">에디터 분할</h3>
+<figure>
+  <img src="img/16-split.png" alt="에디터 세 열 분할, 오른쪽 열은 다시 위아래로 분할" width="1440" height="860">
+  <figcaption>그림 10. 에디터 분할. 결과 그리드는 하나이고 포커스 창의 탭 결과를 보여 줍니다.</figcaption>
+</figure>
+<ul>
+  <li>탭 우클릭 &gt; <b>오른쪽으로 분할</b> / <b>아래로 분할</b>: 그 탭을 새 창으로 옮깁니다. 창에 그 탭 하나뿐이면 빈 콘솔이 남습니다. 몇 개든 나눌 수 있고 경계선을 끌어 크기를 바꿉니다.</li>
+  <li>창마다 탭 바가 있습니다. 창을 클릭하면 그 창의 탭이 활성 탭이 되고, 하단 결과와 상태 표시줄이 그 탭으로 바뀝니다.</li>
+  <li><b>창 닫기</b>: 탭 우클릭 &gt; 창 닫기, 또는 <kbd>Ctrl+E</kbd> 목록에서 <kbd>Shift+Delete</kbd>. 탭은 닫지 않고 옆 창으로 옮깁니다.</li>
+</ul>
+
+<h3 id="palettes">전환 팔레트</h3>
+<div class="grid2">
+  <figure>
+    <img src="img/17-tab-switcher.png" alt="Ctrl+E 탭 전환 목록" width="1440" height="860">
+    <figcaption>그림 11. 탭 전환 (<kbd>Ctrl+E</kbd>)</figcaption>
+  </figure>
+  <figure>
+    <img src="img/18-conn-switcher.png" alt="Ctrl+Shift+E 접속 전환 목록" width="1440" height="860">
+    <figcaption>그림 12. 접속 전환 (<kbd>Ctrl+Shift+E</kbd>)</figcaption>
+  </figure>
+</div>
+<ul>
+  <li>입력으로 거르고 방향키와 <kbd>Enter</kbd> 로 고릅니다. 같은 단축키를 다시 누르면 다음 항목으로 갑니다.</li>
+  <li><kbd>Shift+Enter</kbd> / Shift+클릭: 고른 탭(또는 접속의 탭)을 오른쪽 새 창에 엽니다.</li>
+  <li>탭 목록에서 <kbd>Delete</kbd> 는 탭 닫기, <kbd>Shift+Delete</kbd> 는 그 탭의 창 닫기입니다.</li>
+</ul>
+
+<!-- ============================================================ 6 -->
+<h2 id="grid">6. 결과 그리드</h2>
+<h3 id="grid-basic">보기·정렬·필터</h3>
+<ul>
+  <li>결과는 설정한 행 수(기본 500)씩 서버 커서에서 가져옵니다. 끝까지 스크롤하면 다음 청크를 이어 붙이고, 다음 청크는 미리 읽어 둡니다.</li>
+  <li>컬럼 머리글: 클릭 정렬, 오른쪽 메뉴(정렬·필터·너비 자동 맞춤·컬럼명 복사), 경계 끌기로 너비 조절(더블클릭 자동 맞춤). PK 는 열쇠 표시입니다.</li>
+  <li>일부만 불러온 결과를 정렬하면 "불러온 N행만 정렬됨" 안내가 나옵니다.</li>
+  <li>도구 모음의 <b>클라이언트 필터</b>는 컬럼명이나 값으로 화면에서 거릅니다.</li>
+  <li>셀 선택: 클릭, Shift+클릭/방향키로 영역, 드래그(가장자리에서 자동 스크롤), <kbd>Shift+Space</kbd> 행 전체, <kbd>Ctrl+Shift+I</kbd> 컬럼 전체, 행 번호 Ctrl/Shift+클릭으로 행 고르기.</li>
+</ul>
+
+<h3 id="grid-edit">편집과 Apply</h3>
+<p>단일 테이블 SELECT 이고 그 테이블의 PK 가 결과에 모두 있으면 편집할 수 있습니다. 그렇지 않으면 그리드 위에 이유가 표시됩니다.</p>
+<figure>
+  <img src="img/06-grid-edit.png" alt="수정한 셀이 노란색으로 표시되고 오른쪽 Apply SQL 에 UPDATE 문 미리보기" width="1440" height="860">
+  <figcaption>그림 13. 셀 두 개를 고친 상태. 오른쪽 Apply SQL 에 만들어질 문장이 보입니다 (Dry-Run).</figcaption>
+</figure>
+<ul>
+  <li>더블클릭/<kbd>Enter</kbd>/<kbd>F2</kbd> 로 셀 편집, <kbd>Ctrl+Alt+N</kbd> 으로 NULL 입력.</li>
+  <li><b>+</b> 행 추가, 휴지통(<kbd>Ctrl+Y</kbd>)으로 삭제 표시, 되돌리기 아이콘은 모든 변경 취소(Revert).</li>
+  <li>TSV(엑셀 등에서 복사한 표)를 붙여 넣으면 여러 셀에 들어가고, 마지막 행 아래로 넘치는 줄은 새 행으로 추가됩니다.</li>
+  <li><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Shift+Z</kbd> 로 그리드 변경을 되돌리고 다시 실행합니다.</li>
+  <li><b>Apply (n)</b> 을 누르면 확인 창에서 SQL 을 보여 주고, 확인하면 한 트랜잭션으로 반영합니다. 한 행이라도 0행이 반영되면 전체를 롤백합니다. 적용 중에 <b>취소 (롤백)</b> 할 수 있습니다.</li>
+</ul>
+<figure>
+  <img src="img/07-apply-modal.png" alt="Apply 확인 창: UPDATE 문 두 개" width="1440" height="860">
+  <figcaption>그림 14. Apply 확인. 운영 환경이면 경고와 함께 "위험 확인 및 적용" 버튼이 나옵니다.</figcaption>
+</figure>
+
+<h3 id="grid-copy">복사·SQL 생성</h3>
+<figure>
+  <img src="img/09-grid-menu.png" alt="셀 우클릭 메뉴: 복사, INSERT/UPDATE/MERGE 문 복사, IN 조건 값 복사, 필터, 셀 편집, 행 추가와 삭제" width="1440" height="860">
+  <figcaption>그림 15. 셀 영역 우클릭 메뉴</figcaption>
+</figure>
+<ul>
+  <li><b>복사</b>(<kbd>Ctrl+C</kbd>)는 TSV, <b>복사 (헤더 포함)</b>, <b>값 복사</b>.</li>
+  <li><b>INSERT / UPDATE / MERGE 문 복사</b>: 고른 행을 DB 문법에 맞는 SQL 로 만듭니다 (MERGE 는 100행씩 한 문장, 날짜는 DB 별 함수).</li>
+  <li><b>IN 조건 값 복사</b>: <code>IN ('a', 'b', ...)</code>. Oracle 은 1000개를 넘으면 <code>IN (...) OR col IN (...)</code> 로 나눕니다.</li>
+  <li>필터 = / ≠ / IS NULL / IS NOT NULL, 셀 편집, 행 추가·삭제, 되돌리기, 선택한 행 비교.</li>
+</ul>
+
+<h3 id="export">내보내기</h3>
+<figure>
+  <img src="img/10-export.png" alt="내보내기 메뉴: CSV, TSV, JSON, Markdown, Excel, SQL 문" width="1440" height="860">
+  <figcaption>그림 16. 내보내기 (하단 패널 오른쪽 아이콘)</figcaption>
+</figure>
+<p>CSV, TSV, JSON, Markdown, Excel(.xlsx, 서버에서 생성), SQL 문(INSERT/UPDATE/MERGE)으로 저장합니다. 아직 불러오지 않은 행이 있으면 지금까지 불러온 행만 저장된다고 알려 줍니다.</p>
+
+<h3 id="compare">행 비교</h3>
+<figure>
+  <img src="img/11-compare.png" alt="행 비교 창: 두 행의 컬럼 값을 나란히, 다른 값 강조" width="1440" height="860">
+  <figcaption>그림 17. 행 비교. 첫 행이 기준이고 다른 값은 강조됩니다.</figcaption>
+</figure>
+<p>행 번호를 Ctrl/Shift+클릭으로 고르고 <kbd>Ctrl+D</kbd>(또는 비교 버튼). 표/JSON 보기, "다른 컬럼만", 컬럼 이동(<kbd>Ctrl+O</kbd>), Markdown 복사·저장을 지원합니다. 창은 끌어서 옮기고 크기를 바꿀 수 있습니다.</p>
+
+<h3 id="json">JSON View</h3>
+<figure>
+  <img src="img/08-json-view.png" alt="JSON View: 선택한 행을 JSON 으로 보여 주고 JSONB meta 값을 펼쳐 보임" width="1440" height="860">
+  <figcaption>그림 18. JSON View. 선택한 셀(meta, JSONB)이 강조됩니다.</figcaption>
+</figure>
+<p>오른쪽 패널의 JSON View 는 선택한 행을 JSON 으로 보여 주고, JSON/JSONB 값은 펼쳐 보입니다. 키워드나 <code>/정규식/</code> 으로 거르고 복사할 수 있습니다. 패널은 오른쪽 위 화살표로 접고 폅니다.</p>
+
+<!-- ============================================================ 7 -->
+<h2 id="multi">7. 멀티 DB 탭</h2>
+<figure>
+  <img src="img/12-multi-db.png" alt="멀티 탭: 대상 세 DB 에 같은 집계 쿼리를 실행해 한 그리드로 합친 결과" width="1440" height="860">
+  <figcaption>그림 19. 멀티 DB 탭. CONNECTION 컬럼에 결과를 낸 DB 가 표시됩니다.</figcaption>
+</figure>
+<ol>
+  <li>탭 바의 <b>+</b> 옆 화살표 &gt; <b>멀티 탭 (여러 DB 동시 실행)</b>.</li>
+  <li>대상 DB 를 고릅니다. 에디터 위에 대상 목록이 나오고 <b>대상 변경</b> 으로 언제든 바꿉니다.</li>
+  <li>실행하면 모든 대상에서 동시에 실행합니다. 결과는 <b>한 그리드</b>(합치기) 또는 <b>DB별 탭</b>으로 봅니다. 실패한 대상은 위에 표시됩니다.</li>
+</ol>
+<p>대상 중 확인이 필요한 환경(운영)이 있으면 실행 전에 묻습니다. 수동 커밋 모드에서는 대상마다 세션을 따로 열고 함께 커밋/롤백합니다.</p>
+
+<!-- ============================================================ 8 -->
+<h2 id="safety">8. 안전 장치</h2>
+<figure>
+  <img src="img/14-prod-confirm.png" alt="운영 접속에서 WHERE 없는 DELETE 실행 전 확인 창" width="1440" height="860">
+  <figcaption>그림 20. 운영(prod-mssql) 접속에서 WHERE 없는 DELETE. 처음 포커스는 취소 버튼에 있습니다.</figcaption>
+</figure>
+<ul>
+  <li><b>운영 환경 변경 확인</b>: 조회가 아닌 문장(WITH ... DELETE, SELECT INTO, SET 등 포함, 서버의 읽기 전용 기준과 같음)은 실행 전에 대상 환경을 보여 주고 묻습니다.</li>
+  <li><b>WHERE 없는 UPDATE/DELETE</b>: 모든 환경에서 묻습니다.</li>
+  <li><b>읽기 전용 접속</b>: 서버가 변경 문장을 거부합니다.</li>
+  <li><b>그리드 Apply</b>: SQL 미리보기와 확인, 한 트랜잭션, 0행 반영 시 전체 롤백.</li>
+  <li>이 확인들은 설정 &gt; 쿼리 실행에서 끌 수 있습니다.</li>
+</ul>
+
+<!-- ============================================================ 9 -->
+<h2 id="history">9. 실행 기록</h2>
+<div class="grid2">
+  <figure>
+    <img src="img/19-history.png" alt="하단 패널의 실행 기록 탭" width="1440" height="860">
+    <figcaption>그림 21. 실행 기록 탭</figcaption>
+  </figure>
+  <figure>
+    <img src="img/20-history-palette.png" alt="Ctrl+Alt+H 실행 기록 팔레트" width="1440" height="860">
+    <figcaption>그림 22. 실행 기록 팔레트 (<kbd>Ctrl+Alt+H</kbd>)</figcaption>
+  </figure>
+</div>
+<p>실행한 문장은 접속별로 서버 데이터 폴더에 최근 1000건까지 남습니다 (성공/실패, 시간, 행 수). SQL 로 검색하고, 더블클릭이나 팔레트의 <kbd>Enter</kbd> 로 에디터에 넣거나 현재 접속에서 다시 실행합니다. "모든 커넥션" 으로 전체를 보고, "기록 지우기" 로 지웁니다.</p>
+
+<!-- ============================================================ 10 -->
+<h2 id="cache">10. 스키마 캐시</h2>
+<figure>
+  <img src="img/21-schema-cache.png" alt="스키마 캐시 관리 창: 스키마별 테이블·뷰·루틴·컬럼 수와 갱신 시각" width="1440" height="860">
+  <figcaption>그림 23. 스키마 캐시 관리 (사이드바 머리글의 보관함 아이콘)</figcaption>
+</figure>
+<p>캐시는 사이드바 트리, 컬럼 조회, 자동 완성, 구문 검사, 그리드 편집(키 컬럼)에 쓰입니다. 시간이 지나도 만료되지 않으며 DDL(CREATE/ALTER/DROP)을 실행하면 자동으로 갱신됩니다. 그 밖의 변경은 이 창이나 트리 우클릭에서 스키마/오브젝트 단위로 갱신합니다. 캐시 대상 스키마를 지정하면 그 스키마만 캐시합니다.</p>
+
+<!-- ============================================================ 11 -->
+<h2 id="settings">11. 설정</h2>
+<p>도구 모음 오른쪽 톱니바퀴 또는 <kbd>Ctrl+Alt+S</kbd>. 설정은 저장되어 다음 실행에도 유지됩니다.</p>
+<div class="grid2">
+  <figure>
+    <img src="img/22-settings-editor.png" alt="설정: 에디터" width="1440" height="860">
+    <figcaption>그림 24. 에디터: 탭 구성, SQL 포맷팅 방식, 단일 탭 모드</figcaption>
+  </figure>
+  <figure>
+    <img src="img/23-settings-exec.png" alt="설정: 쿼리 실행" width="1440" height="860">
+    <figcaption>그림 25. 쿼리 실행</figcaption>
+  </figure>
+  <figure>
+    <img src="img/24-settings-keymap.png" alt="설정: 키맵" width="1440" height="860">
+    <figcaption>그림 26. 키맵</figcaption>
+  </figure>
+  <figure>
+    <img src="img/25-settings-templates.png" alt="설정: Live Templates" width="1440" height="860">
+    <figcaption>그림 27. Live Templates</figcaption>
+  </figure>
+</div>
+<div class="table-wrap"><table>
+  <thead><tr><th>탭</th><th>항목</th><th>기본값</th><th>설명</th></tr></thead>
+  <tbody>
+    <tr><td rowspan="3">에디터</td><td>탭 구성</td><td>접속별 세트</td><td>접속마다 탭 묶음 / 탭마다 접속</td></tr>
+    <tr><td>SQL 포맷팅 방식</td><td>원문 유지</td><td>원문 유지: 토큰·주석을 두고 줄 배치와 대소문자만 정리. 구문 분석 후 정규화: 구문을 분석해 표기를 정리</td></tr>
+    <tr><td>단일 탭 모드</td><td>끔</td><td>활성 탭 하나만 표시하고 나머지는 Ctrl+E 로 전환</td></tr>
+    <tr><td rowspan="7">쿼리 실행</td><td>한 번에 가져올 행 수</td><td>500</td><td>0 이면 전체를 한 번에</td></tr>
+    <tr><td>쿼리 실행 시간 제한</td><td>300초</td><td>넘으면 DB 에서 문장을 멈춤. 0 이면 제한 없음</td></tr>
+    <tr><td>다음 청크 미리 읽기</td><td>켬</td><td></td></tr>
+    <tr><td>운영 환경 변경 쿼리 확인</td><td>켬</td><td><a href="#safety">8. 안전 장치</a></td></tr>
+    <tr><td>WHERE 없는 UPDATE/DELETE 경고</td><td>켬</td><td></td></tr>
+    <tr><td>스크립트 오류 시 중단</td><td>켬</td><td>끄면 오류 문장을 건너뛰고 계속</td></tr>
+    <tr><td>사이드바 트리</td><td>선택 시 펼침 켬, 활성 DB만 끔</td><td>사이드바의 체크박스로 바꿉니다</td></tr>
+    <tr><td>키맵</td><td colspan="3">입력란을 클릭한 뒤 원하는 키를 누릅니다. Backspace 로 해제, "기본 키맵으로 복원". 다른 동작과 겹치면 알려 줍니다.</td></tr>
+    <tr><td>Live Templates</td><td colspan="3">약어, 설명, 템플릿 텍스트. <code>$VAR$</code> 탭 이동 변수, <code>$END$</code> 최종 커서, <code>$SELECTION$</code> 선택한 텍스트, <code>$$</code> 리터럴 $.</td></tr>
+    <tr><td>저장소</td><td colspan="3">저장 위치, 폴더 열기(데스크톱), 접속 내보내기/가져오기(비밀번호 포함은 선택, 평문), 저장된 캐시 파일 목록과 삭제</td></tr>
+  </tbody>
+</table></div>
+<figure>
+  <img src="img/26-settings-storage.png" alt="설정: 저장소. --persist 없이 실행한 웹 빌드라 파일 저장이 꺼져 있다는 안내" width="1440" height="860">
+  <figcaption>그림 28. 저장소. <code>--persist</code> 없이 실행한 웹 빌드에서는 파일 저장이 꺼져 있다고 알려 줍니다.</figcaption>
+</figure>
+
+<!-- ============================================================ 12 -->
+<h2 id="keys">12. 단축키</h2>
+<p>아래는 기본값입니다. 설정 &gt; 키맵에서 바꿀 수 있는 동작은 ⚙ 로 표시했습니다.</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>동작</th><th>키</th><th></th></tr></thead>
+  <tbody>
+    <tr><td>실행 / 스크립트 실행 / Explain</td><td><kbd>Ctrl+Enter</kbd> / <kbd>Ctrl+Shift+F10</kbd> / <kbd>Ctrl+Alt+Shift+E</kbd></td><td>⚙</td></tr>
+    <tr><td>실행 취소(쿼리)</td><td><kbd>Ctrl+F2</kbd></td><td>⚙</td></tr>
+    <tr><td>SQL 포맷팅</td><td><kbd>Ctrl+Alt+L</kbd></td><td>⚙</td></tr>
+    <tr><td>줄 복제 / 줄 삭제</td><td><kbd>Ctrl+D</kbd> / <kbd>Ctrl+Y</kbd></td><td>⚙</td></tr>
+    <tr><td>다음 항목 선택 추가 / 마지막 선택 빼기</td><td><kbd>Alt+J</kbd> / <kbd>Alt+Shift+J</kbd></td><td>⚙</td></tr>
+    <tr><td>컬럼 선택 모드</td><td><kbd>Ctrl+Shift+I</kbd></td><td>⚙</td></tr>
+    <tr><td>설정</td><td><kbd>Ctrl+Alt+S</kbd></td><td>⚙</td></tr>
+    <tr><td>탭 전환 / 접속 전환 / 실행 기록</td><td><kbd>Ctrl+E</kbd> / <kbd>Ctrl+Shift+E</kbd> / <kbd>Ctrl+Alt+H</kbd></td><td>⚙</td></tr>
+    <tr><td>새 콘솔 탭 / 탭 닫기</td><td><kbd>Ctrl+Alt+N</kbd> / <kbd>Ctrl+F4</kbd> (보조 키 <kbd>Ctrl+Alt+W</kbd>)</td><td>⚙</td></tr>
+    <tr><td>자동 완성</td><td><kbd>Ctrl+Space</kbd></td><td></td></tr>
+    <tr><td>에디터 다시 실행</td><td><kbd>Ctrl+Shift+Z</kbd></td><td></td></tr>
+    <tr><td colspan="3"><b>결과 그리드</b> (그리드에 포커스가 있을 때)</td></tr>
+    <tr><td>복사 / 붙여넣기</td><td><kbd>Ctrl+C</kbd> / <kbd>Ctrl+V</kbd></td><td></td></tr>
+    <tr><td>셀 편집 / NULL</td><td><kbd>Enter</kbd>·<kbd>F2</kbd> / <kbd>Ctrl+Alt+N</kbd></td><td></td></tr>
+    <tr><td>행 삭제 표시</td><td><kbd>Ctrl+Y</kbd></td><td></td></tr>
+    <tr><td>되돌리기 / 다시 실행</td><td><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Shift+Z</kbd></td><td></td></tr>
+    <tr><td>행 전체 / 컬럼 전체 / 모두 선택</td><td><kbd>Shift+Space</kbd> / <kbd>Ctrl+Shift+I</kbd> / <kbd>Ctrl+A</kbd></td><td></td></tr>
+    <tr><td>선택한 행 비교 / 컬럼 이동</td><td><kbd>Ctrl+D</kbd> / <kbd>Ctrl+O</kbd></td><td></td></tr>
+    <tr><td colspan="3"><b>팔레트</b></td></tr>
+    <tr><td>오른쪽 새 창에 열기</td><td><kbd>Shift+Enter</kbd> / Shift+클릭</td><td></td></tr>
+    <tr><td>탭 닫기 / 창 닫기 (Ctrl+E 목록)</td><td><kbd>Delete</kbd> / <kbd>Shift+Delete</kbd></td><td></td></tr>
+  </tbody>
+</table></div>
+
+<!-- ============================================================ 13 -->
+<h2 id="layout">13. 좁은 화면</h2>
+<figure>
+  <img src="img/28-narrow.png" alt="너비 420px 화면: 사이드바와 오른쪽 패널이 접힌 막대로 바뀜" width="420" height="800" style="max-width:320px">
+  <figcaption>그림 29. 너비 420px. 사이드바와 오른쪽 패널은 접힌 막대가 됩니다.</figcaption>
+</figure>
+<p>창 너비가 900px 보다 좁으면 오른쪽 패널이 접히고 열면 에디터 위에 겹쳐 뜹니다. 640px 보다 좁으면 사이드바가 왼쪽 막대를 눌러 여는 서랍이 됩니다. 패널 경계선은 끌어서 크기를 바꿀 수 있습니다.</p>
+
+<!-- ============================================================ 14 -->
+<h2 id="trouble">14. 문제 해결</h2>
+<div class="table-wrap"><table>
+  <thead><tr><th>증상</th><th>확인할 것</th></tr></thead>
+  <tbody>
+    <tr><td>접속에 ⚠ 표시, 접속 실패</td><td>자격 증명 저장소에서 비밀번호를 찾지 못했습니다. 접속 편집에서 비밀번호를 다시 입력하세요.</td></tr>
+    <tr><td>원격에서 401</td><td><code>--allow-remote</code> 로 시작할 때 출력한 토큰 주소로 한 번 여세요 (쿠키 설정).</td></tr>
+    <tr><td>non-loopback 오류로 시작하지 않음</td><td><code>--host</code> 가 루프백이 아니면 <code>--allow-remote</code> 가 필요합니다.</td></tr>
+    <tr><td>Oracle 접속 오류 (DPI-1047 등)</td><td>Instant Client 폴더를 실행 파일 옆에 두거나 PATH 에 넣으세요.</td></tr>
+    <tr><td>트리·자동 완성에 새 테이블이 없음</td><td>스키마 캐시를 갱신하세요 (트리 우클릭 또는 스키마 캐시 관리).</td></tr>
+    <tr><td>그리드를 편집할 수 없음</td><td>단일 테이블 SELECT 이고 PK 컬럼이 결과에 모두 있어야 합니다. 그리드 위 안내를 보세요.</td></tr>
+    <tr><td>쿼리가 "Query timed out" 으로 끝남</td><td>설정 &gt; 쿼리 실행의 시간 제한(기본 300초)을 늘리거나 0(제한 없음)으로 바꾸세요.</td></tr>
+    <tr><td>"트랜잭션 세션을 다시 열었습니다" 경고</td><td>이전 작업이 도중에 끊겨 수동 커밋 세션을 닫았습니다. 커밋하지 않은 변경은 롤백되었습니다.</td></tr>
+    <tr><td>브라우저에서 Ctrl+F4 를 누르면 브라우저 탭이 닫힘</td><td>Chrome/Edge 는 Ctrl+F4 를 페이지보다 먼저 처리합니다. 웹 빌드에서는 <kbd>Ctrl+Alt+W</kbd> 로 탭을 닫으세요. SQL 이 든 탭이 있으면 브라우저가 나가기 전에 묻습니다. 데스크톱 앱에서는 Ctrl+F4 가 그대로 동작합니다.</td></tr>
+    <tr><td>접속 정보가 재시작 후 사라짐 (웹 빌드)</td><td><code>--persist</code> 로 실행하세요.</td></tr>
+  </tbody>
+</table></div>
+<p style="color:var(--muted);font-size:13px;margin-top:40px">스크린샷은 테스트용 PostgreSQL(dev-postgres), MySQL(stg-mysql), SQL Server(prod-mssql)와 데모 테이블 <code>doc_orders</code> 로 찍었습니다.</p>
+</main>
+</div>
+
+<dialog id="zoom" aria-label="스크린샷 크게 보기"><img alt=""></dialog>
+<script>
+  // PDF로 저장: 브라우저 인쇄 창을 연다 (대상을 'PDF로 저장'으로). 이미지가 모두 그려진 뒤에 연다
+  async function savePdf() {
+    await Promise.all([...document.images].filter((i) => i.getAttribute('src')).map((i) => (i.complete ? null : i.decode().catch(() => null))));
+    window.print();
+  }
+  // 스크린샷을 누르면 크게 본다 (Esc 또는 바깥 클릭으로 닫기)
+  const zoom = document.getElementById('zoom');
+  const zimg = zoom.querySelector('img');
+  document.querySelectorAll('figure img').forEach((img) => {
+    img.tabIndex = 0;
+    const open = () => { zimg.src = img.src; zimg.alt = img.alt; zoom.showModal(); };
+    img.addEventListener('click', open);
+    img.addEventListener('keydown', (e) => { if (e.key === 'Enter') open(); });
+  });
+  zoom.addEventListener('click', () => zoom.close());
+</script>
+</body>
+</html>

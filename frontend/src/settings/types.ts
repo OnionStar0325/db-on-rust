@@ -39,7 +39,8 @@ export type ActionId =
   | 'closeTab'
   | 'toggleColumnMode'
   | 'selectNextOccurrence'
-  | 'unselectOccurrence';
+  | 'unselectOccurrence'
+  | 'closeTabAlt';
 
 export type Keymap = Record<ActionId, string>;
 

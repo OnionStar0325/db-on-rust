@@ -35,6 +35,8 @@ export const DEFAULT_KEYMAP: Keymap = {
   toggleColumnMode: 'Ctrl+Shift+I',
   selectNextOccurrence: 'Alt+J',
   unselectOccurrence: 'Alt+Shift+J',
+  // 브라우저(웹 빌드)는 Ctrl+F4 를 브라우저 탭 닫기로 먼저 처리해 페이지에 오지 않는다: 보조 키
+  closeTabAlt: 'Ctrl+Alt+W',
 };
 
 const tpl = (abbr: string, description: string, text: string): LiveTemplate => ({

@@ -17,6 +17,7 @@ export const ACTION_IDS: ActionId[] = [
   'toggleColumnMode',
   'selectNextOccurrence',
   'unselectOccurrence',
+  'closeTabAlt',
 ];
 
 const NAMED: Record<string, string> = {
