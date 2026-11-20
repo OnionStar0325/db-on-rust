@@ -325,6 +325,8 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
 
     const provider = monaco.languages.registerCompletionItemProvider(SQL_LANGUAGE_ID, {
       provideCompletionItems: (model: any, position: any) => {
+        // 제공자는 언어 전체에 등록된다: 에디터를 나눴을 때 다른 창의 에디터 몫까지 겹쳐 내지 않도록 자기 모델만 답한다
+        if (model !== editorRef.current?.getModel()) return { suggestions: [] };
         const word = model.getWordUntilPosition(position);
         const range = {
           startLineNumber: position.lineNumber,
@@ -371,6 +373,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
     const provider = monaco.languages.registerCompletionItemProvider(SQL_LANGUAGE_ID, {
       triggerCharacters: ['.', ' '],
       provideCompletionItems: async (model: any, position: any) => {
+        if (model !== editorRef.current?.getModel()) return { suggestions: [] };
         const word = model.getWordUntilPosition(position);
         const range = {
           startLineNumber: position.lineNumber,

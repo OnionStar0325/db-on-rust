@@ -1,5 +1,6 @@
 import { DataValue, GridContext, MultiDbRun, MultiView, QueryResult, RecordField, SelectedCell, TxMode } from '../types';
 import { setStoredItem } from '../utils/clientState';
+import { PaneLayout, parseLayout } from '../app/paneLayout';
 
 /** 콘솔 탭 하나의 전체 작업 상태. 활성 탭의 실시간 값은 App 의 state 에 있고, 탭 전환 시 이 구조로 보관/복원한다. */
 export interface TabState {
@@ -42,6 +43,8 @@ export interface TabState {
   runError: RunError[] | null;
   /** 실행 표시: 실행 중/완료된 문장 위치 (에디터 왼쪽에 표시, 다음 실행에서 지운다). 저장하지 않는다 */
   runMarks: RunMark[] | null;
+  /** 다른 탭을 보는 동안 백그라운드 실행이 끝나 새 결과가 들어왔는지 (다시 열 때 결과 그리드로 전환). 저장하지 않는다 */
+  freshResult?: boolean;
 }
 
 /** 실행한 문장 하나의 표시: 문서 내 시작 오프셋과 상태 (실행 중 = 회전, 완료 = 녹색) */
@@ -124,12 +127,14 @@ interface PersistedTab {
   multiView?: MultiView;
 }
 
-/** 저장된 탭(이름/SQL/접속)을 복원. 없으면 기본 탭 하나. */
-export const loadInitialTabs = (defaultSql: string): { tabs: TabState[]; activeId: string; persisted: boolean } => {
+/** 저장된 탭(이름/SQL/접속)과 에디터 분할 배치를 복원. 없으면 기본 탭 하나 (배치가 없거나 깨졌으면 layout = null: 창 하나) */
+export const loadInitialTabs = (
+  defaultSql: string,
+): { tabs: TabState[]; activeId: string; persisted: boolean; layout: PaneLayout | null } => {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
-      const saved = JSON.parse(raw) as { tabs: PersistedTab[]; activeId: string };
+      const saved = JSON.parse(raw) as { tabs: PersistedTab[]; activeId: string; layout?: unknown };
       if (Array.isArray(saved.tabs) && saved.tabs.length > 0) {
         const tabs = saved.tabs.map((p) => ({
           ...createTab(p.name, p.sql, p.connectionId, p.kind === 'multi' ? 'multi' : 'sql'),
@@ -140,17 +145,17 @@ export const loadInitialTabs = (defaultSql: string): { tabs: TabState[]; activeI
           multiView: p.multiView === 'split' ? ('split' as const) : ('merged' as const),
         }));
         const activeId = tabs.some((t) => t.id === saved.activeId) ? saved.activeId : tabs[0].id;
-        return { tabs, activeId, persisted: true };
+        return { tabs, activeId, persisted: true, layout: parseLayout(saved.layout) };
       }
     }
   } catch {
     /* 손상된 저장값은 무시 */
   }
   const first = createTab('console', defaultSql, null);
-  return { tabs: [first], activeId: first.id, persisted: false };
+  return { tabs: [first], activeId: first.id, persisted: false, layout: null };
 };
 
-export const persistTabs = (tabs: TabState[], activeId: string) => {
+export const persistTabs = (tabs: TabState[], activeId: string, layout?: PaneLayout) => {
   try {
     const meta: PersistedTab[] = tabs.map((t) => ({
       id: t.id,
@@ -162,7 +167,9 @@ export const persistTabs = (tabs: TabState[], activeId: string) => {
       ...(t.kind === 'multi' ? { kind: t.kind, multiTargets: t.multiTargets, multiView: t.multiView } : {}),
     }));
     // 데스크톱 앱 재시작에도 남도록 서버 데이터 폴더에도 보관 (clientState)
-    setStoredItem(STORAGE_KEY, JSON.stringify({ tabs: meta, activeId }));
+    // 창이 하나면 배치는 저장하지 않는다 (이전 형식과 같게)
+    const split = layout && layout.root.kind === 'split' ? { layout } : {};
+    setStoredItem(STORAGE_KEY, JSON.stringify({ tabs: meta, activeId, ...split }));
   } catch {
     /* 저장 불가 환경에서는 메모리에서만 유지 */
   }

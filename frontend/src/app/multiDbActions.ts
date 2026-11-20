@@ -13,7 +13,7 @@ import type { TxActions } from './txActions';
 // ---- 멀티 DB 탭: 대상 DB 들에 같은 SQL 을 병렬로 실행한다 (자동 커밋, 커넥션 풀 사용)
 export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPending' | 'txRequest'>) {
   const {
-    t, message, settings, tabs, setTabs, activeTabId, isRunning, setIsRunning, abortRef, selectionRef, sqlRef,
+    t, message, settings, tabs, setTabs, activeTabId, activeTabIdRef, isRunning, startRun, endRun, selectionRef, sqlRef,
     multiTargetsOf, setTargetPickerOpen, setMultiRun, setCacheVersion, log, setMultiPending, txRequest,
   } = s;
 
@@ -76,8 +76,7 @@ export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPend
     const tabId = activeTabId;
 
     const controller = new AbortController();
-    abortRef.current = controller;
-    setIsRunning(true);
+    startRun(tabId, controller);
     type Outcome = {
       target_id: string;
       success: boolean;
@@ -165,7 +164,10 @@ export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPend
           error: r?.data ? null : r?.error ?? t('ds.errUnknown'),
         };
       });
-      setMultiRun({ sql: text, time: new Date().toLocaleTimeString(), results });
+      const run = { sql: text, time: new Date().toLocaleTimeString(), results };
+      // 다른 창/탭을 보는 중이면 결과를 탭에 넣어 두고, 다시 열 때 보여 준다
+      if (activeTabIdRef.current === tabId) setMultiRun(run);
+      else setTabs((list) => list.map((x) => (x.id === tabId ? { ...x, multiRun: run, freshResult: true } : x)));
 
       // DDL 이면 성공한 대상의 캐시를 갱신 (공용 캐시를 쓰는 대상은 그 공용 영역이 갱신된다)
       if (ddlDone.size > 0) {
@@ -181,8 +183,7 @@ export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPend
       // 사용자가 취소한 경우(AbortError)는 조용히 종료
       if ((err as { name?: string })?.name !== 'AbortError') message.error(t('app.queryFailedTitle'), String(err));
     } finally {
-      setIsRunning(false);
-      abortRef.current = null;
+      endRun(tabId);
     }
   };
 

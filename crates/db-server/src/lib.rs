@@ -431,6 +431,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
         .route("/api/autocomplete", post(complete::complete))
         .route("/api/query/execute", post(execute_query))
         .route("/api/pool/status", post(pool_status))
+        .route("/api/pool/connected", get(pool_connected))
         .route("/api/pool/close", post(pool_close))
         .route("/api/pool/disconnect", post(pool_disconnect))
         .route("/api/tx/commit", post(tx_commit))
@@ -922,6 +923,21 @@ async fn pool_status(State(state): State<AppState>, Json(req): Json<PoolRequest>
         idle_timeout_secs: cfg.idle_timeout.as_secs(),
         sessions: state.tx.find_where(|u| u == req.connection_url).len(),
     })
+}
+
+/// 저장된 접속 중 지금 DB 연결이 열려 있는 것 (풀 연결이나 수동 커밋 세션이 하나라도 있음).
+/// 사이드바가 접속 중인 커넥션의 오브젝트 트리를 함께 보여 주는 데 쓴다. 접속 ID 만 돌려준다 (URL 은 보내지 않는다)
+async fn pool_connected(State(state): State<AppState>) -> Json<Vec<String>> {
+    let profiles: Vec<(String, String)> = state.profiles.lock().unwrap().iter().map(|p| (p.id.clone(), p.connection_url.clone())).collect();
+    let ids = profiles
+        .into_iter()
+        .filter(|(_, url)| {
+            let open = state.pool.stats(url).is_some_and(|s| s.in_use + s.idle + s.fetching > 0);
+            open || !state.tx.find_where(|u| u == url).is_empty()
+        })
+        .map(|(id, _)| id)
+        .collect();
+    Json(ids)
 }
 
 #[derive(Deserialize)]

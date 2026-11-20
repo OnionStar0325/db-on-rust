@@ -6,6 +6,8 @@ import type { Settings } from '../settings';
 import type { TabState } from '../tabs/tabs';
 import type { ConnectionProfile, ConsoleEntry, DataValue, GridContext, MultiDbRun, QueryResult, SelectedCell } from '../types';
 import type { RunMode } from './helpers';
+import type { PaneLayout } from './paneLayout';
+import type { TabActions } from './tabActions';
 
 /** 서버 커서에서 읽은 청크 */
 export type FetchChunk = { rows: { values: DataValue[] }[]; done: boolean; error: string | null };
@@ -32,6 +34,13 @@ export interface AppState {
   activeTabIdRef: RefObject<string>;
   /** 접속별 탭 세트 모드 */
   perConnection: boolean;
+  /** 에디터 분할 배치 (탭 목록과 맞춘 값) */
+  layout: PaneLayout;
+  setLayout: Setter<PaneLayout>;
+  /** 마지막 렌더의 탭 동작 (확인 창을 닫은 뒤 최신 상태로 동작을 다시 실행할 때) */
+  tabActionsRef: MutableRefObject<TabActions | null>;
+  /** 실행 취소 확인을 이미 받았음 (다시 실행하는 동안만 true) */
+  runConfirmedRef: MutableRefObject<boolean>;
 
   // ---- 접속
   connections: ConnectionProfile[];
@@ -51,10 +60,14 @@ export interface AppState {
 
   // ---- 실행
   pendingRun: RefObject<{ mode: RunMode; text: string } | null>;
-  abortRef: RefObject<AbortController | null>;
   lastRun: RefObject<{ text: string; variables: Record<string, string> } | null>;
+  /** 활성 탭에서 실행 중인지 (다른 탭의 실행은 백그라운드로 계속된다) */
   isRunning: boolean;
-  setIsRunning: Setter<boolean>;
+  /** 탭의 실행 시작/끝 (탭별 취소 컨트롤러를 등록/해제) */
+  startRun: (tabId: string, controller: AbortController) => void;
+  endRun: (tabId: string) => void;
+  /** 탭에서 진행 중인 실행의 취소 컨트롤러 (없으면 null) */
+  abortOf: (tabId: string) => AbortController | null;
   setResultSeq: Setter<number>;
   multiRun: MultiDbRun | null;
   setMultiRun: Setter<MultiDbRun | null>;

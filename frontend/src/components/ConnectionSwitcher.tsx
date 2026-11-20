@@ -13,6 +13,8 @@ interface ConnectionSwitcherProps {
   /** 이 단축키를 다시 누르면 다음 항목으로 이동 */
   switchKey: string;
   onSelect: (conn: ConnectionProfile) => void;
+  /** Shift+클릭 / Shift+Enter: 그 접속의 탭을 오른쪽 새 창에 연다 */
+  onOpenInPane?: (conn: ConnectionProfile) => void;
   onDismiss: () => void;
 }
 
@@ -23,7 +25,7 @@ const levelOf = (c: ConnectionProfile) => {
 
 /** 접속 선택 팔레트 (검색, 방향키, Enter 로 접속 전환) */
 export const ConnectionSwitcher: React.FC<ConnectionSwitcherProps> = ({
-  isOpen, connections, currentId, switchKey, onSelect, onDismiss,
+  isOpen, connections, currentId, switchKey, onSelect, onDismiss, onOpenInPane,
 }) => {
   const { t } = useI18n();
   const [query, setQuery] = useState('');
@@ -62,9 +64,12 @@ export const ConnectionSwitcher: React.FC<ConnectionSwitcherProps> = ({
 
   if (!isOpen) return null;
 
-  const pick = (item?: ConnectionProfile) => {
+  const pick = (item?: ConnectionProfile, inPane = false) => {
     onDismiss();
-    if (item) onSelect(item);
+    if (item) {
+      if (inPane && onOpenInPane) onOpenInPane(item);
+      else onSelect(item);
+    }
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -90,7 +95,7 @@ export const ConnectionSwitcher: React.FC<ConnectionSwitcherProps> = ({
         break;
       case 'Enter':
         e.preventDefault();
-        pick(matches[cursor]);
+        pick(matches[cursor], e.shiftKey);
         break;
       default:
     }
@@ -119,7 +124,7 @@ export const ConnectionSwitcher: React.FC<ConnectionSwitcherProps> = ({
               <div
                 key={c.id}
                 data-idx={idx}
-                onClick={() => pick(c)}
+                onClick={(e) => pick(c, e.shiftKey)}
                 onMouseEnter={() => setCursor(idx)}
                 className={`flex items-center justify-between px-3 py-2 cursor-pointer ${idx === cursor ? 'bg-jb-accent/25' : ''}`}
               >

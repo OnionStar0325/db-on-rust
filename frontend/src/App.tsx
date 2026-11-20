@@ -1,6 +1,7 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { EditorArea } from './components/EditorArea';
+import { EditorPanes } from './components/EditorPanes';
 import { RightPanel } from './components/RightPanel';
 import { BottomPanel } from './components/BottomPanel';
 import { StatusBar } from './components/StatusBar';
@@ -11,7 +12,7 @@ import { DataSourceModal } from './components/DataSourceModal';
 import { ResizeHandle } from './components/ResizeHandle';
 import { useI18n } from './i18n';
 import { SettingsModal } from './components/SettingsModal';
-import type { SelectionInfo } from './components/Editor';
+import type { EditorDoc, SelectionInfo } from './components/Editor';
 import { ActionId, useSettings } from './settings';
 import { useMessage } from './components/MessageDialog';
 import { ConnectionProfile, QueryResult, DataValue, GridContext, ConsoleEntry, SelectedCell, MultiDbRun, MultiView, PoolStatus, ConnState, openConnectionsOf } from './types';
@@ -38,6 +39,7 @@ import { createGridActions } from './app/gridActions';
 import { GridEdits, useGridUndo } from './app/gridUndo';
 import { createTabActions } from './app/tabActions';
 import { createConnectionActions } from './app/connectionActions';
+import { PaneLayout, PaneLeaf, reconcileLayout, resizeSplit, singlePaneLayout } from './app/paneLayout';
 
 /**
  * 화면 전체를 묶는 컴포넌트. 상태(useState/useRef)와 이펙트는 여기에 두고,
@@ -52,6 +54,17 @@ export default function App() {
   const [tabs, setTabs] = useState<TabState[]>(initialTabs.tabs);
   const [activeTabId, setActiveTabId] = useState<string>(initialTabs.activeId);
   const activeTab = tabs.find((x) => x.id === activeTabId);
+  // 에디터 분할 배치. 탭 목록이 바뀌면 배치를 맞춘다 (app/paneLayout.ts 의 reconcileLayout)
+  const [rawLayout, setLayout] = useState<PaneLayout>(
+    () => initialTabs.layout ?? singlePaneLayout(initialTabs.tabs.map((x) => x.id), initialTabs.activeId),
+  );
+  const layout = useMemo(
+    () => reconcileLayout(rawLayout, tabs.map((x) => x.id), activeTabId, (id) => tabs.find((x) => x.id === id)?.lastUsed ?? 0),
+    [rawLayout, tabs, activeTabId],
+  );
+  useEffect(() => {
+    if (layout !== rawLayout) setLayout(layout);
+  }, [layout, rawLayout]);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [connSwitcherOpen, setConnSwitcherOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -84,7 +97,22 @@ export default function App() {
     gridActiveRef.current = cell;
   }, []);
   const pendingRun = useRef<{ mode: RunMode; text: string } | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
+  // 실행 중인 탭과 탭별 취소 컨트롤러. 활성 탭이 아닌 탭의 실행은 백그라운드로 계속되고 결과는 그 탭에 들어간다
+  const [runningTabs, setRunningTabs] = useState<Record<string, true>>({});
+  const runAborts = useRef(new Map<string, AbortController>());
+  const startRun = useCallback((tabId: string, controller: AbortController) => {
+    runAborts.current.set(tabId, controller);
+    setRunningTabs((prev) => ({ ...prev, [tabId]: true }));
+  }, []);
+  const endRun = useCallback((tabId: string) => {
+    runAborts.current.delete(tabId);
+    setRunningTabs((prev) => {
+      const next = { ...prev };
+      delete next[tabId];
+      return next;
+    });
+  }, []);
+  const abortOf = useCallback((tabId: string) => runAborts.current.get(tabId) ?? null, []);
   const [connections, setConnections] = useState<ConnectionProfile[]>([]);
   const [currentConnection, setCurrentConnection] = useState<ConnectionProfile | null>(null);
   // 접속 그룹 순서 (빈 그룹 포함)
@@ -94,7 +122,8 @@ export default function App() {
   const initialSql = initialTabs.tabs.find((x) => x.id === initialTabs.activeId)?.sql ?? DEFAULT_SQL;
   const { sqlRef, sql, editorDoc, handleSqlChange, replaceSql, replaceSqlRange } = useEditorSql(initialSql);
 
-  const [isRunning, setIsRunning] = useState<boolean>(false);
+  /** 활성 탭에서 실행 중인지 */
+  const isRunning = !!runningTabs[activeTabId];
   /** 실행으로 새 조회 결과를 받을 때마다 증가 (하단 패널을 결과 그리드로 전환하는 신호) */
   const [resultSeq, setResultSeq] = useState(0);
   // 멀티 DB 실행 결과 (DB 별 결과 그리드로 표시)
@@ -215,12 +244,14 @@ export default function App() {
   }, [resetGridUndo]);
 
   // ---- 이 렌더의 상태 묶음과 동작 (뒤 모듈이 앞 모듈의 동작을 쓴다: 커서 → 트랜잭션 → 멀티 DB → 실행 → 그리드 → 탭 → 접속)
+  const tabActionsRef = useRef<ReturnType<typeof createTabActions> | null>(null);
+  const runConfirmedRef = useRef(false);
   const state: AppState = {
     t, message, settings,
-    tabs, setTabs, activeTabId, setActiveTabId, tabsRef, activeTabIdRef, perConnection,
+    tabs, setTabs, activeTabId, setActiveTabId, tabsRef, activeTabIdRef, perConnection, layout, setLayout, tabActionsRef, runConfirmedRef,
     connections, setConnections, currentConnection, setCurrentConnection, currentConnRef, setConnectionGroups, multiTargetsOf,
     sqlRef, replaceSql, replaceSqlRange, selectionRef, gridActiveRef,
-    pendingRun, abortRef, lastRun, isRunning, setIsRunning, setResultSeq, multiRun, setMultiRun, log,
+    pendingRun, lastRun, isRunning, startRun, endRun, abortOf, setResultSeq, multiRun, setMultiRun, log,
     queryResult, setQueryResult, gridContext, setGridContext, fetchInfo, setFetchInfo, cursorChain, prefetched,
     dirtyCells, setDirtyCells, newRows, setNewRows, deletedRows, setDeletedRows, selectedCellData, setSelectedCellData,
     applySql, setApplySql, applyError, setApplyError, applying, setApplying, applyIdRef, pendingCount, editable, handleRevert,
@@ -233,6 +264,7 @@ export default function App() {
   const queryActions = createQueryActions({ ...state, ...cursorActions, ...txActions, ...multiDbActions });
   const gridActions = createGridActions({ ...state, ...txActions, ...queryActions });
   const tabActions = createTabActions({ ...state, ...cursorActions, ...txActions, ...queryActions });
+  tabActionsRef.current = tabActions;
   const connectionActions = createConnectionActions({ ...state, ...txActions, ...tabActions });
 
   const { requestChunk, fetchMore } = cursorActions;
@@ -241,6 +273,7 @@ export default function App() {
   const { handleFormat, handleCheckVariables, resolveRunText, handleRun, runResolved, setTabRunError, handleCancel } = queryActions;
   const { triggerApplySqlGeneration, handleConfirmApply, handleCancelApply } = gridActions;
   const { switchTab, addTab, addMultiTab, openRoutineDefinition, selectConnection, closeTabs, closeTab, renameTab, persistNow, handleTableDoubleClick } = tabActions;
+  const { focusPane, splitTab, openConnectionInNewPane, openConnectionTab } = tabActions;
   const { handleSaveDataSource, reloadConnections, saveLayout, saveCacheSchemas, handleDeleteDataSource, handleTestDataSource, disconnectConnection } = connectionActions;
 
   // 다음 청크가 남아 있으면 미리 읽어 둔다 (결과를 받은 직후, 버퍼를 쓴 직후, 탭을 다시 열었을 때).
@@ -262,7 +295,7 @@ export default function App() {
   useEffect(() => {
     const timer = setTimeout(() => persistNowRef.current(), 300);
     return () => clearTimeout(timer);
-  }, [tabs, activeTabId, sql, currentConnection]);
+  }, [tabs, activeTabId, sql, currentConnection, layout]);
   // 커넥션 풀 상태 (상태 표시줄): 접속이 바뀌거나 실행이 끝날 때 갱신.
   // 유휴 연결이 시간이 지나 닫히는 것도 보이도록 주기적으로도 다시 읽는다.
   useEffect(() => {
@@ -280,6 +313,23 @@ export default function App() {
       clearInterval(timer);
     };
   }, [currentConnection?.connection_url, isRunning, queryResult, poolTick]);
+
+  // 지금 DB 연결이 열려 있는 접속 (사이드바가 이 접속들의 오브젝트 트리를 함께 보여 준다). 현재 접속의 풀 상태와 같은 때에 다시 읽는다
+  const [connectedIds, setConnectedIds] = useState<string[]>([]);
+  useEffect(() => {
+    let alive = true;
+    const load = () =>
+      fetch('/api/pool/connected')
+        .then((r) => (r.ok ? (r.json() as Promise<string[]>) : null))
+        .then((ids) => alive && ids && setConnectedIds((prev) => (prev.join('\n') === ids.join('\n') ? prev : ids)))
+        .catch(() => undefined);
+    load();
+    const timer = setInterval(load, 10_000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [isRunning, queryResult, poolTick, poolStatus, connections]);
 
   // 접속 상태 (상태 표시줄/사이드바 인디케이터): 풀 연결이나 수동 커밋 세션이 하나라도 열려 있으면 접속됨
   const connState: ConnState = !currentConnection
@@ -393,19 +443,98 @@ export default function App() {
       multi: x.kind === 'multi',
     };
   });
-  // 탭 줄: 접속별 세트 모드에서는 현재 접속의 탭만 표시 (Ctrl+E 목록은 전체)
-  const visibleTabItems = perConnection
-    ? tabItems.filter((it) => {
-        if (it.id === activeTabId) return true;
-        return tabs.find((x) => x.id === it.id)?.connectionId === currentConnection?.id;
-      })
-    : tabItems;
+  // 탭 줄은 창마다 그린다 (renderPane): 접속별 세트 모드에서는 창의 활성 탭과 같은 접속의 탭만 표시 (Ctrl+E 목록은 전체)
   // Ctrl+E 목록: 현재 탭 → 최근 사용 순
   const switcherItems = [...tabItems].sort((p, q) => {
     if (p.id === activeTabId) return -1;
     if (q.id === activeTabId) return 1;
     return (tabs.find((x) => x.id === q.id)?.lastUsed ?? 0) - (tabs.find((x) => x.id === p.id)?.lastUsed ?? 0);
   });
+
+  // ---- 에디터 창 (분할). 포커스 창은 실시간 에디터 상태(editorDoc, 실행·트랜잭션 동작)를 쓰고,
+  // 다른 창은 그 창 활성 탭의 저장된 SQL 을 보여 준다. 다른 창을 누르거나 포커스가 가면 그 창의 탭이 활성 탭이 된다.
+  // (마우스를 누르는 순간 전환하므로 버튼·입력은 전환된 뒤의 동작으로 처리된다)
+  const paneDocs = useRef(new Map<string, EditorDoc>());
+  const docOf = (tab: { id: string; sql: string }): EditorDoc => {
+    const cached = paneDocs.current.get(tab.id);
+    if (cached && cached.text === tab.sql) return cached;
+    const doc = { text: tab.sql, rev: 0 };
+    paneDocs.current.set(tab.id, doc);
+    return doc;
+  };
+  const noop = () => undefined;
+  const renderPane = (pane: PaneLeaf) => {
+    const tab = tabs.find((x) => x.id === pane.activeTabId);
+    if (!tab) return null;
+    const focused = pane.id === layout.focusedPaneId;
+    const conn = focused ? currentConnection : connections.find((c) => c.id === tab.connectionId) ?? null;
+    // 접속별 세트 모드: 창마다 그 창의 활성 탭과 같은 접속의 탭만 탭 바에 보인다
+    const items = pane.tabIds
+      .map((id) => tabItems.find((it) => it.id === id))
+      .filter((it): it is TabItem => !!it)
+      .filter((it) => !perConnection || it.id === pane.activeTabId || tabs.find((x) => x.id === it.id)?.connectionId === conn?.id);
+    // 포커스 없는 창의 에디터 이벤트는 그 창이 활성으로 바뀐 경우에만 받는다 (창을 누른 자리로 커서가 옮겨지는 순간 등)
+    const ifActive = <A,>(fn: (a: A) => void) => (a: A) => {
+      if (activeTabIdRef.current === tab.id) fn(a);
+    };
+    return (
+      <div
+        className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
+        onMouseDownCapture={focused ? undefined : () => focusPane(pane.id)}
+        onFocusCapture={focused ? undefined : () => focusPane(pane.id)}
+      >
+        <EditorArea
+          key={pane.id}
+          doc={focused ? editorDoc : docOf(tab)}
+          onSqlChange={focused ? handleSqlChange : ifActive(handleSqlChange)}
+          currentConnection={conn}
+          tabBar={
+            <TabBar
+              tabs={items}
+              activeId={pane.activeTabId}
+              singleTab={settings.editor.singleTab}
+              switchKey={settings.keymap.switchTab}
+              onSelect={(id) => switchTab(id)}
+              onClose={closeTab}
+              onCloseMany={closeTabs}
+              onAdd={addTab}
+              onAddMulti={addMultiTab}
+              onRename={renameTab}
+              onOpenSwitcher={() => setSwitcherOpen(true)}
+              focused={focused || layout.root.kind === 'pane'}
+              onSplit={(id, side) => splitTab(id, side)}
+            />
+          }
+          // 컬럼 선택 모드(Ctrl+Shift+I)는 Monaco 가 마지막에 만든 에디터의 명령으로 실행하므로 어느 창에서 와도 받는다
+          onAction={focused ? handleAction : (a) => a === 'toggleColumnMode' && handleAction(a)}
+          onSelectionChange={
+            focused
+              ? (info) => {
+                  selectionRef.current = info;
+                }
+              : ifActive((info: SelectionInfo) => {
+                  selectionRef.current = info;
+                })
+          }
+          onCheckVariables={focused ? handleCheckVariables : noop}
+          multiTargets={tab.kind === 'multi' ? multiTargetsOf(tab) : null}
+          onEditTargets={focused ? editMultiTargets : noop}
+          multiPending={tab.kind === 'multi' ? tab.multiTxPending : undefined}
+          isRunning={!!runningTabs[tab.id]}
+          schemaName={focused ? currentSchema : null}
+          txMode={txModeOf(tab, conn)}
+          txPending={!!tab.txPending}
+          onTxModeChange={focused ? changeTxMode : noop}
+          onCommit={focused ? () => endTx('commit') : noop}
+          onRollback={focused ? () => endTx('rollback') : noop}
+          runError={tab.runError ?? null}
+          runMarks={tab.runMarks ?? null}
+          onDismissError={() => setTabRunError(tab.id, null)}
+          columnMode={columnMode}
+        />
+      </div>
+    );
+  };
 
   const isProduction = currentConnection?.environment.level === 'production';
   const dirtyCount = pendingCount;
@@ -440,6 +569,8 @@ export default function App() {
             onSelectConnection={(c) => selectConnection(c)}
             onTableDoubleClick={handleTableDoubleClick}
             onRoutineOpen={openRoutineDefinition}
+            connectedIds={connectedIds}
+            onOpenConnection={openConnectionTab}
             onAddConnection={() => setDsModal({ isOpen: true, editing: null })}
             onEditConnection={(c) => setDsModal({ isOpen: true, editing: c })}
             reloadToken={cacheVersion}
@@ -461,43 +592,7 @@ export default function App() {
         <main className="flex-1 flex flex-col min-w-0 overflow-hidden">
           {/* 중앙 상단: 쿼리 에디터 영역 */}
           <div className="flex-1 min-h-[160px] overflow-hidden flex flex-col">
-            <EditorArea
-              doc={editorDoc}
-              onSqlChange={handleSqlChange}
-              currentConnection={currentConnection}
-              tabBar={
-                <TabBar
-                  tabs={visibleTabItems}
-                  activeId={activeTabId}
-                  singleTab={settings.editor.singleTab}
-                  switchKey={settings.keymap.switchTab}
-                  onSelect={switchTab}
-                  onClose={closeTab}
-                  onCloseMany={closeTabs}
-                  onAdd={addTab}
-                  onAddMulti={addMultiTab}
-                  onRename={renameTab}
-                  onOpenSwitcher={() => setSwitcherOpen(true)}
-                />
-              }
-              onAction={handleAction}
-              onSelectionChange={(info) => { selectionRef.current = info; }}
-              onCheckVariables={handleCheckVariables}
-              multiTargets={activeTab?.kind === 'multi' ? multiTargetsOf(activeTab) : null}
-              onEditTargets={editMultiTargets}
-              multiPending={activeTab?.kind === 'multi' ? activeTab.multiTxPending : undefined}
-              isRunning={isRunning}
-              schemaName={currentSchema}
-              txMode={activeTab ? txModeOf(activeTab, currentConnection) : 'auto'}
-              txPending={!!activeTab?.txPending}
-              onTxModeChange={changeTxMode}
-              onCommit={() => endTx('commit')}
-              onRollback={() => endTx('rollback')}
-              runError={activeTab?.runError ?? null}
-              runMarks={activeTab?.runMarks ?? null}
-              onDismissError={() => setTabRunError(activeTabId, null)}
-              columnMode={columnMode}
-            />
+            <EditorPanes node={layout.root} renderPane={renderPane} onResize={(id, sizes) => setLayout(resizeSplit(layout, id, sizes))} />
           </div>
 
           {/* 중앙 하단: 추가 정보 및 데이터 그리드 (Services / Result 1) */}
@@ -624,6 +719,7 @@ export default function App() {
         onSelect={switchTab}
         onClose={closeTab}
         onDismiss={() => setSwitcherOpen(false)}
+        onOpenInPane={(id) => splitTab(id, 'right', layout.focusedPaneId)}
       />
 
       <HistoryPalette
@@ -641,6 +737,7 @@ export default function App() {
         switchKey={settings.keymap.switchConnection}
         onSelect={(c) => selectConnection(c)}
         onDismiss={() => setConnSwitcherOpen(false)}
+        onOpenInPane={openConnectionInNewPane}
       />
 
       <SchemaCacheModal

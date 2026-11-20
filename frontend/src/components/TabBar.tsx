@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ChevronDown, FileCode, Layers, ListFilter, Pencil, Plus, X } from 'lucide-react';
+import { ChevronDown, Columns2, FileCode, Layers, ListFilter, Pencil, Plus, Rows2, X } from 'lucide-react';
 import { ContextMenu, ContextMenuState } from './ContextMenu';
 import { useI18n } from '../i18n';
 
@@ -34,10 +34,15 @@ interface TabBarProps {
   onAddMulti: () => void;
   onRename: (id: string, name: string) => void;
   onOpenSwitcher: () => void;
+  /** 이 탭 바의 창에 포커스가 있는지 (에디터를 나눴을 때 포커스 없는 창의 활성 탭은 밑줄을 흐리게) */
+  focused?: boolean;
+  /** 탭을 새 창으로 옮겨 오른쪽/아래로 분할 (우클릭 메뉴) */
+  onSplit?: (id: string, side: 'right' | 'down') => void;
 }
 
 export const TabBar: React.FC<TabBarProps> = ({
   tabs, activeId, singleTab, switchKey, onSelect, onClose, onCloseMany, onAdd, onAddMulti, onRename, onOpenSwitcher,
+  focused = true, onSplit,
 }) => {
   const { t } = useI18n();
   const visible = singleTab ? tabs.filter((x) => x.id === activeId) : tabs;
@@ -64,6 +69,13 @@ export const TabBar: React.FC<TabBarProps> = ({
         { label: t('ctx.closeOthers'), disabled: others.length === 0, onSelect: () => onCloseMany(others) },
         { label: t('ctx.closeRight'), disabled: right.length === 0, onSelect: () => onCloseMany(right) },
         { label: t('ctx.closeAll'), onSelect: () => onCloseMany(tabs.map((x) => x.id)) },
+        ...(onSplit
+          ? [
+              'separator' as const,
+              { label: t('pane.splitRight'), icon: Columns2, onSelect: () => onSplit(tab.id, 'right') },
+              { label: t('pane.splitDown'), icon: Rows2, onSelect: () => onSplit(tab.id, 'down') },
+            ]
+          : []),
       ],
     });
   };
@@ -101,7 +113,7 @@ export const TabBar: React.FC<TabBarProps> = ({
               title={`${tab.connectionName}${tab.preview ? '\n' + tab.preview : ''}`}
               className={`group shrink-0 flex items-center space-x-1.5 px-3 h-full text-xs border-r border-jb-border cursor-pointer select-none ${
                 active
-                  ? 'bg-jb-bg text-jb-text font-medium border-b-2 border-b-jb-accent'
+                  ? `bg-jb-bg text-jb-text font-medium border-b-2 ${focused ? 'border-b-jb-accent' : 'border-b-jb-borderLight'}`
                   : 'text-jb-muted hover:text-jb-text hover:bg-jb-hover'
               }`}
             >

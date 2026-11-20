@@ -14,10 +14,12 @@ interface TabSwitcherProps {
   onSelect: (id: string) => void;
   onClose: (id: string) => void;
   onDismiss: () => void;
+  /** Shift+클릭 / Shift+Enter: 그 탭을 오른쪽 새 창에 연다 */
+  onOpenInPane?: (id: string) => void;
 }
 
 /** Ctrl+E: 열린 탭 목록 팝업 (검색, 방향키, Enter 로 전환, Delete 로 닫기) */
-export const TabSwitcher: React.FC<TabSwitcherProps> = ({ isOpen, tabs, activeId, switchKey, onSelect, onClose, onDismiss }) => {
+export const TabSwitcher: React.FC<TabSwitcherProps> = ({ isOpen, tabs, activeId, switchKey, onSelect, onClose, onDismiss, onOpenInPane }) => {
   const { t } = useI18n();
   const [query, setQuery] = useState('');
   const [cursor, setCursor] = useState(0);
@@ -53,8 +55,11 @@ export const TabSwitcher: React.FC<TabSwitcherProps> = ({ isOpen, tabs, activeId
 
   if (!isOpen) return null;
 
-  const pick = (item?: TabItem) => {
-    if (item) onSelect(item.id);
+  const pick = (item?: TabItem, inPane = false) => {
+    if (item) {
+      if (inPane && onOpenInPane) onOpenInPane(item.id);
+      else onSelect(item.id);
+    }
     onDismiss();
   };
 
@@ -81,7 +86,7 @@ export const TabSwitcher: React.FC<TabSwitcherProps> = ({ isOpen, tabs, activeId
         break;
       case 'Enter':
         e.preventDefault();
-        pick(matches[cursor]);
+        pick(matches[cursor], e.shiftKey);
         break;
       case 'Delete':
         if (matches[cursor] && query === '') {
@@ -116,7 +121,7 @@ export const TabSwitcher: React.FC<TabSwitcherProps> = ({ isOpen, tabs, activeId
               <div
                 key={tab.id}
                 data-idx={idx}
-                onClick={() => pick(tab)}
+                onClick={(e) => pick(tab, e.shiftKey)}
                 onMouseEnter={() => setCursor(idx)}
                 className={`flex items-center justify-between px-3 py-2 cursor-pointer ${idx === cursor ? 'bg-jb-accent/25' : ''}`}
               >

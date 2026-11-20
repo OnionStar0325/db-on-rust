@@ -1,6 +1,6 @@
 import type { RunError, RunMark } from '../tabs/tabs';
 import { cancelRun, newRunId, throwIfCancelled } from '../utils/runCancel';
-import type { DatabaseKind, QueryResult } from '../types';
+import type { DatabaseKind, GridContext, QueryResult } from '../types';
 import { dbTimeOf } from '../types';
 import { postJson } from '../utils/api';
 import { dbKindFromUrl } from '../utils/dbKind';
@@ -18,8 +18,8 @@ export function createQueryActions(
   s: AppState & Pick<CursorActions, 'closeCursor'> & Pick<TxActions, 'setTabTx'> & Pick<MultiDbActions, 'handleRunMultiDb'>,
 ) {
   const {
-    t, message, settings, tabs, setTabs, activeTabId, currentConnection, sqlRef, selectionRef, replaceSql, replaceSqlRange,
-    pendingRun, abortRef, lastRun, isRunning, setIsRunning, setResultSeq, log, setVariableModal, setCacheVersion, resetGridUndo,
+    t, message, settings, tabs, setTabs, tabsRef, activeTabId, activeTabIdRef, currentConnection, sqlRef, selectionRef, replaceSql, replaceSqlRange,
+    pendingRun, lastRun, isRunning, startRun, endRun, abortOf, setResultSeq, log, setVariableModal, setCacheVersion, resetGridUndo,
     fetchInfo, setFetchInfo, setQueryResult, setGridContext, setSelectedCellData, setDirtyCells, setNewRows, setDeletedRows,
     setApplySql, setApplyError, closeCursor, setTabTx, handleRunMultiDb,
   } = s;
@@ -175,8 +175,10 @@ export function createQueryActions(
     const txSession = runTab && txModeOf(runTab, currentConnection) === 'manual' ? runTabId : undefined;
 
     const controller = new AbortController();
-    abortRef.current = controller;
-    setIsRunning(true);
+    startRun(runTabId, controller);
+    // 결과를 받을 때 이 탭이 활성 탭이 아니면(다른 창/탭을 보는 중) 결과를 탭 상태에 넣어 두고, 다시 열 때 보여 준다
+    const isLive = () => activeTabIdRef.current === runTabId;
+    let ranLast: { text: string; variables: Record<string, string> } | null = null;
     // 새 실행: 이전 실행의 오류 표시와 실행 표시(완료 표시 포함)를 지운다
     setTabRunError(runTabId, null);
     setTabRunMarks(runTabId, null);
@@ -239,7 +241,8 @@ export function createQueryActions(
             if (lastCursor && lastCursor !== first.cursor_id) closeCursor(lastCursor);
             lastCursor = first.cursor_id ?? null;
             lastSql = statements[i];
-            lastRun.current = { text: statements[i], variables };
+            ranLast = { text: statements[i], variables };
+            if (isLive()) lastRun.current = ranLast;
             log({
               kind: 'query',
               sql: executedSql,
@@ -274,7 +277,34 @@ export function createQueryActions(
           .catch(() => undefined);
       }
 
-      if (last) {
+      if (last && !isLive()) {
+        // 백그라운드 실행: 결과를 탭에 넣어 둔다 (이전 결과의 커서는 닫는다). 그리드 편집 상태는 새 결과로 비운다
+        const result = last;
+        const prev = tabsRef.current?.find((x) => x.id === runTabId);
+        if (prev?.cursorId && prev.cursorId !== lastCursor) closeCursor(prev.cursorId);
+        setTabs((list) =>
+          list.map((x) =>
+            x.id === runTabId
+              ? {
+                  ...x,
+                  result,
+                  cursorId: lastCursor,
+                  hasMore: !!lastCursor,
+                  gridContext: null,
+                  dirtyCells: {},
+                  newRows: [],
+                  deletedRows: [],
+                  selectedCell: null,
+                  applySql: null,
+                  applyError: null,
+                  lastRun: ranLast ?? x.lastRun,
+                  freshResult: result.columns.length > 0,
+                }
+              : x,
+          ),
+        );
+        if (mode !== 'explain') loadGridContext(lastSql, runTabId);
+      } else if (last) {
         // 이전 결과의 커서는 더 이상 필요 없다
         if (fetchInfo.cursorId && fetchInfo.cursorId !== lastCursor) closeCursor(fetchInfo.cursorId);
         setFetchInfo({ cursorId: lastCursor, hasMore: !!lastCursor, loading: false });
@@ -290,7 +320,7 @@ export function createQueryActions(
         setApplySql(null);
         setApplyError(null);
         setGridContext(null);
-        if (mode !== 'explain') loadGridContext(lastSql);
+        if (mode !== 'explain') loadGridContext(lastSql, runTabId);
       }
     } catch (err) {
       // 사용자가 취소한 경우(AbortError)는 조용히 종료
@@ -301,8 +331,7 @@ export function createQueryActions(
     } finally {
       // 취소·예외로 끝난 문장의 실행 중 표시를 지운다
       settleRunning(false);
-      setIsRunning(false);
-      abortRef.current = null;
+      endRun(runTabId);
     }
   };
 
@@ -315,20 +344,25 @@ export function createQueryActions(
     setTabs((prev) => prev.map((x) => (x.id === id && x.runMarks !== runMarks ? { ...x, runMarks } : x)));
 
   // 실행 취소: 서버에 DB 쪽 취소를 요청한다 (응답이 늦으면 요청을 끊는다)
-  const handleCancel = () => cancelRun(abortRef.current);
+  const handleCancel = () => cancelRun(abortOf(activeTabId));
 
-  // 결과를 만든 SQL 이 단일 테이블 SELECT 인지, PK 는 무엇인지 서버에 문의
-  const loadGridContext = async (sqlText: string) => {
+  // 결과를 만든 SQL 이 단일 테이블 SELECT 인지, PK 는 무엇인지 서버에 문의.
+  // 응답이 왔을 때 그 탭이 활성 탭이 아니면 탭 상태에 넣어 둔다
+  const loadGridContext = async (sqlText: string, tabId: string = activeTabId) => {
     if (!currentConnection) return;
+    const put = (ctx: GridContext | null) => {
+      if (activeTabIdRef.current === tabId) setGridContext(ctx);
+      else setTabs((list) => list.map((x) => (x.id === tabId ? { ...x, gridContext: ctx } : x)));
+    };
     try {
       const res = await postJson('/api/grid/context', {
         sql: sqlText,
         kind: dbKindFromUrl(currentConnection.connection_url),
         connection_url: currentConnection.connection_url,
       });
-      if (res.ok) setGridContext(await res.json());
+      if (res.ok) put(await res.json());
     } catch {
-      setGridContext(null);
+      put(null);
     }
   };
 

@@ -206,3 +206,19 @@ async fn connection_list_never_contains_passwords() {
     let (_, list) = call(&app, "GET", "/api/connections", None).await;
     assert!(!list.to_string().contains("s3cr3t"));
 }
+
+#[tokio::test]
+async fn connected_list_shows_connections_with_open_db_connections() {
+    let (app, dir) = app("connected").await;
+    let url = sqlite_url(&dir);
+    let (_, created) = call(&app, "POST", "/api/connections", Some(json!({ "name": "lite", "level": "local", "connection_url": url }))).await;
+    let id = created["id"].as_str().unwrap().to_string();
+    let (_, before) = call(&app, "GET", "/api/pool/connected", None).await;
+    assert!(!before.as_array().unwrap().iter().any(|v| v == &json!(id)), "not connected before the first query: {before}");
+    assert_eq!(exec(&app, &url, "SELECT 1").await["success"], true);
+    let (_, after) = call(&app, "GET", "/api/pool/connected", None).await;
+    assert!(after.as_array().unwrap().iter().any(|v| v == &json!(id)), "pooled connection stays open after a query: {after}");
+    call(&app, "POST", "/api/pool/disconnect", Some(json!({ "connection_url": url }))).await;
+    let (_, gone) = call(&app, "GET", "/api/pool/connected", None).await;
+    assert!(!gone.as_array().unwrap().iter().any(|v| v == &json!(id)), "disconnected: {gone}");
+}

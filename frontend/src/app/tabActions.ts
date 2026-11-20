@@ -4,10 +4,12 @@ import type { ConnectionProfile } from '../types';
 import { postJson } from '../utils/api';
 import { dbKindFromUrl } from '../utils/dbKind';
 import type { CursorActions } from './cursorActions';
-import { topRowsQuery } from './helpers';
+import { envBadgeOf, topRowsQuery } from './helpers';
 import type { QueryActions } from './queryActions';
 import type { AppState } from './state';
 import type { TxActions } from './txActions';
+import { cancelRun } from '../utils/runCancel';
+import { SplitSide, focusedPane, paneOfTab, samePane, splitWithTab } from './paneLayout';
 
 // ---------------------------------------------------------------- 콘솔 탭
 export function createTabActions(
@@ -19,7 +21,37 @@ export function createTabActions(
     queryResult, setQueryResult, gridContext, setGridContext, fetchInfo, setFetchInfo, dirtyCells, setDirtyCells, newRows, setNewRows,
     deletedRows, setDeletedRows, selectedCellData, setSelectedCellData, applySql, setApplySql, applyError, setApplyError, pendingCount,
     setTargetPickerOpen, setCacheVersion, closeCursor, txRequest, dropSessionCursor, handleCancel, resetGridUndo,
+    layout, setLayout, setResultSeq, abortOf, activeTabIdRef, tabActionsRef, runConfirmedRef,
   } = s;
+
+  /**
+   * 같은 창에서 탭을 바꾸면 활성 탭에서 실행 중인 쿼리가 취소된다: 바꾸기 전에 확인 창으로 묻는다.
+   * 바로 진행해도 되면 true. 물어야 하면 false 를 돌려주고, 확인을 누르면 그때의 최신 상태로 동작(again)을 다시 실행한다
+   * (확인 창이 떠 있는 동안 실행이 끝나 결과가 바뀌었을 수 있으므로 이 렌더의 값으로 이어서 하지 않는다)
+   */
+  const confirmRunCancel = (willCancel: boolean, again: (a: TabActions) => unknown): boolean => {
+    if (!willCancel || !isRunning || runConfirmedRef.current) return true;
+    const tab = tabs.find((x) => x.id === activeTabId);
+    void message
+      .confirm({
+        title: t('run.cancelOnSwitchTitle'),
+        message: t('run.cancelOnSwitch', { name: tab?.name ?? '' }),
+        envs: currentConnection ? [envBadgeOf(currentConnection)] : undefined,
+        danger: true,
+        confirmLabel: t('run.cancelOnSwitchConfirm'),
+      })
+      .then((ok) => {
+        const latest = tabActionsRef.current;
+        if (!ok || !latest) return;
+        runConfirmedRef.current = true;
+        try {
+          again(latest);
+        } finally {
+          runConfirmedRef.current = false;
+        }
+      });
+    return false;
+  };
 
   // 활성 탭의 실시간 작업 상태(state)를 TabState 로 스냅샷
   const liveOf = (base: TabState): TabState => ({
@@ -63,22 +95,29 @@ export function createTabActions(
     gridActiveRef.current = tab.gridActive;
     setMultiRun(tab.multiRun);
     pendingRun.current = null;
+    // 다른 탭을 보는 동안 백그라운드 실행이 끝났으면 결과 그리드로 전환한다
+    if (tab.freshResult) setResultSeq((n) => n + 1);
   };
 
   const syncedTabs = () => tabs.map((x) => (x.id === activeTabId ? liveOf(x) : x));
 
   const mru = (list: TabState[]) => [...list].sort((x, y) => y.lastUsed - x.lastUsed)[0];
 
-  // 탭 활성화: 실행 중이면 취소(결과가 다른 탭에 섞이지 않도록), 목록/활성 탭 갱신, 상태 복원
-  const activate = (target: TabState, list: TabState[], conn?: ConnectionProfile | null) => {
-    if (isRunning) handleCancel();
-    setTabs(list.map((x) => (x.id === target.id ? { ...target, lastUsed: Date.now() } : x)));
+  // 탭 활성화: 목록/활성 탭 갱신, 상태 복원.
+  // 같은 창에서 탭을 바꾸면 실행 중인 쿼리를 취소한다 (이전과 같음). 다른 창으로 포커스를 옮기면(keepRunning) 실행은
+  // 백그라운드로 계속되고, 결과는 그 탭에 들어간다
+  const activate = (target: TabState, list: TabState[], conn?: ConnectionProfile | null, keepRunning = false) => {
+    if (isRunning && !keepRunning && samePane(layout, activeTabId, target.id)) handleCancel();
+    setTabs(list.map((x) => (x.id === target.id ? { ...target, lastUsed: Date.now(), freshResult: false } : x)));
     setActiveTabId(target.id);
+    // 리렌더 전에 들어오는 에디터 이벤트(창을 클릭한 자리의 커서 이동)가 새 활성 탭으로 가도록 바로 바꾼다
+    activeTabIdRef.current = target.id;
     loadTab(target, conn);
   };
 
-  const switchTab = (id: string) => {
+  const switchTab = (id: string, keepRunning = false) => {
     if (id === activeTabId) return;
+    if (!confirmRunCancel(!keepRunning && samePane(layout, activeTabId, id), (a) => a.switchTab(id, keepRunning))) return;
     const base = syncedTabs();
     let target = base.find((x) => x.id === id);
     if (!target) return;
@@ -86,10 +125,79 @@ export function createTabActions(
     if (!connections.some((c) => c.id === target!.connectionId) && currentConnection) {
       target = { ...target, connectionId: currentConnection.id };
     }
-    activate(target, base);
+    // 다른 창의 탭으로 바꾸는 것은 포커스 이동이다: 실행 중인 쿼리를 취소하지 않는다
+    activate(target, base, undefined, keepRunning || !samePane(layout, activeTabId, id));
+  };
+
+  /** 다른 창을 클릭/포커스: 그 창의 활성 탭으로 전환한다 (실행 중인 쿼리는 백그라운드로 계속) */
+  const focusPane = (paneId: string) => {
+    if (paneId === layout.focusedPaneId) return;
+    const pane = focusedPane({ ...layout, focusedPaneId: paneId });
+    if (pane.id === paneId) switchTab(pane.activeTabId, true);
+  };
+
+  /**
+   * 탭을 새 창으로 옮겨 기준 창의 오른쪽/아래에 연다 (기준 창 = 그 탭의 창, anchorPaneId 를 주면 그 창).
+   * 기준 창에 그 탭 하나만 있으면 기준 창에 빈 콘솔을 남긴다. 새 창의 탭이 활성 탭이 된다 (실행 중인 쿼리는 계속).
+   * extra: 아직 목록에 없는 새 탭 (접속의 탭이 없어 새로 만든 콘솔)
+   */
+  const splitTab = (tabId: string, side: SplitSide, anchorPaneId?: string, extra?: TabState) => {
+    let base = syncedTabs();
+    if (extra) base = [...base, extra];
+    let target = base.find((x) => x.id === tabId);
+    if (!target) return;
+    const anchor = focusedPane({ ...layout, focusedPaneId: anchorPaneId ?? paneOfTab(layout, tabId)?.id ?? layout.focusedPaneId });
+    const alone = anchor.tabIds.length === 1 && anchor.tabIds[0] === tabId;
+    let stay: TabState | undefined;
+    if (alone) {
+      stay = createTab(nextTabName(base), '', target.connectionId ?? currentConnection?.id ?? null);
+      base = [...base, stay];
+    }
+    setLayout(splitWithTab(layout, tabId, side, anchor.id, stay?.id).layout);
+    if (target.kind !== 'multi' && !connections.some((c) => c.id === target!.connectionId) && currentConnection) {
+      target = { ...target, connectionId: currentConnection.id };
+    }
+    if (tabId === activeTabId) setTabs(base);
+    else activate(target, base, undefined, true);
+  };
+
+  /** 접속의 탭(가장 최근 탭, 없으면 새 콘솔)을 지금 창의 오른쪽 새 창에 연다 (접속 전환 팔레트의 Shift+Enter) */
+  const openConnectionInNewPane = (conn: ConnectionProfile) => {
+    const base = syncedTabs();
+    const own = base.filter((x) => x.kind !== 'multi' && x.connectionId === conn.id);
+    if (own.length > 0) {
+      splitTab(mru(own).id, 'right', layout.focusedPaneId);
+      return;
+    }
+    const fresh = createTab(nextTabName(base), '', conn.id);
+    splitTab(fresh.id, 'right', layout.focusedPaneId, fresh);
+  };
+
+  /**
+   * 사이드바에서 접속을 클릭: 그 접속의 탭으로 전환한다.
+   * 접속별 세트 모드는 접속 선택과 같다. 탭별 모드에서는 지금 탭을 다른 접속에 묶지 않고 그 접속의 가장 최근 탭으로 전환하며,
+   * 탭이 없으면 새 콘솔을 연다
+   */
+  const openConnectionTab = (conn: ConnectionProfile) => {
+    if (perConnection) {
+      void selectConnection(conn);
+      return;
+    }
+    if (currentConnRef.current?.id === conn.id) return;
+    const base = syncedTabs();
+    const own = base.filter((x) => x.kind !== 'multi' && x.connectionId === conn.id);
+    if (own.length > 0) {
+      switchTab(mru(own).id);
+      return;
+    }
+    if (!confirmRunCancel(true, (a) => a.openConnectionTab(conn))) return;
+    const fresh = createTab(nextTabName(base), '', conn.id);
+    activate(fresh, [...base, fresh], conn);
   };
 
   const addTab = () => {
+    // 새 탭은 포커스 창(같은 창)에 열린다
+    if (!confirmRunCancel(true, (a) => a.addTab())) return;
     const base = syncedTabs();
     const fresh = createTab(nextTabName(base), '', currentConnection?.id ?? null);
     activate(fresh, [...base, fresh]);
@@ -97,6 +205,7 @@ export function createTabActions(
 
   // 멀티 DB 탭 추가: 만든 뒤 대상 DB 선택 창을 연다
   const addMultiTab = () => {
+    if (!confirmRunCancel(true, (a) => a.addMultiTab())) return;
     const base = syncedTabs();
     const fresh = createTab(nextTabName(base, 'multi'), '', currentConnection?.id ?? null, 'multi');
     activate(fresh, [...base, fresh]);
@@ -105,9 +214,11 @@ export function createTabActions(
 
   // 사이드바에서 프로시저/함수를 더블클릭: DB 에서 정의를 읽어 새 탭(이름 = 오브젝트 이름)에 연다.
   // 같은 접속에 같은 정의가 열린 탭이 있으면 그 탭으로 전환한다.
-  const openRoutineDefinition = async (r: { schema: string; name: string; is_function: boolean }) => {
-    const conn = currentConnection;
+  // onConn: 사이드바에서 현재 접속이 아닌 접속의 트리에서 열 때 (그 접속의 탭으로 연다)
+  const openRoutineDefinition = async (r: { schema: string; name: string; is_function: boolean }, onConn?: ConnectionProfile) => {
+    const conn = onConn ?? currentConnection;
     if (!conn) return;
+    if (!confirmRunCancel(true, (a) => a.openRoutineDefinition(r, onConn))) return;
     try {
       const res = await postJson('/api/schema/routine-source', { kind: dbKindFromUrl(conn.connection_url), connection_url: conn.connection_url, ...r });
       type SourceResponse = {
@@ -174,8 +285,11 @@ export function createTabActions(
       return;
     }
     if (currentConnRef.current?.id === conn.id) return;
-    currentConnRef.current = conn;
     const sameSet = base.filter((x) => x.connectionId === conn.id);
+    // 그 접속의 탭이 같은 창에 있거나 새로 만들면 지금 탭에서 실행 중인 쿼리가 취소된다
+    const next = sameSet.length > 0 ? mru(sameSet) : null;
+    if (!confirmRunCancel(!next || samePane(layout, activeTabId, next.id), (a) => a.selectConnection(conn))) return;
+    currentConnRef.current = conn;
     const target = sameSet.length > 0 ? mru(sameSet) : createTab(nextTabName(base), '', conn.id);
     activate(target, sameSet.length > 0 ? base : [...base, target], conn);
   };
@@ -185,6 +299,8 @@ export function createTabActions(
    * 탭마다 적용 전 변경·커밋하지 않은 트랜잭션을 확인하고, 거절한 탭은 남긴다.
    */
   const closeTabs = async (ids: string[]) => {
+    // 실행 중인 활성 탭을 닫으면 쿼리가 취소된다: 다른 확인보다 먼저 묻는다
+    if (!confirmRunCancel(ids.includes(activeTabId), (a) => a.closeTabs(ids))) return;
     const closing: TabState[] = [];
     for (const id of ids) {
       const target = tabs.find((x) => x.id === id);
@@ -200,6 +316,8 @@ export function createTabActions(
     if (closing.length === 0) return;
 
     for (const target of closing) {
+      // 백그라운드로 실행 중인 탭이면 실행을 취소한다 (활성 탭은 아래 전환에서 취소)
+      if (target.id !== activeTabId) cancelRun(abortOf(target.id));
       closeCursor(target.id === activeTabId ? fetchInfo.cursorId : target.cursorId);
       // 수동 커밋 세션이 있으면 닫는다 (커밋하지 않은 변경은 롤백). 세션이 없으면 서버에서 아무 일도 없다
       void txRequest('close', { session_id: target.id });
@@ -235,7 +353,11 @@ export function createTabActions(
       return;
     }
     const activeTarget = closing.find((x) => x.id === activeTabId)!;
-    activate(mru(inScope(scopeOf(activeTarget))), rest);
+    // 같은 창에 남은 탭을 먼저 고른다 (없으면 그 창은 닫히고 다른 창의 탭으로)
+    const candidates = inScope(scopeOf(activeTarget));
+    const pane = new Set(paneOfTab(layout, activeTabId)?.tabIds ?? []);
+    const samePaneTabs = candidates.filter((x) => pane.has(x.id));
+    activate(mru(samePaneTabs.length > 0 ? samePaneTabs : candidates), rest);
   };
 
   const closeTab = (id: string) => closeTabs([id]);
@@ -250,24 +372,28 @@ export function createTabActions(
         x.id === activeTabId ? { ...x, sql: sqlRef.current, connectionId: currentConnection?.id ?? x.connectionId } : x,
       ),
       activeTabId,
+      layout,
     );
 
   // 사이드바에서 테이블 더블 클릭 시 SELECT 템플릿 생성
   // 오브젝트 트리 더블클릭(Quick Query): 지금 탭의 편집 내용을 지우지 않도록 새 탭(이름 = 테이블 이름)에 연다
-  const handleTableDoubleClick = (tableName: string) => {
-    const kind = currentConnection ? dbKindFromUrl(currentConnection.connection_url) : 'sqlite';
+  // onConn: 사이드바에서 현재 접속이 아닌 접속의 트리에서 열 때 (그 접속의 탭으로 연다)
+  const handleTableDoubleClick = (tableName: string, onConn?: ConnectionProfile) => {
+    if (!confirmRunCancel(true, (a) => a.handleTableDoubleClick(tableName, onConn))) return;
+    const conn = onConn ?? currentConnection;
+    const kind = conn ? dbKindFromUrl(conn.connection_url) : 'sqlite';
     const base = syncedTabs();
     const short = tableName.split('.').pop() || tableName;
     const used = new Set(base.map((x) => x.name));
     let name = short;
     for (let i = 1; used.has(name); i++) name = `${short}_${i}`;
-    const fresh = createTab(name, `-- Quick Query: ${tableName}\n${topRowsQuery(kind, tableName)};`, currentConnection?.id ?? null);
-    activate(fresh, [...base, fresh]);
+    const fresh = createTab(name, `-- Quick Query: ${tableName}\n${topRowsQuery(kind, tableName)};`, conn?.id ?? null);
+    activate(fresh, [...base, fresh], conn);
   };
 
   return {
     liveOf, loadTab, syncedTabs, activate, switchTab, addTab, addMultiTab, openRoutineDefinition, selectConnection,
-    closeTabs, closeTab, renameTab, persistNow, handleTableDoubleClick,
+    closeTabs, closeTab, renameTab, persistNow, handleTableDoubleClick, focusPane, splitTab, openConnectionInNewPane, openConnectionTab,
   };
 }
 

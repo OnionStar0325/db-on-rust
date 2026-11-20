@@ -35,9 +35,10 @@ interface SidebarProps {
   connections: ConnectionProfile[];
   currentConnection: ConnectionProfile | null;
   onSelectConnection: (conn: ConnectionProfile) => void;
-  onTableDoubleClick: (tableName: string) => void;
-  /** 프로시저/함수 더블클릭: 정의를 새 탭에 연다 */
-  onRoutineOpen: (r: { schema: string; name: string; is_function: boolean }) => void;
+  /** 테이블 더블클릭(Quick Query). conn: 그 테이블이 있는 접속 (현재 접속이 아닌 트리에서 열면 그 접속의 탭으로) */
+  onTableDoubleClick: (tableName: string, conn?: ConnectionProfile) => void;
+  /** 프로시저/함수 더블클릭: 정의를 새 탭에 연다 (conn: 그 루틴이 있는 접속) */
+  onRoutineOpen: (r: { schema: string; name: string; is_function: boolean }, conn?: ConnectionProfile) => void;
   onAddConnection: () => void;
   onEditConnection: (conn: ConnectionProfile) => void;
   /** 스키마 캐시가 바뀌면 증가 (트리 다시 읽기) */
@@ -49,6 +50,10 @@ interface SidebarProps {
   connState?: ConnState;
   /** 현재 접속의 커넥션 끊기 */
   onDisconnect?: (conn: ConnectionProfile) => void;
+  /** DB 연결이 열려 있는 접속 ID. 현재 접속과 함께 루트 노드 목록으로 보여 준다 */
+  connectedIds?: string[];
+  /** 루트 노드(접속) 클릭: 그 접속의 탭으로 에디터를 바꾼다 */
+  onOpenConnection?: (conn: ConnectionProfile) => void;
 }
 
 /* ------------------------------------------------------------------ 스키마 트리 데이터 */
@@ -306,6 +311,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   groups,
   connState = 'none',
   onDisconnect,
+  connectedIds = [],
+  onOpenConnection,
 }) => {
   const { t } = useI18n();
   const [trees, setTrees] = useState<Record<string, TreeState>>({});
@@ -330,6 +337,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const conn = currentConnection;
   const key = conn ? cacheKeyOf(conn) : null;
   const tree = key ? trees[key] : undefined;
+  // 루트 노드: 현재 접속과 DB 연결이 열려 있는 접속 (접속 목록 순서)
+  const roots = connections.filter((c) => c.id === conn?.id || connectedIds.includes(c.id));
+  const rootsKey = roots.map(cacheKeyOf).join('\n');
 
   const post = async <T,>(path: string, body: unknown): Promise<T> => {
     const res = await postJson(path, body);
@@ -355,26 +365,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
   };
 
-  // 선택된 접속이 바뀌면(또는 접속 정보가 수정되면) 해당 접속의 트리를 불러온다. 이미 불러온 접속은 캐시를 재사용.
+  // 루트 노드의 접속이 생기거나(또는 접속 정보가 수정되면) 그 접속의 트리를 불러온다. 이미 불러온 접속은 캐시를 재사용.
   // 스키마 캐시가 바뀌면(reloadToken) 서버 캐시에서 다시 읽는다.
   useEffect(() => {
-    if (!conn) return;
-    if (!trees[cacheKeyOf(conn)]) loadTree(conn);
-    else if (reloadToken !== lastToken.current) loadTree(conn, true);
+    const reload = reloadToken !== lastToken.current;
+    for (const c of roots) {
+      if (!trees[cacheKeyOf(c)]) loadTree(c);
+      else if (reload) loadTree(c, true);
+    }
     lastToken.current = reloadToken;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, reloadToken]);
-
-  // 접속이 바뀌면 선택/오류 표시를 지운다 (노드 id 에 접속 키가 들어 있어 다른 접속에는 의미 없음)
-  useEffect(() => {
-    setSelected({});
-    setNodeErrors({});
-    anchorRef.current = null;
-  }, [key]);
+  }, [rootsKey, reloadToken]);
 
   // 새로고침: 대상 스키마를 DB 에서 다시 읽어 캐시를 갱신한 뒤 트리를 갱신
-  const refresh = async () => {
-    if (!conn || !key) return;
+  const refreshConn = async (conn: ConnectionProfile) => {
+    const key = cacheKeyOf(conn);
     setRefreshing(true);
     try {
       await post('/api/cache/refresh', { kind: dbKindFromUrl(conn.connection_url), connection_url: conn.connection_url });
@@ -386,15 +391,43 @@ export const Sidebar: React.FC<SidebarProps> = ({
       setRefreshing(false);
     }
   };
+  const refresh = () => {
+    if (conn) void refreshConn(conn);
+  };
 
-  // 접속(루트) 노드만 기본 펼침, 스키마/폴더/오브젝트는 기본 접힘
-  const rootId = key ? `${key}|root` : 'root';
-  const defaultOpen = (nodeId: string) => nodeId === rootId;
+  // 커넥션 끊기(현재 접속, 머리글 버튼): 열린 연결이 있을 때만
+  const canDisconnect = !!conn && !!onDisconnect && connState === 'connected';
+  const disconnect = () => {
+    if (conn && onDisconnect) onDisconnect(conn);
+  };
+
+  // 검색 결과: 스키마별 일치 개수 (0 이면 그 스키마는 숨김)
+  const matchCount = (sch: TreeSchema) =>
+    sch.tables.filter((x) => hit(x.name)).length +
+    (sch.routines ?? []).filter((r) => hit(r.name)).length +
+    (sch.synonyms ?? []).filter((s) => hit(s.name) || hit(`${s.target_owner}.${s.target_name}`)).length;
+  const totalMatches = q
+    ? roots.reduce((n, c) => {
+        const tr = trees[cacheKeyOf(c)];
+        return n + (tr?.status === 'ok' ? tr.schemas.reduce((m, sch) => m + matchCount(sch), 0) : 0);
+      }, 0)
+    : 0;
+  const anyLoaded = roots.some((c) => trees[cacheKeyOf(c)]?.status === 'ok');
+
+  /** 루트 노드 하나(접속)의 오브젝트 트리. 노드 id 에 접속 키가 들어 있어 펼침·선택·컬럼 상태가 접속마다 따로다 */
+  const renderTree = (conn: ConnectionProfile, rootState: ConnState) => {
+  const key = cacheKeyOf(conn);
+  const tree = trees[key];
+  const isCurrent = conn.id === currentConnection?.id;
+  const refresh = () => void refreshConn(conn);
+
+  // 현재 접속의 루트 노드만 기본 펼침, 다른 접속의 루트와 스키마/폴더/오브젝트는 기본 접힘
+  const rootId = `${key}|root`;
+  const defaultOpen = (nodeId: string) => isCurrent && nodeId === rootId;
   const toggle = (nodeId: string) => setExpanded((prev) => ({ ...prev, [nodeId]: !(prev[nodeId] ?? defaultOpen(nodeId)) }));
 
   // 테이블을 펼칠 때 컬럼을 지연 조회
   const toggleTable = (tbl: TreeTable) => {
-    if (!conn || !key) return;
     const nodeId = `${key}|tbl|${tbl.schema}|${tbl.name}`;
     const colKey = `${key}|col|${tbl.schema}|${tbl.name}`;
     toggle(nodeId);
@@ -403,7 +436,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   const loadColumns = (tbl: { schema: string; name: string }) => {
-    if (!conn || !key) return;
     const colKey = `${key}|col|${tbl.schema}|${tbl.name}`;
     setColumns((prev) => ({ ...prev, [colKey]: { status: 'loading' } }));
     post<{ columns: TreeColumn[]; error: string | null }>('/api/schema/columns', {
@@ -456,7 +488,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   const refreshObjects = async (targets: { id: string; ref: ObjRef }[]) => {
-    if (!conn || !key || targets.length === 0) return;
+    if (targets.length === 0) return;
     const ids = targets.map((t) => t.id);
     setBusyNodes((prev) => ({ ...prev, ...Object.fromEntries(ids.map((id) => [id, true])) }));
     setNodeErrors((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => !ids.includes(id))));
@@ -499,7 +531,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   /** 노드 우클릭: 선택 밖의 노드면 그 노드만 선택한다 */
   const contextSelect = (id: string, ref: ObjRef): { id: string; ref: ObjRef }[] => {
-    if (selected[id]) return Object.entries(selected).map(([i, r]) => ({ id: i, ref: r }));
+    if (selected[id]) return Object.entries(selected).filter(([i]) => i.startsWith(`${key}|`)).map(([i, r]) => ({ id: i, ref: r }));
     anchorRef.current = id;
     setSelected({ [id]: ref });
     return [{ id, ref }];
@@ -507,12 +539,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   /* ---- 우클릭 메뉴 */
   const copyText = (s: string) => navigator.clipboard?.writeText(s);
-  const refreshItem = (): MenuItem => ({ label: t('tree.refreshAll'), icon: RefreshCw, disabled: !conn || refreshing, onSelect: refresh });
+  const refreshItem = (): MenuItem => ({ label: t('tree.refreshAll'), icon: RefreshCw, disabled: refreshing, onSelect: refresh });
   /** 선택한 노드(우클릭한 노드)의 캐시만 갱신 */
   const refreshObjectItem = (targets: { id: string; ref: ObjRef }[]): MenuItem => ({
     label: targets.length > 1 ? t('tree.refreshSelected', { n: targets.length }) : t('tree.refreshObject'),
     icon: RefreshCw,
-    disabled: !conn || refreshing || targets.some((x) => busyNodes[x.id]),
+    disabled: refreshing || targets.some((x) => busyNodes[x.id]),
     onSelect: () => refreshObjects(targets),
   });
   const openMenu = (e: React.MouseEvent, title: string, items: MenuItem[]) => {
@@ -526,7 +558,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   ];
   const tableMenu = (e: React.MouseEvent, tbl: TreeTable, id: string, ref: ObjRef) =>
     openMenu(e, `${tbl.is_view ? 'VIEW' : 'TABLE'} ${tbl.schema}.${tbl.name}`, [
-      { label: t('ctx.quickQuery'), icon: Play, shortcut: t('ctx.doubleClick'), onSelect: () => onTableDoubleClick(tbl.name) },
+      { label: t('ctx.quickQuery'), icon: Play, shortcut: t('ctx.doubleClick'), onSelect: () => onTableDoubleClick(tbl.name, conn) },
       'separator',
       ...copyNameItems(tbl.schema, tbl.name),
       'separator',
@@ -539,7 +571,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         label: t('ctx.openDefinition'),
         icon: FileCode,
         shortcut: t('ctx.doubleClick'),
-        onSelect: () => onRoutineOpen({ schema: r.schema, name: r.name, is_function: r.is_function }),
+        onSelect: () => onRoutineOpen({ schema: r.schema, name: r.name, is_function: r.is_function }, conn),
       },
       'separator',
       ...copyNameItems(r.schema, r.name),
@@ -573,11 +605,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </span>
     ) : null;
   // 커넥션 끊기: 열린 연결이 있을 때만
-  const canDisconnect = !!conn && !!onDisconnect && connState === 'connected';
-  const disconnect = () => {
-    if (conn && onDisconnect) onDisconnect(conn);
-  };
-  const disconnectItem = (): MenuItem => ({ label: t('conn.disconnect'), icon: Unplug, disabled: !canDisconnect, onSelect: disconnect });
+  const disconnectItem = (): MenuItem => ({
+    label: t('conn.disconnect'),
+    icon: Unplug,
+    disabled: !onDisconnect || rootState !== 'connected',
+    onSelect: () => onDisconnect?.(conn),
+  });
 
   // 루트만 기본 펼침. 검색 중에는 일치 항목이 있는 스키마/폴더를 펼쳐 보여 준다(forced)
   const isOpen = (nodeId: string, forced = false) => (q && forced) || (expanded[nodeId] ?? defaultOpen(nodeId));
@@ -597,7 +630,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   const renderTable = (tbl: TreeTable, sch: TreeSchema) => {
-    if (!key) return null;
     const nodeId = `${key}|tbl|${tbl.schema}|${tbl.name}`;
     const colState = columns[`${key}|col|${tbl.schema}|${tbl.name}`];
     const open = !!expanded[nodeId];
@@ -607,7 +639,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div key={`${tbl.schema}.${tbl.name}`}>
         <div
           onClick={(e) => onNodeClick(e, nodeId, ref, () => toggleTable(tbl))}
-          onDoubleClick={() => onTableDoubleClick(tbl.name)}
+          onDoubleClick={() => onTableDoubleClick(tbl.name, conn)}
           onContextMenu={(e) => tableMenu(e, tbl, nodeId, ref)}
           className={`flex items-center justify-between px-1.5 py-0.5 rounded cursor-pointer group ${selClass(nodeId)}`}
         >
@@ -708,7 +740,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <div key={`${r.schema}.${r.name}`}>
                   <div
                     onClick={(e) => onNodeClick(e, nodeId, ref, () => toggle(nodeId))}
-                    onDoubleClick={() => onRoutineOpen({ schema: r.schema, name: r.name, is_function: r.is_function })}
+                    onDoubleClick={() => onRoutineOpen({ schema: r.schema, name: r.name, is_function: r.is_function }, conn)}
                     onContextMenu={(e) => routineMenu(e, r, nodeId, ref)}
                     title={`${r.is_function ? 'FUNCTION' : 'PROCEDURE'} ${r.schema}.${r.name}${r.valid ? '' : ` (${t('tree.invalid')})`}\n${t('tree.routineOpenHint')}`}
                     className={`flex items-center justify-between px-1.5 py-0.5 rounded cursor-pointer group ${selClass(nodeId)}`}
@@ -812,12 +844,124 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   };
 
-  // 검색 결과: 스키마별 일치 개수 (0 이면 그 스키마는 숨김)
-  const matchCount = (sch: TreeSchema) =>
-    sch.tables.filter((x) => hit(x.name)).length +
-    (sch.routines ?? []).filter((r) => hit(r.name)).length +
-    (sch.synonyms ?? []).filter((s) => hit(s.name) || hit(`${s.target_owner}.${s.target_name}`)).length;
-  const totalMatches = q && tree?.status === 'ok' ? tree.schemas.reduce((n, sch) => n + matchCount(sch), 0) : 0;
+  return (
+          <div key={conn.id}>
+            <div
+              onClick={() => {
+                // 다른 접속을 누르면 그 접속의 탭으로 에디터를 바꾸고 펼친다. 현재 접속은 펼치기/접기
+                if (!isCurrent && onOpenConnection) {
+                  onOpenConnection(conn);
+                  setExpanded((prev) => ({ ...prev, [rootId]: true }));
+                } else toggle(rootId);
+              }}
+              onContextMenu={(e) =>
+                onDisconnect
+                  ? openMenu(e, conn.name, [
+                      { label: t('ctx.copyName'), icon: Copy, onSelect: () => copyText(conn.name) },
+                      'separator',
+                      refreshItem(),
+                      disconnectItem(),
+                    ])
+                  : plainMenu(e, conn.name, conn.name)
+              }
+              aria-current={isCurrent ? 'true' : undefined}
+              className={`flex items-center space-x-1 px-1.5 py-1 rounded cursor-pointer text-jb-text font-semibold ${
+                isCurrent && roots.length > 1 ? 'bg-jb-accent/15 hover:bg-jb-accent/25' : 'hover:bg-jb-hover'
+              }`}
+            >
+              <span
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggle(rootId);
+                }}
+                className="shrink-0 flex"
+              >
+                {isOpen(rootId, true) ? <ChevronDown className="w-3.5 h-3.5 shrink-0 text-jb-muted" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0 text-jb-muted" />}
+              </span>
+              {/* 접속 상태를 아이콘 색으로: 연결됨 녹색, 연결 중 파랑(깜빡임), 끊김·미연결 회색 */}
+              <Server
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  rootState === 'connected'
+                    ? 'text-jb-success'
+                    : rootState === 'connecting'
+                      ? 'text-jb-accent motion-safe:animate-pulse'
+                      : 'text-jb-muted'
+                }`}
+                role="img"
+                aria-label={t(`conn.state.${rootState === 'none' ? 'disconnected' : rootState}`)}
+              />
+              <span className="truncate" title={t(`conn.state.${rootState === 'none' ? 'disconnected' : rootState}`)}>
+                {conn.name}
+              </span>
+            </div>
+
+            {isOpen(rootId, true) && (
+              <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">
+                {!tree || tree.status === 'loading' ? (
+                  <div className="flex items-center space-x-1.5 px-1.5 py-1 text-jb-muted">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>{t('tree.loading')}</span>
+                  </div>
+                ) : tree.status === 'error' ? (
+                  <div className="px-1.5 py-1 space-y-1">
+                    <div className="flex items-start space-x-1.5 text-jb-error">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      <span className="break-words">{t('tree.error', { error: tree.error })}</span>
+                    </div>
+                    <button onClick={refresh} className="px-2 py-0.5 rounded border border-jb-border text-jb-muted hover:text-jb-text hover:bg-jb-hover">
+                      {t('tree.retry')}
+                    </button>
+                  </div>
+                ) : tree.schemas.every((s) => s.tables.length === 0 && !s.routines?.length && !s.synonyms?.length) ? (
+                  <div className="px-1.5 py-1 text-jb-muted">{t('tree.empty')}</div>
+                ) : (
+                  tree.schemas.map((sch) => {
+                    const { id: schemaId, ref: schemaRef } = schemaTarget(sch);
+                    if (q && matchCount(sch) === 0) return null;
+                    visibleNodes.push({ id: schemaId, ref: schemaRef });
+                    return (
+                      <div key={sch.name}>
+                        <div
+                          onClick={(e) => onNodeClick(e, schemaId, schemaRef, () => toggle(schemaId))}
+                          onContextMenu={(e) =>
+                            plainMenu(e, `SCHEMA ${sch.name}`, sch.name, [refreshObjectItem(contextSelect(schemaId, schemaRef))])
+                          }
+                          className={`flex items-center space-x-1 px-1.5 py-0.5 rounded cursor-pointer text-jb-muted hover:text-jb-text ${selClass(schemaId)}`}
+                        >
+                          {isOpen(schemaId, true) ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
+                          <Folder className="w-3.5 h-3.5 shrink-0 text-jb-icon" />
+                          <span
+                            className="font-medium text-jb-text truncate"
+                            title={sch.loaded_at_ms ? t('tree.cachedAt', { time: new Date(sch.loaded_at_ms).toLocaleString() }) : undefined}
+                          >
+                            {sch.name}
+                          </span>
+                          {sch.error && <AlertCircle className="w-3 h-3 text-jb-error shrink-0" />}
+                          {nodeBadge(schemaId)}
+                        </div>
+                        {isOpen(schemaId) && sch.error && (
+                          <div className="ml-6 mt-0.5 text-[10px] text-jb-error break-words">{sch.error}</div>
+                        )}
+                        {isOpen(schemaId) && !sch.error && sch.tables.length === 0 && !sch.routines?.length && !sch.synonyms?.length && (
+                          <div className="ml-6 mt-0.5 text-[10px] text-jb-muted">{t('tree.noObjects')}</div>
+                        )}
+                        {isOpen(schemaId, true) && (
+                          <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">
+                            {renderFolder(`${schemaId}|tables`, t('tree.tables'), 'text-blue-400/80', sch.tables.filter((x) => !x.is_view), sch)}
+                            {renderFolder(`${schemaId}|views`, t('tree.views'), 'text-purple-400/80', sch.tables.filter((x) => x.is_view), sch)}
+                            {renderRoutines(`${schemaId}|routines`, sch.routines ?? [], sch)}
+                            {renderSynonyms(`${schemaId}|synonyms`, sch.synonyms ?? [], sch)}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </div>
+  );
+  };
 
   return (
     <aside className="w-full bg-jb-panel border-r border-jb-border flex flex-col h-full select-none text-xs">
@@ -906,7 +1050,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </button>
             )}
           </div>
-          {q && tree?.status === 'ok' && (
+          {q && anyLoaded && (
             <div className="mt-1 text-[10px] text-jb-muted">
               {totalMatches > 0 ? t('tree.searchMatches', { n: totalMatches }) : t('tree.searchNone')}
             </div>
@@ -916,106 +1060,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* 데이터베이스 객체 트리: 선택된 접속과 동기화 */}
       <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5 font-mono text-[11px] text-jb-text">
-        {conn && (
-          <div>
-            <div
-              onClick={() => toggle(rootId)}
-              onContextMenu={(e) =>
-                onDisconnect
-                  ? openMenu(e, conn.name, [
-                      { label: t('ctx.copyName'), icon: Copy, onSelect: () => copyText(conn.name) },
-                      'separator',
-                      refreshItem(),
-                      disconnectItem(),
-                    ])
-                  : plainMenu(e, conn.name, conn.name)
-              }
-              className="flex items-center space-x-1 px-1.5 py-1 hover:bg-jb-hover rounded cursor-pointer text-jb-text font-semibold"
-            >
-              {isOpen(rootId, true) ? <ChevronDown className="w-3.5 h-3.5 shrink-0 text-jb-muted" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0 text-jb-muted" />}
-              {/* 접속 상태를 아이콘 색으로: 연결됨 녹색, 연결 중 파랑(깜빡임), 끊김·미연결 회색 */}
-              <Server
-                className={`w-3.5 h-3.5 shrink-0 ${
-                  connState === 'connected'
-                    ? 'text-jb-success'
-                    : connState === 'connecting'
-                      ? 'text-jb-accent motion-safe:animate-pulse'
-                      : 'text-jb-muted'
-                }`}
-                role="img"
-                aria-label={t(`conn.state.${connState === 'none' ? 'disconnected' : connState}`)}
-              />
-              <span className="truncate" title={t(`conn.state.${connState === 'none' ? 'disconnected' : connState}`)}>
-                {conn.name}
-              </span>
-            </div>
-
-            {isOpen(rootId, true) && (
-              <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">
-                {!tree || tree.status === 'loading' ? (
-                  <div className="flex items-center space-x-1.5 px-1.5 py-1 text-jb-muted">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>{t('tree.loading')}</span>
-                  </div>
-                ) : tree.status === 'error' ? (
-                  <div className="px-1.5 py-1 space-y-1">
-                    <div className="flex items-start space-x-1.5 text-jb-error">
-                      <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                      <span className="break-words">{t('tree.error', { error: tree.error })}</span>
-                    </div>
-                    <button onClick={refresh} className="px-2 py-0.5 rounded border border-jb-border text-jb-muted hover:text-jb-text hover:bg-jb-hover">
-                      {t('tree.retry')}
-                    </button>
-                  </div>
-                ) : tree.schemas.every((s) => s.tables.length === 0 && !s.routines?.length && !s.synonyms?.length) ? (
-                  <div className="px-1.5 py-1 text-jb-muted">{t('tree.empty')}</div>
-                ) : (
-                  tree.schemas.map((sch) => {
-                    const { id: schemaId, ref: schemaRef } = schemaTarget(sch);
-                    if (q && matchCount(sch) === 0) return null;
-                    visibleNodes.push({ id: schemaId, ref: schemaRef });
-                    return (
-                      <div key={sch.name}>
-                        <div
-                          onClick={(e) => onNodeClick(e, schemaId, schemaRef, () => toggle(schemaId))}
-                          onContextMenu={(e) =>
-                            plainMenu(e, `SCHEMA ${sch.name}`, sch.name, [refreshObjectItem(contextSelect(schemaId, schemaRef))])
-                          }
-                          className={`flex items-center space-x-1 px-1.5 py-0.5 rounded cursor-pointer text-jb-muted hover:text-jb-text ${selClass(schemaId)}`}
-                        >
-                          {isOpen(schemaId, true) ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
-                          <Folder className="w-3.5 h-3.5 shrink-0 text-jb-icon" />
-                          <span
-                            className="font-medium text-jb-text truncate"
-                            title={sch.loaded_at_ms ? t('tree.cachedAt', { time: new Date(sch.loaded_at_ms).toLocaleString() }) : undefined}
-                          >
-                            {sch.name}
-                          </span>
-                          {sch.error && <AlertCircle className="w-3 h-3 text-jb-error shrink-0" />}
-                          {nodeBadge(schemaId)}
-                        </div>
-                        {isOpen(schemaId) && sch.error && (
-                          <div className="ml-6 mt-0.5 text-[10px] text-jb-error break-words">{sch.error}</div>
-                        )}
-                        {isOpen(schemaId) && !sch.error && sch.tables.length === 0 && !sch.routines?.length && !sch.synonyms?.length && (
-                          <div className="ml-6 mt-0.5 text-[10px] text-jb-muted">{t('tree.noObjects')}</div>
-                        )}
-                        {isOpen(schemaId, true) && (
-                          <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">
-                            {renderFolder(`${schemaId}|tables`, t('tree.tables'), 'text-blue-400/80', sch.tables.filter((x) => !x.is_view), sch)}
-                            {renderFolder(`${schemaId}|views`, t('tree.views'), 'text-purple-400/80', sch.tables.filter((x) => x.is_view), sch)}
-                            {renderRoutines(`${schemaId}|routines`, sch.routines ?? [], sch)}
-                            {renderSynonyms(`${schemaId}|synonyms`, sch.synonyms ?? [], sch)}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-            )}
-          </div>
-        )}
+        {roots.map((c) => renderTree(c, c.id === conn?.id ? connState : 'connected'))}
       </div>
 
       {treeMenu && <ContextMenu {...treeMenu} onClose={() => setTreeMenu(null)} />}
