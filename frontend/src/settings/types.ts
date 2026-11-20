@@ -37,7 +37,9 @@ export type ActionId =
   | 'queryHistory'
   | 'newTab'
   | 'closeTab'
-  | 'toggleColumnMode';
+  | 'toggleColumnMode'
+  | 'selectNextOccurrence'
+  | 'unselectOccurrence';
 
 export type Keymap = Record<ActionId, string>;
 
@@ -56,6 +58,10 @@ export interface EditorOptions {
    *  ast: sqlparser 로 구문 분석해 정규화한 뒤 줄 배치 (분석 실패·줄 주석 있는 문장은 layout 으로 처리)
    */
   formatMode: 'layout' | 'ast';
+  /** 사이드바: 접속을 고르면 그 접속의 오브젝트 트리를 펼친다 (없으면 true) */
+  treeAutoExpand?: boolean;
+  /** 사이드바: 접속을 고르면 다른 접속의 트리를 접어 활성 데이터베이스의 트리만 펼쳐 둔다 (없으면 false) */
+  treeActiveOnly?: boolean;
 }
 
 export interface Settings {

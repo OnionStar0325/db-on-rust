@@ -180,6 +180,41 @@ export const splitWithTab = (
   return { layout: { root, focusedPaneId: fresh.id }, newPaneId: fresh.id };
 };
 
+/**
+ * 창을 닫고 그 창의 탭을 이웃 창(같은 가지의 바로 앞 창, 맨 앞이면 바로 뒤 창)으로 옮긴다. 탭은 닫지 않는다.
+ * 닫는 창에 포커스가 있었으면 이웃 창이 포커스를 받고 같은 탭을 계속 보여 준다 (활성 탭이 바뀌지 않는다).
+ * 창이 하나뿐이거나 없는 창이면 그대로 돌려준다.
+ */
+export const closePane = (layout: PaneLayout, paneId: string): PaneLayout => {
+  const closing = panesOf(layout.root).find((p) => p.id === paneId);
+  if (!closing || layout.root.kind === 'pane') return layout;
+  // 이웃: 같은 부모 가지에서 앞 형제(의 마지막 창), 없으면 뒤 형제(의 첫 창)
+  const findNeighbor = (node: PaneNode): PaneLeaf | null => {
+    if (node.kind === 'pane') return null;
+    const i = node.children.findIndex((c) => c.kind === 'pane' && c.id === paneId);
+    if (i >= 0) {
+      const prev = node.children[i - 1];
+      if (prev) return panesOf(prev)[panesOf(prev).length - 1];
+      return panesOf(node.children[i + 1])[0];
+    }
+    for (const c of node.children) {
+      const n = findNeighbor(c);
+      if (n) return n;
+    }
+    return null;
+  };
+  const neighbor = findNeighbor(layout.root);
+  if (!neighbor) return layout;
+  const wasFocused = layout.focusedPaneId === paneId;
+  const removed = mapNode(layout.root, (p) => {
+    if (p.id === paneId) return null;
+    if (p.id !== neighbor.id) return p;
+    return { ...p, tabIds: [...p.tabIds, ...closing.tabIds], activeTabId: wasFocused ? closing.activeTabId : p.activeTabId };
+  });
+  if (!removed) return layout;
+  return { root: flatten(removed), focusedPaneId: wasFocused ? neighbor.id : layout.focusedPaneId };
+};
+
 /** 가지의 자식 비율을 바꾼다 */
 export const resizeSplit = (layout: PaneLayout, splitId: string, sizes: number[]): PaneLayout => {
   const walk = (node: PaneNode): PaneNode =>

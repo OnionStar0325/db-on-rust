@@ -1116,6 +1116,7 @@ mod tests {
             pool_max: None,
             pool_idle_secs: None,
             manual_commit: false,
+            warn_nolock: false,
         }
     }
 

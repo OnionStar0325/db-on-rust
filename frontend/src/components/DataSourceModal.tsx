@@ -26,6 +26,8 @@ export interface DataSourceInput {
   pool_idle_secs: number | null;
   /** 기본 트랜잭션 모드: true 면 수동 커밋 */
   manual_commit: boolean;
+  /** SQL Server: SELECT 에 WITH (NOLOCK) 이 없으면 경고 */
+  warn_nolock: boolean;
   /** 그룹 이름 (빈 문자열이면 미분류) */
   group: string;
 }
@@ -79,6 +81,8 @@ interface FormState {
   poolIdleMin: string;
   /** 기본 트랜잭션 모드: true 면 수동 커밋 */
   manualCommit: boolean;
+  /** SQL Server: SELECT 에 WITH (NOLOCK) 이 없으면 경고 */
+  warnNolock: boolean;
   group: string;
   /** Oracle 접속 정보 입력 방법: Connection String(호스트/포트/서비스) 또는 TNS(tnsnames.ora 위치 + 별칭) */
   oracleMethod: 'connstr' | 'tns';
@@ -110,6 +114,7 @@ const emptyForm = (type: DbType = 'postgres'): FormState => ({
   poolMax: '',
   poolIdleMin: '',
   manualCommit: false,
+  warnNolock: false,
   group: '',
   oracleMethod: 'connstr',
   tnsAdmin: '',
@@ -206,6 +211,7 @@ const formFromProfile = (p: ConnectionProfile): FormState => {
     poolMax: p.pool_max ? String(p.pool_max) : '',
     poolIdleMin: p.pool_idle_secs ? String(Math.round(p.pool_idle_secs / 60)) : '',
     manualCommit: !!p.manual_commit,
+    warnNolock: !!p.warn_nolock,
     group: p.group ?? '',
   };
 };
@@ -294,6 +300,8 @@ export const DataSourceModal: React.FC<Props> = ({
 
   const url = buildUrl(form);
   const typeInfo = DB_TYPES.find((t) => t.kind === form.type)!;
+  /** URL 로 입력하면 URL 의 DB 종류 */
+  const effectiveType = form.mode === 'url' ? detectType(url) : form.type;
 
   const oracleTns = form.mode === 'fields' && form.type === 'oracle' && form.oracleMethod === 'tns';
 
@@ -307,6 +315,8 @@ export const DataSourceModal: React.FC<Props> = ({
     pool_max: parseInt(form.poolMax, 10) > 0 ? Math.min(parseInt(form.poolMax, 10), 50) : null,
     pool_idle_secs: parseFloat(form.poolIdleMin) > 0 ? Math.round(parseFloat(form.poolIdleMin) * 60) : null,
     manual_commit: form.manualCommit,
+    // SQL Server 가 아니면 저장하지 않는다
+    warn_nolock: effectiveType === 'mssql' && form.warnNolock,
     group: form.group.trim(),
   });
 
@@ -349,7 +359,7 @@ export const DataSourceModal: React.FC<Props> = ({
 
   const handleDuplicate = async (p: ConnectionProfile) => {
     const res = await onSave(
-      { name: `${p.name} ${t('ds.copySuffix')}`, level: typeof p.environment.level === 'string' ? p.environment.level : p.environment.level.custom, connection_url: p.connection_url, read_only: p.read_only, cache_schemas: p.cache_schemas ?? [], group: p.group ?? '', shared_cache: p.shared_cache ?? '', pool_max: p.pool_max ?? null, pool_idle_secs: p.pool_idle_secs ?? null, manual_commit: !!p.manual_commit },
+      { name: `${p.name} ${t('ds.copySuffix')}`, level: typeof p.environment.level === 'string' ? p.environment.level : p.environment.level.custom, connection_url: p.connection_url, read_only: p.read_only, cache_schemas: p.cache_schemas ?? [], group: p.group ?? '', shared_cache: p.shared_cache ?? '', pool_max: p.pool_max ?? null, pool_idle_secs: p.pool_idle_secs ?? null, manual_commit: !!p.manual_commit, warn_nolock: !!p.warn_nolock },
       null,
     );
     if (typeof res !== 'string') select(res);
@@ -803,6 +813,15 @@ export const DataSourceModal: React.FC<Props> = ({
                   </div>
                   <p className="mt-1 text-[10px] text-jb-muted leading-relaxed">{t('ds.txModeHint')}</p>
                 </div>
+                {effectiveType === 'mssql' && (
+                  <div>
+                    <label className="flex items-center space-x-1.5 cursor-pointer">
+                      <input type="checkbox" checked={form.warnNolock} onChange={(e) => set('warnNolock', e.target.checked)} />
+                      <span>{t('ds.warnNolock')}</span>
+                    </label>
+                    <p className="mt-1 text-[10px] text-jb-muted leading-relaxed">{t('ds.warnNolockHint')}</p>
+                  </div>
+                )}
                 <div className="flex items-center justify-between">
                   <div className="flex items-center space-x-1.5">
                     <span className="text-[10px] text-jb-muted uppercase tracking-wider mr-1">{t('ds.environment')}</span>

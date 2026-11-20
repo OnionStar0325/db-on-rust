@@ -202,6 +202,7 @@ fn build_export(state: &AppState, include_passwords: bool) -> serde_json::Value 
                 "pool_max": p.pool_max,
                 "pool_idle_secs": p.pool_idle_secs,
                 "manual_commit": p.manual_commit,
+                "warn_nolock": p.warn_nolock,
             })
         })
         .collect();

@@ -3,6 +3,7 @@
 //! 1) sqlparser 로 구문 오류(위치에 맞지 않는 키워드 등)를 탐지
 //! 2) 구문 오류가 있으면 키워드 오타("FORM" → FROM)를 별도 탐지
 //! 3) 구문이 정상이면 스키마(테이블/컬럼) 존재 여부를 검증
+//! 4) (선택) SQL Server: SELECT 의 테이블에 `WITH (NOLOCK)` 이 없으면 경고 (노란 구불선)
 
 use serde::Serialize;
 use sqlparser::ast::{
@@ -29,6 +30,16 @@ pub struct Marker {
     /// exclusive
     pub end_col: u64,
     pub message: String,
+    /// "warning" 이면 경고(노란 구불선). 없으면 오류
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub severity: Option<&'static str>,
+}
+
+/// 기본 검사(구문/스키마) 외에 켜는 검사
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Checks {
+    /// SQL Server: SELECT 의 테이블에 WITH (NOLOCK) 이 없으면 경고
+    pub nolock: bool,
 }
 
 const KEYWORDS: &[&str] = &[
@@ -48,6 +59,10 @@ pub fn dialect_for(kind: DatabaseKind) -> Box<dyn Dialect> {
 }
 
 pub fn validate(sql: &str, kind: DatabaseKind, schema: Option<&Schema>) -> Vec<Marker> {
+    validate_with(sql, kind, schema, Checks::default())
+}
+
+pub fn validate_with(sql: &str, kind: DatabaseKind, schema: Option<&Schema>, checks: Checks) -> Vec<Marker> {
     if sql.trim().is_empty() {
         return vec![];
     }
@@ -58,12 +73,102 @@ pub fn validate(sql: &str, kind: DatabaseKind, schema: Option<&Schema>) -> Vec<M
     let dialect = dialect_for(kind);
 
     match Parser::parse_sql(dialect.as_ref(), sql) {
-        Ok(statements) => match schema {
-            Some(schema) => check_schema(&statements, schema, kind),
-            None => vec![],
-        },
+        Ok(statements) => {
+            let mut markers = match schema {
+                Some(schema) => check_schema(&statements, schema, kind),
+                None => vec![],
+            };
+            if checks.nolock && kind == DatabaseKind::Mssql {
+                markers.extend(nolock_markers(&statements));
+            }
+            markers
+        }
         Err(err) => syntax_markers(sql, dialect.as_ref(), &err.to_string(), schema),
     }
+}
+
+// ---------------------------------------------------------------- SQL Server NOLOCK 경고
+
+/// NOLOCK 과 같은 효과의 힌트 (READUNCOMMITTED 는 NOLOCK 과 같다)
+const NOLOCK_HINTS: &[&str] = &["nolock", "readuncommitted"];
+
+/// SELECT(서브쿼리·CTE 본문·INSERT ... SELECT 의 원본 포함) 안의 테이블 참조마다 NOLOCK 힌트가 있는지 본다.
+/// CTE 이름, 테이블 변수(@t), 임시 테이블(#t), 파생 테이블·테이블 함수는 건너뛴다. INSERT/UPDATE/DELETE 의 대상은 보지 않는다.
+#[derive(Default)]
+struct NolockCheck {
+    /// 지금 SELECT(쿼리) 안인지 (중첩 깊이)
+    depth: usize,
+    ctes: HashSet<String>,
+    found: Vec<ObjectName>,
+}
+
+impl Visitor for NolockCheck {
+    type Break = ();
+
+    fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+        self.depth += 1;
+        if let Some(with) = &query.with {
+            for cte in &with.cte_tables {
+                self.ctes.insert(cte.alias.name.value.to_lowercase());
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn post_visit_query(&mut self, _query: &Query) -> ControlFlow<()> {
+        self.depth -= 1;
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_table_factor(&mut self, tf: &TableFactor) -> ControlFlow<()> {
+        let TableFactor::Table { name, with_hints, args, .. } = tf else { return ControlFlow::Continue(()) };
+        if self.depth == 0 {
+            return ControlFlow::Continue(());
+        }
+        let Some(id) = last_ident(name) else { return ControlFlow::Continue(()) };
+        let lower = id.value.to_lowercase();
+        if lower.starts_with('#') || lower.starts_with('@') || (name.0.len() == 1 && self.ctes.contains(&lower)) {
+            return ControlFlow::Continue(());
+        }
+        let is_hint = |e: &Expr| matches!(e, Expr::Identifier(h) if NOLOCK_HINTS.contains(&h.value.to_lowercase().as_str()));
+        // `t WITH (NOLOCK)` 또는 예전 문법 `t (NOLOCK)`
+        let hinted = with_hints.iter().any(is_hint)
+            || args.as_ref().is_some_and(|a| {
+                a.args.iter().any(|arg| {
+                    matches!(arg, sqlparser::ast::FunctionArg::Unnamed(sqlparser::ast::FunctionArgExpr::Expr(e)) if is_hint(e))
+                })
+            });
+        // 진짜 테이블 함수(인자가 힌트가 아닌 것)는 건너뛴다
+        let table_function = args.as_ref().is_some_and(|a| !a.args.is_empty()) && !hinted;
+        if !hinted && !table_function {
+            self.found.push(name.clone());
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+fn nolock_markers(statements: &[Statement]) -> Vec<Marker> {
+    let mut markers = Vec::new();
+    for stmt in statements {
+        let mut c = NolockCheck::default();
+        let _ = stmt.visit(&mut c);
+        for name in &c.found {
+            let (Some(first), Some(last)) = (name.0.first().and_then(|p| p.as_ident()), last_ident(name)) else { continue };
+            if first.span.start.line == 0 {
+                continue;
+            }
+            // 한 줄에 있으면 schema.table 전체에, 아니면 테이블 이름에 표시
+            let start = if first.span.start.line == last.span.start.line { first.span.start.column } else { last.span.start.column };
+            markers.push(Marker {
+                line: last.span.start.line,
+                start_col: start,
+                end_col: last.span.end.column,
+                message: format!("SELECT reads '{name}' without WITH (NOLOCK)"),
+                severity: Some("warning"),
+            });
+        }
+    }
+    markers
 }
 
 /// 어느 줄이든 PL/SQL 단위 정의(`CREATE ... PROCEDURE` 등)나 `DECLARE` / `BEGIN` 블록으로 시작하는지
@@ -98,7 +203,7 @@ fn syntax_markers(
         .next()
         .unwrap_or(err_msg)
         .to_string();
-    vec![Marker { line, start_col: start, end_col: end, message }]
+    vec![Marker { line, start_col: start, end_col: end, message, severity: None }]
 }
 
 fn parse_location(msg: &str) -> Option<(u64, u64)> {
@@ -163,6 +268,7 @@ fn keyword_typos(sql: &str, dialect: &dyn Dialect, schema: Option<&Schema>) -> V
                             start_col: tok.span.start.column,
                             end_col: tok.span.end.column,
                             message: format!("Unknown keyword '{}'. Did you mean {}?", w.value, kw),
+                            severity: None,
                         });
                     }
                 }
@@ -344,6 +450,7 @@ fn marker_for(id: &Ident, message: String) -> Option<Marker> {
         start_col: s.start.column,
         end_col: s.end.column,
         message,
+        severity: None,
     })
 }
 
@@ -464,6 +571,41 @@ mod tests {
             .into_iter()
             .map(|m| m.message)
             .collect()
+    }
+
+    fn nolock(sql: &str) -> Vec<String> {
+        validate_with(sql, DatabaseKind::Mssql, None, Checks { nolock: true })
+            .into_iter()
+            .map(|m| {
+                assert_eq!(m.severity, Some("warning"));
+                sql.lines().nth(m.line as usize - 1).unwrap().chars().skip(m.start_col as usize - 1).take((m.end_col - m.start_col) as usize).collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn nolock_warns_for_each_table_without_the_hint() {
+        assert_eq!(nolock("SELECT * FROM dbo.users u JOIN orders o WITH (NOLOCK) ON o.uid = u.id"), ["dbo.users"]);
+        assert!(nolock("SELECT * FROM users WITH (NOLOCK)").is_empty());
+        assert!(nolock("SELECT * FROM users WITH (READUNCOMMITTED, INDEX(ix))").is_empty());
+        assert!(nolock("SELECT * FROM users (NOLOCK)").is_empty(), "legacy hint syntax");
+        // 서브쿼리, CTE 본문, INSERT ... SELECT 의 원본도 본다
+        assert_eq!(nolock("SELECT * FROM a WITH (NOLOCK) WHERE id IN (SELECT id FROM b)"), ["b"]);
+        assert_eq!(nolock("WITH c AS (SELECT * FROM t) SELECT * FROM c"), ["t"]);
+        assert_eq!(nolock("INSERT INTO x SELECT * FROM y"), ["y"]);
+    }
+
+    #[test]
+    fn nolock_skips_temp_tables_variables_targets_and_other_kinds() {
+        assert!(nolock("SELECT * FROM #tmp").is_empty());
+        assert!(nolock("SELECT * FROM @t").is_empty());
+        assert!(nolock("UPDATE t SET a = 1 WHERE id = 2").is_empty());
+        assert!(nolock("DELETE FROM t WHERE id = 2").is_empty());
+        assert!(nolock("INSERT INTO t (a) VALUES (1)").is_empty());
+        assert!(nolock("SELECT 1").is_empty());
+        // 옵션이 꺼져 있거나 SQL Server 가 아니면 검사하지 않는다
+        assert!(validate("SELECT * FROM users", DatabaseKind::Mssql, None).is_empty());
+        assert!(validate_with("SELECT * FROM users", DatabaseKind::Postgres, None, Checks { nolock: true }).is_empty());
     }
 
     #[test]

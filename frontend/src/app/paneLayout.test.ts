@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PaneLayout, focusedPane, paneOfTab, panesOf, parseLayout, reconcileLayout, samePane, singlePaneLayout, splitWithTab } from './paneLayout';
+import { PaneLayout, closePane, focusedPane, paneOfTab, panesOf, parseLayout, reconcileLayout, samePane, singlePaneLayout, splitWithTab } from './paneLayout';
 
 const ids = (l: PaneLayout) => panesOf(l.root).map((p) => p.tabIds);
 
@@ -90,5 +90,31 @@ describe('parseLayout', () => {
       { kind: 'pane', id: 'p2', tabIds: ['a'], activeTabId: 'a' },
     ] }, focusedPaneId: 'p1' };
     expect(parseLayout(dup)).toBeNull();
+  });
+});
+
+describe('closePane', () => {
+  it('moves the tabs to the previous pane and keeps the active tab when the closed pane was focused', () => {
+    const base = singlePaneLayout(['a', 'b', 'c'], 'a');
+    const two = splitWithTab(base, 'b', 'right', base.focusedPaneId).layout; // [a, c] | [b] (b 포커스)
+    const closed = closePane(two, paneOfTab(two, 'b')!.id);
+    expect(closed.root.kind).toBe('pane');
+    expect(ids(closed)).toEqual([['a', 'c', 'b']]);
+    expect(focusedPane(closed).activeTabId).toBe('b');
+  });
+
+  it('uses the next pane for the first pane and keeps focus elsewhere', () => {
+    const base = singlePaneLayout(['a', 'b', 'c'], 'a');
+    const two = splitWithTab(base, 'b', 'right', base.focusedPaneId).layout;
+    const three = splitWithTab(two, 'c', 'down', paneOfTab(two, 'b')!.id).layout; // [a] | ([b] / [c]) (c 포커스)
+    const closed = closePane(three, paneOfTab(three, 'a')!.id);
+    expect(ids(closed)).toEqual([['b', 'a'], ['c']]);
+    expect(focusedPane(closed).tabIds).toEqual(['c']);
+    expect(paneOfTab(closed, 'a')!.activeTabId).toBe('b');
+  });
+
+  it('does nothing for a single pane', () => {
+    const base = singlePaneLayout(['a'], 'a');
+    expect(closePane(base, base.focusedPaneId)).toBe(base);
   });
 });

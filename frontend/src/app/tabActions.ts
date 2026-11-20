@@ -9,7 +9,7 @@ import type { QueryActions } from './queryActions';
 import type { AppState } from './state';
 import type { TxActions } from './txActions';
 import { cancelRun } from '../utils/runCancel';
-import { SplitSide, focusedPane, paneOfTab, samePane, splitWithTab } from './paneLayout';
+import { SplitSide, closePane, focusedPane, paneOfTab, samePane, splitWithTab } from './paneLayout';
 
 // ---------------------------------------------------------------- 콘솔 탭
 export function createTabActions(
@@ -159,6 +159,14 @@ export function createTabActions(
     }
     if (tabId === activeTabId) setTabs(base);
     else activate(target, base, undefined, true);
+  };
+
+  /**
+   * 탭이 있는 창을 닫는다. 그 창의 탭은 닫지 않고 이웃 창으로 옮긴다 (활성 탭이 바뀌지 않으므로 실행 중인 쿼리도 계속된다)
+   */
+  const closePaneOf = (tabId: string) => {
+    const pane = paneOfTab(layout, tabId);
+    if (pane) setLayout(closePane(layout, pane.id));
   };
 
   /** 접속의 탭(가장 최근 탭, 없으면 새 콘솔)을 지금 창의 오른쪽 새 창에 연다 (접속 전환 팔레트의 Shift+Enter) */
@@ -394,6 +402,7 @@ export function createTabActions(
   return {
     liveOf, loadTab, syncedTabs, activate, switchTab, addTab, addMultiTab, openRoutineDefinition, selectConnection,
     closeTabs, closeTab, renameTab, persistNow, handleTableDoubleClick, focusPane, splitTab, openConnectionInNewPane, openConnectionTab,
+    closePaneOf,
   };
 }
 

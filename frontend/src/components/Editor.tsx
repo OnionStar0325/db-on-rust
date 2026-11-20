@@ -5,6 +5,7 @@ import { dbKindFromUrl } from '../utils/dbKind';
 import { useI18n } from '../i18n';
 import { ActionId, useSettings } from '../settings';
 import { ACTION_IDS, parseKeybinding } from '../settings/keymap';
+import { releaseConflictingMonacoKeys } from '../utils/monacoKeys';
 import { toMonacoSnippet } from '../settings/liveTemplate';
 import { registerSqlLanguage, SQL_LANGUAGE_ID } from './sqlLanguage';
 import { splitOptionsFor, statementAtOffset } from '../utils/sqlStatements';
@@ -60,6 +61,8 @@ interface SqlEditorProps {
   primaryColor?: string;
   /** 구문/스키마 검사에 사용할 접속 URL */
   connectionUrl?: string;
+  /** 바뀌면 다시 검사한다 (접속의 검사 옵션 등) */
+  validateKey?: string;
   /** 단축키/메뉴 액션 */
   onAction: (action: ActionId) => void;
   onSelectionChange: (info: SelectionInfo) => void;
@@ -76,6 +79,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
   onChange,
   primaryColor,
   connectionUrl,
+  validateKey,
   onAction,
   onSelectionChange,
   errorMarks = null,
@@ -130,13 +134,14 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
           controller.signal,
         );
         if (!res.ok) return;
-        const data: { markers: { line: number; start_col: number; end_col: number; message: string }[] } =
+        const data: { markers: { line: number; start_col: number; end_col: number; message: string; severity?: 'warning' }[] } =
           await res.json();
         monaco.editor.setModelMarkers(
           model,
           'sql-validator',
           data.markers.map((m) => ({
-            severity: monaco.MarkerSeverity.Error, // 붉은 구불선
+            // 붉은 구불선 (경고는 노란 구불선: SQL Server NOLOCK 검사)
+            severity: m.severity === 'warning' ? monaco.MarkerSeverity.Warning : monaco.MarkerSeverity.Error,
             message: m.message,
             startLineNumber: m.line,
             startColumn: m.start_col,
@@ -156,7 +161,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
   useEffect(() => {
     if (!ready) return;
     scheduleValidateRef.current();
-  }, [connectionUrl, ready]);
+  }, [connectionUrl, validateKey, ready]);
 
   useEffect(() => () => cancelValidate(), []);
 
@@ -297,10 +302,23 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
     const editor = editorRef.current;
     const disposables: { dispose: () => void }[] = [];
 
+    // 앱 단축키와 겹치는 Monaco 기본 단축키는 해제한다 (앱 동작만 실행되도록)
+    releaseConflictingMonacoKeys(monaco, editor, settings.keymap);
+
     const builtin: Partial<Record<ActionId, () => void>> = {
       duplicateLine: () => editor.trigger('keymap', 'editor.action.copyLinesDownAction', null),
       deleteLine: () => editor.trigger('keymap', 'editor.action.deleteLines', null),
       toggleColumnMode: () => onActionRef.current('toggleColumnMode'),
+      // 다음 같은 단어/선택 영역을 선택에 추가 (멀티 커서)
+      selectNextOccurrence: () => editor.trigger('keymap', 'editor.action.addSelectionToNextFindMatch', null),
+      // 마지막으로 추가한 선택을 뺀다 (하나만 남으면 그대로)
+      unselectOccurrence: () => {
+        const sels = editor.getSelections() ?? [];
+        if (sels.length < 2) return;
+        const rest = sels.slice(0, -1);
+        editor.setSelections(rest);
+        editor.revealRange(rest[rest.length - 1]);
+      },
     };
 
     for (const id of ACTION_IDS) {
@@ -475,6 +493,8 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
         'editorLineNumber.activeForeground': '#A1A3AB',
         'editor.lineHighlightBackground': '#26282E',
         'editor.selectionBackground': '#214283',
+        // NOLOCK 경고 구불선: 경고 색 토큰 (DESIGN.md color.warning)
+        'editorWarning.foreground': '#f78a2e',
       },
     });
   };
@@ -507,7 +527,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
 
   return (
     <div
-      className="relative flex-1 h-full w-full border-t border-jb-border overflow-hidden"
+      className="sql-editor-host relative flex-1 h-full w-full border-t border-jb-border overflow-hidden"
       style={{
         // 접속 환경 색의 안쪽 빛 (접속이 없으면 없음). 색은 상위가 환경 토큰에서 넘긴다
         boxShadow: primaryColor ? `inset 0 2px 8px -2px ${primaryColor}40` : undefined,

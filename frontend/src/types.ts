@@ -28,6 +28,8 @@ export interface ConnectionProfile {
   pool_idle_secs?: number | null;
   /** 기본 트랜잭션 모드: true 면 수동 커밋 (없으면 자동 커밋) */
   manual_commit?: boolean;
+  /** SQL Server: SELECT 의 테이블에 WITH (NOLOCK) 이 없으면 에디터에 경고 */
+  warn_nolock?: boolean;
 }
 
 /** 콘솔 탭의 트랜잭션 모드 */

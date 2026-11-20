@@ -236,6 +236,7 @@ fn sample_profile(id: &str, name: &str, level: EnvironmentLevel, url: &str) -> C
         pool_max: None,
         pool_idle_secs: None,
         manual_commit: false,
+        warn_nolock: false,
         secret_missing: false,
         group: None,
     }
@@ -508,6 +509,9 @@ pub(crate) struct ProfileInput {
     /// 기본 트랜잭션 모드: true 면 수동 커밋
     #[serde(default)]
     manual_commit: bool,
+    /// SQL Server: SELECT 에 WITH (NOLOCK) 이 없으면 경고
+    #[serde(default)]
+    warn_nolock: bool,
 }
 
 /// 앞뒤 공백을 뺀 값. 비어 있으면 None
@@ -531,6 +535,7 @@ pub(crate) fn build_profile(id: String, input: ProfileInput) -> Result<Connectio
         pool_max: input.pool_max.map(|n| n.clamp(1, 50)),
         pool_idle_secs: input.pool_idle_secs.map(|n| n.clamp(10, 86_400)),
         manual_commit: input.manual_commit,
+        warn_nolock: input.warn_nolock,
         cache_schemas: {
             // 공백 제거, 빈 값/대소문자 무시 중복 제거 (입력 순서 유지)
             let mut seen = std::collections::HashSet::new();
@@ -1405,7 +1410,13 @@ async fn validate_sql(
         Some(url) => cache::schema_for_validation(&state, req.kind, url),
         None => None,
     };
-    let markers = validate::validate(&masked, req.kind, schema.as_ref());
+    // SQL Server 접속에 NOLOCK 경고 옵션이 켜져 있으면 SELECT 의 테이블 힌트도 검사한다
+    let nolock = req.kind == DatabaseKind::Mssql
+        && req.connection_url.as_deref().is_some_and(|url| {
+            let key = cache::ukey(url);
+            state.profiles.lock().unwrap().iter().any(|p| p.warn_nolock && cache::ukey(&p.connection_url) == key)
+        });
+    let markers = validate::validate_with(&masked, req.kind, schema.as_ref(), validate::Checks { nolock });
     Json(ValidateResponse { markers, schema_checked: schema.is_some() })
 }
 

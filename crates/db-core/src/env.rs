@@ -98,4 +98,7 @@ pub struct ConnectionProfile {
     /// 기본 트랜잭션 모드: true 면 수동 커밋(Manual), false 면 자동 커밋(Auto-Commit)
     #[serde(default)]
     pub manual_commit: bool,
+    /// SQL Server: SELECT 의 테이블에 `WITH (NOLOCK)` 이 없으면 에디터에 경고를 표시한다
+    #[serde(default)]
+    pub warn_nolock: bool,
 }

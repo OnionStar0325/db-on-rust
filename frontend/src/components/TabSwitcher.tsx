@@ -16,10 +16,12 @@ interface TabSwitcherProps {
   onDismiss: () => void;
   /** Shift+클릭 / Shift+Enter: 그 탭을 오른쪽 새 창에 연다 */
   onOpenInPane?: (id: string) => void;
+  /** Shift+Delete: 그 탭이 있는 창을 닫는다 (탭은 이웃 창으로). 창이 하나면 없다 */
+  onClosePane?: (id: string) => void;
 }
 
 /** Ctrl+E: 열린 탭 목록 팝업 (검색, 방향키, Enter 로 전환, Delete 로 닫기) */
-export const TabSwitcher: React.FC<TabSwitcherProps> = ({ isOpen, tabs, activeId, switchKey, onSelect, onClose, onDismiss, onOpenInPane }) => {
+export const TabSwitcher: React.FC<TabSwitcherProps> = ({ isOpen, tabs, activeId, switchKey, onSelect, onClose, onDismiss, onOpenInPane, onClosePane }) => {
   const { t } = useI18n();
   const [query, setQuery] = useState('');
   const [cursor, setCursor] = useState(0);
@@ -89,6 +91,12 @@ export const TabSwitcher: React.FC<TabSwitcherProps> = ({ isOpen, tabs, activeId
         pick(matches[cursor], e.shiftKey);
         break;
       case 'Delete':
+        // Shift+Delete: 그 탭의 창 닫기 (검색 중에도 동작)
+        if (e.shiftKey && matches[cursor] && onClosePane) {
+          e.preventDefault();
+          onClosePane(matches[cursor].id);
+          break;
+        }
         if (matches[cursor] && query === '') {
           e.preventDefault();
           onClose(matches[cursor].id);
@@ -143,7 +151,10 @@ export const TabSwitcher: React.FC<TabSwitcherProps> = ({ isOpen, tabs, activeId
             ))
           )}
         </div>
-        <div className="px-3 py-1.5 border-t border-jb-border bg-jb-header text-[10px] text-jb-muted">{t('tab.switcher.hint', { key: switchKey })}</div>
+        <div className="px-3 py-1.5 border-t border-jb-border bg-jb-header text-[10px] text-jb-muted">
+          {t('tab.switcher.hint', { key: switchKey })}
+          {onClosePane && ` · ${t('tab.switcher.closePaneHint')}`}
+        </div>
       </div>
     </div>
   );

@@ -23,6 +23,8 @@ import {
   Copy,
   Play,
   FileCode,
+  ChevronsDownUp,
+  ChevronsUpDown,
 } from 'lucide-react';
 import { ContextMenu, ContextMenuState, MenuItem } from './ContextMenu';
 import { ConnState, ConnectionProfile } from '../types';
@@ -30,6 +32,7 @@ import { useI18n } from '../i18n';
 import { dbKindFromUrl } from '../utils/dbKind';
 import { buildSections, flattenSections } from '../utils/groups';
 import { postJson } from '../utils/api';
+import { useSettings } from '../settings';
 
 interface SidebarProps {
   connections: ConnectionProfile[];
@@ -122,6 +125,9 @@ interface RefreshResult {
 }
 type TreeState = { status: 'loading' } | { status: 'ok'; schemas: TreeSchema[] } | { status: 'error'; error: string };
 type ColumnState = { status: 'loading' } | { status: 'ok'; columns: TreeColumn[] } | { status: 'error'; error: string };
+
+/** 오브젝트 검색: 입력이 멈춘 뒤 거르기까지의 시간 */
+const SEARCH_DELAY_MS = 300;
 
 /** 접속이 바뀌거나 URL 이 수정되면 다른 캐시 키가 되어 자동으로 새로 조회된다. */
 const cacheKeyOf = (c: ConnectionProfile) => `${c.id}|${c.connection_url}|${c.shared_cache ?? ''}`;
@@ -315,12 +321,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenConnection,
 }) => {
   const { t } = useI18n();
+  const { settings, setEditor } = useSettings();
+  const autoExpand = settings.editor.treeAutoExpand ?? true;
+  const activeOnly = settings.editor.treeActiveOnly ?? false;
   const [trees, setTrees] = useState<Record<string, TreeState>>({});
   const [columns, setColumns] = useState<Record<string, ColumnState>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   /** 오브젝트 트리 검색어 (이름 부분 일치, 대소문자 무시) */
   const [filter, setFilter] = useState('');
-  const q = filter.trim().toLowerCase();
+  // 입력이 300ms 멈춘 뒤에 트리를 거른다 (큰 스키마에서 글자마다 트리를 다시 그리지 않도록). 지우기(Esc, X)는 바로 적용
+  const [appliedFilter, setAppliedFilter] = useState('');
+  useEffect(() => {
+    if (filter === '') {
+      setAppliedFilter('');
+      return;
+    }
+    const timer = setTimeout(() => setAppliedFilter(filter), SEARCH_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [filter]);
+  const q = appliedFilter.trim().toLowerCase();
   const hit = (name: string) => !q || name.toLowerCase().includes(q);
   const [refreshing, setRefreshing] = useState(false);
   const lastToken = useRef(reloadToken);
@@ -395,6 +414,43 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (conn) void refreshConn(conn);
   };
 
+  // 접속을 고르면: (선택 시 펼침) 그 접속의 트리를 펼치고, (활성 DB만) 다른 접속의 트리를 접는다
+  useEffect(() => {
+    if (!conn) return;
+    const current = `${cacheKeyOf(conn)}|root`;
+    setExpanded((prev) => {
+      const next = { ...prev };
+      if (autoExpand) next[current] = true;
+      if (activeOnly) for (const c of roots) if (c.id !== conn.id) next[`${cacheKeyOf(c)}|root`] = false;
+      return next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conn?.id]);
+
+  /** 트리 하나 모두 펼치기: 루트, 스키마, 폴더(테이블·뷰·루틴·시노님). 테이블의 컬럼은 열지 않는다 */
+  const expandTree = (c: ConnectionProfile) => {
+    const key = cacheKeyOf(c);
+    const tr = trees[key];
+    const ids = [`${key}|root`];
+    if (tr?.status === 'ok') {
+      for (const sch of tr.schemas) {
+        const sid = `${key}|sch|${sch.name}`;
+        ids.push(sid, `${sid}|tables`, `${sid}|views`, `${sid}|routines`, `${sid}|synonyms`);
+      }
+    }
+    setExpanded((prev) => ({ ...prev, ...Object.fromEntries(ids.map((id) => [id, true])) }));
+  };
+  /** 트리 하나 모두 접기 (루트 포함) */
+  const collapseTree = (c: ConnectionProfile) => {
+    const prefix = `${cacheKeyOf(c)}|`;
+    setExpanded((prev) => {
+      const next: Record<string, boolean> = {};
+      for (const [id, open] of Object.entries(prev)) next[id] = id.startsWith(prefix) ? false : open;
+      next[`${prefix}root`] = false;
+      return next;
+    });
+  };
+
   // 커넥션 끊기(현재 접속, 머리글 버튼): 열린 연결이 있을 때만
   const canDisconnect = !!conn && !!onDisconnect && connState === 'connected';
   const disconnect = () => {
@@ -423,7 +479,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   // 현재 접속의 루트 노드만 기본 펼침, 다른 접속의 루트와 스키마/폴더/오브젝트는 기본 접힘
   const rootId = `${key}|root`;
-  const defaultOpen = (nodeId: string) => isCurrent && nodeId === rootId;
+  const defaultOpen = (nodeId: string) => autoExpand && isCurrent && nodeId === rootId;
   const toggle = (nodeId: string) => setExpanded((prev) => ({ ...prev, [nodeId]: !(prev[nodeId] ?? defaultOpen(nodeId)) }));
 
   // 테이블을 펼칠 때 컬럼을 지연 조회
@@ -849,10 +905,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <div
               onClick={() => {
                 // 다른 접속을 누르면 그 접속의 탭으로 에디터를 바꾸고 펼친다. 현재 접속은 펼치기/접기
-                if (!isCurrent && onOpenConnection) {
-                  onOpenConnection(conn);
-                  setExpanded((prev) => ({ ...prev, [rootId]: true }));
-                } else toggle(rootId);
+                // (펼칠지는 접속이 바뀐 뒤 '선택 시 펼침' 설정에 따라 정한다)
+                if (!isCurrent && onOpenConnection) onOpenConnection(conn);
+                else toggle(rootId);
               }}
               onContextMenu={(e) =>
                 onDisconnect
@@ -865,7 +920,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   : plainMenu(e, conn.name, conn.name)
               }
               aria-current={isCurrent ? 'true' : undefined}
-              className={`flex items-center space-x-1 px-1.5 py-1 rounded cursor-pointer text-jb-text font-semibold ${
+              className={`group/root flex items-center space-x-1 px-1.5 py-1 rounded cursor-pointer text-jb-text font-semibold ${
                 isCurrent && roots.length > 1 ? 'bg-jb-accent/15 hover:bg-jb-accent/25' : 'hover:bg-jb-hover'
               }`}
             >
@@ -892,6 +947,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
               />
               <span className="truncate" title={t(`conn.state.${rootState === 'none' ? 'disconnected' : rootState}`)}>
                 {conn.name}
+              </span>
+              {/* 숨어 있을 때는 클릭을 받지 않는다 (행 클릭 = 접속 전환). space-x 의 여백보다 오른쪽 정렬이 우선 */}
+              <span className="!ml-auto pl-1 flex items-center opacity-0 pointer-events-none group-hover/root:opacity-100 group-hover/root:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto">
+                <button
+                  title={t('tree.expandAll')}
+                  aria-label={t('tree.expandAll')}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    expandTree(conn);
+                  }}
+                  className="p-0.5 rounded text-jb-muted hover:text-jb-text hover:bg-jb-hover"
+                >
+                  <ChevronsUpDown className="w-3 h-3" />
+                </button>
+                <button
+                  title={t('tree.collapseAll')}
+                  aria-label={t('tree.collapseAll')}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    collapseTree(conn);
+                  }}
+                  className="p-0.5 rounded text-jb-muted hover:text-jb-text hover:bg-jb-hover"
+                >
+                  <ChevronsDownUp className="w-3 h-3" />
+                </button>
               </span>
             </div>
 
@@ -1055,6 +1135,44 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {totalMatches > 0 ? t('tree.searchMatches', { n: totalMatches }) : t('tree.searchNone')}
             </div>
           )}
+        </div>
+      )}
+
+      {/* 트리 도구: 모든 트리 펼치기/접기, 선택 시 펼침, 활성 DB만 */}
+      {roots.length > 0 && (
+        <div className="px-2 py-1 border-b border-jb-border bg-jb-panel flex items-center gap-2 text-[10px] text-jb-muted">
+          <button
+            title={t('tree.expandAllTrees')}
+            aria-label={t('tree.expandAllTrees')}
+            onClick={() => roots.forEach(expandTree)}
+            className="p-0.5 rounded hover:text-jb-text hover:bg-jb-hover"
+          >
+            <ChevronsUpDown className="w-3.5 h-3.5" />
+          </button>
+          <button
+            title={t('tree.collapseAllTrees')}
+            aria-label={t('tree.collapseAllTrees')}
+            onClick={() => roots.forEach(collapseTree)}
+            className="p-0.5 rounded hover:text-jb-text hover:bg-jb-hover"
+          >
+            <ChevronsDownUp className="w-3.5 h-3.5" />
+          </button>
+          <label className="flex items-center gap-1 cursor-pointer ml-auto" title={t('tree.autoExpandTitle')}>
+            <input
+              type="checkbox"
+              checked={autoExpand}
+              onChange={(e) => setEditor({ ...settings.editor, treeAutoExpand: e.target.checked })}
+            />
+            <span>{t('tree.autoExpand')}</span>
+          </label>
+          <label className="flex items-center gap-1 cursor-pointer" title={t('tree.activeOnlyTitle')}>
+            <input
+              type="checkbox"
+              checked={activeOnly}
+              onChange={(e) => setEditor({ ...settings.editor, treeActiveOnly: e.target.checked })}
+            />
+            <span>{t('tree.activeOnly')}</span>
+          </label>
         </div>
       )}
 

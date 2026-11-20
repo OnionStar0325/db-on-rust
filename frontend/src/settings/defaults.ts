@@ -4,6 +4,8 @@ export const DEFAULT_EDITOR: EditorOptions = {
   singleTab: false,
   tabScope: 'perConnection',
   formatMode: 'layout',
+  treeAutoExpand: true,
+  treeActiveOnly: false,
 };
 
 export const DEFAULT_EXEC: ExecOptions = {
@@ -31,6 +33,8 @@ export const DEFAULT_KEYMAP: Keymap = {
   newTab: 'Ctrl+Alt+N',
   closeTab: 'Ctrl+F4',
   toggleColumnMode: 'Ctrl+Shift+I',
+  selectNextOccurrence: 'Alt+J',
+  unselectOccurrence: 'Alt+Shift+J',
 };
 
 const tpl = (abbr: string, description: string, text: string): LiveTemplate => ({

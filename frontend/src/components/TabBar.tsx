@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ChevronDown, Columns2, FileCode, Layers, ListFilter, Pencil, Plus, Rows2, X } from 'lucide-react';
+import { ChevronDown, Columns2, FileCode, Layers, ListFilter, Pencil, Plus, Rows2, SquareX, X } from 'lucide-react';
 import { ContextMenu, ContextMenuState } from './ContextMenu';
 import { useI18n } from '../i18n';
 
@@ -38,11 +38,13 @@ interface TabBarProps {
   focused?: boolean;
   /** 탭을 새 창으로 옮겨 오른쪽/아래로 분할 (우클릭 메뉴) */
   onSplit?: (id: string, side: 'right' | 'down') => void;
+  /** 이 탭 바의 창 닫기 (탭은 이웃 창으로 옮긴다). 창이 하나면 없다 */
+  onClosePane?: () => void;
 }
 
 export const TabBar: React.FC<TabBarProps> = ({
   tabs, activeId, singleTab, switchKey, onSelect, onClose, onCloseMany, onAdd, onAddMulti, onRename, onOpenSwitcher,
-  focused = true, onSplit,
+  focused = true, onSplit, onClosePane,
 }) => {
   const { t } = useI18n();
   const visible = singleTab ? tabs.filter((x) => x.id === activeId) : tabs;
@@ -76,6 +78,7 @@ export const TabBar: React.FC<TabBarProps> = ({
               { label: t('pane.splitDown'), icon: Rows2, onSelect: () => onSplit(tab.id, 'down') },
             ]
           : []),
+        ...(onClosePane ? [{ label: t('pane.close'), icon: SquareX, onSelect: onClosePane }] : []),
       ],
     });
   };

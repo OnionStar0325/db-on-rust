@@ -116,6 +116,7 @@ mod tests {
             pool_max: None,
             pool_idle_secs: None,
             manual_commit: false,
+            warn_nolock: false,
         };
         let out = public_profile(&p);
         assert_eq!(out.connection_url, "postgres://u@h:5432/db");

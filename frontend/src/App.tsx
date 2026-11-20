@@ -273,7 +273,7 @@ export default function App() {
   const { handleFormat, handleCheckVariables, resolveRunText, handleRun, runResolved, setTabRunError, handleCancel } = queryActions;
   const { triggerApplySqlGeneration, handleConfirmApply, handleCancelApply } = gridActions;
   const { switchTab, addTab, addMultiTab, openRoutineDefinition, selectConnection, closeTabs, closeTab, renameTab, persistNow, handleTableDoubleClick } = tabActions;
-  const { focusPane, splitTab, openConnectionInNewPane, openConnectionTab } = tabActions;
+  const { focusPane, splitTab, openConnectionInNewPane, openConnectionTab, closePaneOf } = tabActions;
   const { handleSaveDataSource, reloadConnections, saveLayout, saveCacheSchemas, handleDeleteDataSource, handleTestDataSource, disconnectConnection } = connectionActions;
 
   // 다음 청크가 남아 있으면 미리 읽어 둔다 (결과를 받은 직후, 버퍼를 쓴 직후, 탭을 다시 열었을 때).
@@ -503,6 +503,7 @@ export default function App() {
               onOpenSwitcher={() => setSwitcherOpen(true)}
               focused={focused || layout.root.kind === 'pane'}
               onSplit={(id, side) => splitTab(id, side)}
+              onClosePane={layout.root.kind === 'split' ? () => closePaneOf(pane.activeTabId) : undefined}
             />
           }
           // 컬럼 선택 모드(Ctrl+Shift+I)는 Monaco 가 마지막에 만든 에디터의 명령으로 실행하므로 어느 창에서 와도 받는다
@@ -720,6 +721,7 @@ export default function App() {
         onClose={closeTab}
         onDismiss={() => setSwitcherOpen(false)}
         onOpenInPane={(id) => splitTab(id, 'right', layout.focusedPaneId)}
+        onClosePane={layout.root.kind === 'split' ? closePaneOf : undefined}
       />
 
       <HistoryPalette

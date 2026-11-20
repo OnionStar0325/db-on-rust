@@ -115,3 +115,24 @@ body {
   background-color: theme('colors.jb.hover');
 }
 
+
+/*
+ * SQL 에디터 우클릭 메뉴. Monaco 는 이 메뉴를 .monaco-editor 바깥(래퍼 안의 shadow DOM)에 그려 테마 변수를 받지 못하고
+ * 투명 배경에 검은 글자로 보인다. 래퍼에 메뉴 변수를 정의해 앱의 다른 우클릭 메뉴(ContextMenu)와 같은 모양으로 맞춘다:
+ * 패널 배경, 경계선, 기본 글자, 호버 배경, 12px UI 글꼴
+ */
+.sql-editor-host {
+  --vscode-menu-background: theme('colors.jb.panel');
+  --vscode-menu-foreground: theme('colors.jb.text');
+  --vscode-menu-border: theme('colors.jb.border');
+  --vscode-menu-selectionBackground: theme('colors.jb.hover');
+  --vscode-menu-selectionForeground: theme('colors.jb.text');
+  --vscode-menu-selectionBorder: transparent;
+  --vscode-menu-separatorBackground: theme('colors.jb.border');
+  --vscode-widget-shadow: rgba(0, 0, 0, 0.5);
+  --vscode-keybindingLabel-foreground: theme('colors.jb.muted');
+}
+.sql-editor-host > section {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-size: 12px;
+}
