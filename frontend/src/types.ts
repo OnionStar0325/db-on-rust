@@ -78,6 +78,8 @@ export interface PoolStatus {
   idle_timeout_secs: number;
   /** 이 접속에 열려 있는 수동 커밋 세션 수 (이전 서버 응답에는 없음) */
   sessions?: number;
+  /** 접속 중인지: 접속 끊기 전까지 true (쉬는 동안 연결이 0개여도 유지). 이전 서버 응답에는 없음 */
+  connected?: boolean;
 }
 
 /** 현재 접속의 연결 상태 (인디케이터) */

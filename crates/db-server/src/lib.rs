@@ -41,6 +41,11 @@ const CURSOR_IDLE_TTL: std::time::Duration = std::time::Duration::from_secs(600)
 /// 웹 모드: 브라우저가 이 시간 동안 수동 커밋 세션을 쓰지도 알리지도(heartbeat) 않으면 비활성으로 보고 세션을 강제 종료한다.
 /// 브라우저는 15초마다 알리지만, 숨긴 탭은 타이머가 1분 간격까지 늦춰지므로 여유를 둔다.
 const TX_INACTIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+/// 쉬고 있는 DB 연결(풀의 유휴 연결, 수동 커밋 세션)을 ping 해서 살려 두는 주기.
+/// 접속을 끊기 전까지 DB 서버나 방화벽의 유휴 끊김으로 연결이 사라지지 않게 한다
+const KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(120);
+/// keepalive ping 응답을 기다리는 최대 시간 (넘으면 끊긴 연결로 보고 버린다)
+const KEEPALIVE_PING_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const MAX_CURSORS: usize = 64;
 
 #[derive(Clone)]
@@ -355,6 +360,22 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
             loop {
                 tick.tick().await;
                 pool.prune_idle();
+            }
+        });
+    }
+
+    // 접속을 끊기 전까지 연결 유지: 쉬고 있는 풀 연결과 수동 커밋 세션을 주기적으로 ping 한다
+    {
+        let pool = Arc::clone(&state.pool);
+        let tx = state.tx.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(KEEPALIVE_INTERVAL);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            tick.tick().await; // 첫 tick 은 바로 오므로 건너뛴다
+            loop {
+                tick.tick().await;
+                pool.keepalive(KEEPALIVE_INTERVAL, KEEPALIVE_PING_TIMEOUT).await;
+                tx.keepalive(KEEPALIVE_PING_TIMEOUT).await;
             }
         });
     }
@@ -912,6 +933,9 @@ struct PoolStatusResponse {
     idle_timeout_secs: u64,
     /// 이 접속에 열려 있는 수동 커밋 세션 수 (풀과 별도로 연결을 하나씩 쥔다)
     sessions: usize,
+    /// 접속 중인지: 한 번 연결한 뒤 접속 끊기(또는 접속 정보 수정/삭제) 전까지 true.
+    /// 쉬는 동안 연결이 잠시 0개여도 접속 상태는 유지된다 (다음 실행이 다시 연결)
+    connected: bool,
 }
 
 /// 접속 하나의 커넥션 풀 상태 (아직 쓰지 않았으면 0)
@@ -927,17 +951,19 @@ async fn pool_status(State(state): State<AppState>, Json(req): Json<PoolRequest>
         reused: s.as_ref().map_or(0, |s| s.reused),
         idle_timeout_secs: cfg.idle_timeout.as_secs(),
         sessions: state.tx.find_where(|u| u == req.connection_url).len(),
+        connected: s.is_some(),
     })
 }
 
-/// 저장된 접속 중 지금 DB 연결이 열려 있는 것 (풀 연결이나 수동 커밋 세션이 하나라도 있음).
+/// 저장된 접속 중 접속 중인 것 (풀이 있거나 수동 커밋 세션이 하나라도 있음).
+/// 풀은 접속 끊기 전까지 남으므로, 쉬는 동안 연결이 잠시 0개여도 접속 중으로 본다.
 /// 사이드바가 접속 중인 커넥션의 오브젝트 트리를 함께 보여 주는 데 쓴다. 접속 ID 만 돌려준다 (URL 은 보내지 않는다)
 async fn pool_connected(State(state): State<AppState>) -> Json<Vec<String>> {
     let profiles: Vec<(String, String)> = state.profiles.lock().unwrap().iter().map(|p| (p.id.clone(), p.connection_url.clone())).collect();
     let ids = profiles
         .into_iter()
         .filter(|(_, url)| {
-            let open = state.pool.stats(url).is_some_and(|s| s.in_use + s.idle + s.fetching > 0);
+            let open = state.pool.stats(url).is_some();
             open || !state.tx.find_where(|u| u == url).is_empty()
         })
         .map(|(id, _)| id)

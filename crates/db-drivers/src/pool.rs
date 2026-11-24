@@ -3,6 +3,8 @@
 //! - 키는 접속 URL(비밀번호 포함) 하나. 접속 정보마다 최대 개수/유휴 시간을 따로 줄 수 있다 ([`PoolConfig`]).
 //! - 빌린 연결([`PooledConnection`])은 drop 될 때 풀로 돌아간다. 상태가 의심스러운 연결은 `discard()` 로 버린다.
 //! - 오래 쉬던 연결은 빌려줄 때 `ping` 으로 확인하고, 유휴 시간을 넘긴 연결은 닫는다(`prune_idle`).
+//!   단, 가장 최근 연결 하나는 남겨 두고 주기적으로 `ping` 해서(`keepalive`) 접속을 끊기(`close`) 전까지 유지한다.
+//!   (DB 서버나 방화벽의 유휴 끊김을 막고, 접속 상태 표시가 시간이 지났다고 꺼지지 않게)
 //! - 행이 남은 커서가 연결을 계속 쓰는 경우 `into_cursor()` 로 커서에 연결을 맡긴다. 커서가 닫히면(다 읽었거나,
 //!   다음 실행으로 버려지거나) 연결은 풀로 돌아온다. 커서가 쥔 연결은 풀 자리(최대 개수)를 차지하지 않으므로
 //!   가져오는 중인 결과가 있어도 다른 실행은 계속 풀을 쓴다.
@@ -43,6 +45,15 @@ impl Default for PoolConfig {
 struct Idle {
     conn: Box<dyn DbConnection>,
     since: Instant,
+    /// 마지막으로 살아 있음을 확인한 시각 (반납 또는 keepalive ping)
+    checked: Instant,
+}
+
+impl Idle {
+    fn new(conn: Box<dyn DbConnection>) -> Self {
+        let now = Instant::now();
+        Self { conn, since: now, checked: now }
+    }
 }
 
 struct Slot {
@@ -217,7 +228,7 @@ impl Drop for PooledCursor {
                     slot.fetching = slot.fetching.saturating_sub(1);
                     match conn {
                         // 유휴 연결은 최대 개수까지만 보관
-                        Some(c) if keep && slot.idle.len() < slot.max => slot.idle.push(Idle { conn: c, since: Instant::now() }),
+                        Some(c) if keep && slot.idle.len() < slot.max => slot.idle.push(Idle::new(c)),
                         other => closing = other,
                     }
                 }
@@ -240,7 +251,7 @@ impl Drop for PooledConnection {
             if let Some(slot) = slots.get_mut(&self.key) {
                 slot.in_use = slot.in_use.saturating_sub(1);
                 match conn {
-                    Some(c) if self.keep && !self.in_flight => slot.idle.push(Idle { conn: c, since: Instant::now() }),
+                    Some(c) if self.keep && !self.in_flight => slot.idle.push(Idle::new(c)),
                     other => closing = other,
                 }
             } else {
@@ -348,13 +359,46 @@ impl ConnectionPool {
         }
     }
 
-    /// 유휴 시간을 넘긴 연결을 모두 닫는다 (주기적으로 호출)
+    /// 유휴 시간을 넘긴 연결을 닫는다 (주기적으로 호출). 접속마다 가장 최근 연결 하나는 남긴다
     pub fn prune_idle(&self) {
         let expired: Vec<Idle> = {
             let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
             slots.values_mut().flat_map(take_expired).collect()
         };
         drop(expired);
+    }
+
+    /// `every` 넘게 확인하지 않은 유휴 연결을 ping 해서 살려 둔다 (주기적으로 호출).
+    /// 끊긴 연결은 버린다: 풀(접속 상태)은 그대로 두고 다음 실행이 새로 연결한다. 버린 연결 수를 돌려준다.
+    pub async fn keepalive(&self, every: Duration, ping_timeout: Duration) -> usize {
+        // 잠금을 쥔 채 기다릴 수 없으므로 확인할 연결을 꺼냈다가 돌려 놓는다
+        let due: Vec<(String, Idle)> = {
+            let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+            let mut due = Vec::new();
+            for (key, slot) in slots.iter_mut() {
+                let (stale, fresh): (Vec<Idle>, Vec<Idle>) = std::mem::take(&mut slot.idle).into_iter().partition(|i| i.checked.elapsed() >= every);
+                slot.idle = fresh;
+                due.extend(stale.into_iter().map(|i| (key.clone(), i)));
+            }
+            due
+        };
+        let mut dropped = 0;
+        for (key, mut idle) in due {
+            let alive = matches!(tokio::time::timeout(ping_timeout, idle.conn.ping()).await, Ok(Ok(())));
+            if !alive {
+                tracing::info!(target: "db_drivers::pool", "closed idle connection {} (keepalive ping failed)", redact_url(&key));
+                dropped += 1;
+                continue;
+            }
+            idle.checked = Instant::now();
+            let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+            match slots.get_mut(&key) {
+                // 오래 쉰 것부터 앞에 둔다 (빌려줄 때는 뒤에서, 즉 최근 반납된 것부터 꺼낸다)
+                Some(slot) if slot.idle.len() < slot.max => slot.idle.insert(0, idle),
+                _ => {} // 그 사이 풀이 닫혔거나 가득 참: 닫는다
+            }
+        }
+        dropped
     }
 
     /// 접속 하나의 풀을 닫는다 (유휴 연결 종료, 사용 중인 연결은 반납될 때 닫힘)
@@ -397,10 +441,17 @@ impl ConnectionPool {
     }
 }
 
+/// 유휴 시간을 넘긴 연결을 꺼낸다. 남는 연결이 없으면 가장 최근 것 하나는 남긴다
+/// (접속을 끊기 전까지 연결을 유지: keepalive 가 살려 두고, 빌려줄 때 ping 으로 확인한다)
 fn take_expired(slot: &mut Slot) -> Vec<Idle> {
     let timeout = slot.idle_timeout;
-    let (keep, expired): (Vec<Idle>, Vec<Idle>) = std::mem::take(&mut slot.idle).into_iter().partition(|i| i.since.elapsed() < timeout);
+    let (keep, mut expired): (Vec<Idle>, Vec<Idle>) = std::mem::take(&mut slot.idle).into_iter().partition(|i| i.since.elapsed() < timeout);
     slot.idle = keep;
+    if slot.idle.is_empty() {
+        if let Some(newest) = expired.iter().enumerate().max_by_key(|(_, i)| i.since).map(|(n, _)| n) {
+            slot.idle.push(expired.swap_remove(newest));
+        }
+    }
     expired
 }
 
@@ -580,13 +631,82 @@ mod tests {
         let factory = DriverFactory::new();
         let url = sqlite_url("prune");
         let short = PoolConfig { idle_timeout: Duration::from_millis(20), ..cfg(2) };
-        drop(pool.acquire(&factory, DatabaseKind::Sqlite, &url, &short).await.unwrap());
-        assert_eq!(pool.stats(&url).unwrap().idle, 1);
+        let a = pool.acquire(&factory, DatabaseKind::Sqlite, &url, &short).await.unwrap();
+        let b = pool.acquire(&factory, DatabaseKind::Sqlite, &url, &short).await.unwrap();
+        drop(a);
+        drop(b);
+        assert_eq!(pool.stats(&url).unwrap().idle, 2);
         tokio::time::sleep(Duration::from_millis(40)).await;
         pool.prune_idle();
-        assert_eq!(pool.stats(&url).unwrap().idle, 0);
+        // 유휴 시간이 지나도 접속을 끊기 전까지 연결 하나는 남는다
+        assert_eq!(pool.stats(&url).unwrap().idle, 1);
+        pool.prune_idle();
+        assert_eq!(pool.stats(&url).unwrap().idle, 1);
+        let mut c = pool.acquire(&factory, DatabaseKind::Sqlite, &url, &short).await.unwrap();
+        assert!(c.reused, "the kept connection is reused (validated by ping)");
+        c.conn().ping().await.unwrap();
+        drop(c);
         pool.close(&url);
         assert!(pool.stats(&url).is_none());
+    }
+
+    struct FlakyConn(Arc<std::sync::atomic::AtomicBool>, Arc<std::sync::atomic::AtomicUsize>);
+
+    #[async_trait]
+    impl DbConnection for FlakyConn {
+        async fn ping(&mut self) -> Result<(), DbError> {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.0.load(std::sync::atomic::Ordering::SeqCst) {
+                Ok(())
+            } else {
+                Err(DbError::ConnectionError("gone".into()))
+            }
+        }
+        async fn execute_query(&mut self, _: &str, _: &[db_core::BoundValue], _: tokio_util::sync::CancellationToken) -> Result<db_core::QueryResult, DbError> {
+            Err(DbError::Other("unused".into()))
+        }
+        async fn execute_statement(&mut self, _: &str, _: &[db_core::BoundValue], _: tokio_util::sync::CancellationToken) -> Result<u64, DbError> {
+            Err(DbError::Other("unused".into()))
+        }
+        async fn begin_transaction(&mut self) -> Result<(), DbError> {
+            Ok(())
+        }
+        async fn commit(&mut self) -> Result<(), DbError> {
+            Ok(())
+        }
+        async fn rollback(&mut self) -> Result<(), DbError> {
+            Ok(())
+        }
+        async fn set_auto_commit(&mut self, _: bool) -> Result<(), DbError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn keepalive_pings_idle_connections_and_drops_dead_ones() {
+        let pool = ConnectionPool::new();
+        let url = "test://keepalive".to_string();
+        let healthy = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let pings = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        {
+            let mut slots = pool.slots.lock().unwrap();
+            let slot = slots.entry(url.clone()).or_insert_with(|| Slot::new(&PoolConfig::default()));
+            slot.idle.push(Idle::new(Box::new(FlakyConn(Arc::clone(&healthy), Arc::clone(&pings)))));
+        }
+        // 최근에 확인한 연결은 건드리지 않는다
+        assert_eq!(pool.keepalive(Duration::from_secs(60), Duration::from_secs(1)).await, 0);
+        assert_eq!(pings.load(std::sync::atomic::Ordering::SeqCst), 0);
+        // 오래 확인하지 않은 연결은 ping 하고 돌려 놓는다
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(pool.keepalive(Duration::from_millis(10), Duration::from_secs(1)).await, 0);
+        assert_eq!(pings.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(pool.stats(&url).unwrap().idle, 1);
+        // 끊긴 연결은 버리지만 풀(접속 상태)은 남는다
+        healthy.store(false, std::sync::atomic::Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(pool.keepalive(Duration::from_millis(10), Duration::from_secs(1)).await, 1);
+        assert_eq!(pool.stats(&url).unwrap().idle, 0);
+        assert!(pool.stats(&url).is_some());
     }
 
     #[test]

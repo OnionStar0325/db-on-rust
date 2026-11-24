@@ -10,6 +10,7 @@ import { toMonacoSnippet } from '../settings/liveTemplate';
 import { registerSqlLanguage, SQL_LANGUAGE_ID } from './sqlLanguage';
 import { splitOptionsFor, statementAtOffset } from '../utils/sqlStatements';
 import { postJson } from '../utils/api';
+import { limitSuggestWidth, SUGGEST_MAX_WIDTH_RATIO } from '../utils/suggestWidth';
 
 /** 자동 완성 후보 상한 (서버가 정렬한 뒤 이 개수에서 자른다) */
 const COMPLETION_LIMIT = 300;
@@ -522,6 +523,8 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
       () => onActionRef.current('toggleColumnMode'),
     );
 
+    limitSuggestWidth(editor, SUGGEST_MAX_WIDTH_RATIO);
+
     setReady(true);
   };
 
@@ -555,7 +558,13 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
           padding: { top: 8 },
           tabCompletion: 'onlySnippets',
           snippetSuggestions: 'top',
+          // 자동 완성 팝업을 긴 컬럼명/타입까지 보이도록 넓힌다 (상한은 limitSuggestWidth: 에디터 폭의 50%)
+          // (monaco-editor 0.57 에 있는 옵션이지만 타입 선언에는 아직 없다)
+          suggest: { fitWidthToDetails: true } as Record<string, unknown>,
           quickSuggestions: true,
+          // 경고/오류 hover 는 문장 아래에 띄운다. Monaco 기본값(above)은 위쪽 줄에서 hover 가
+          // 에디터 위 툴바를 덮어 문장과 떨어져 보인다. 아래 공간이 모자랄 때만 위로 뜬다
+          hover: { above: false },
           // 자동 완성 팝업이 결과 그리드 영역으로 넘어가도 가려지지 않게 body 쪽 노드에 그린다
           fixedOverflowWidgets: true,
           overflowWidgetsDomNode: getOverflowWidgetsNode(),

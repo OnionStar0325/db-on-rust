@@ -331,10 +331,11 @@ export default function App() {
     };
   }, [isRunning, queryResult, poolTick, poolStatus, connections]);
 
-  // 접속 상태 (상태 표시줄/사이드바 인디케이터): 풀 연결이나 수동 커밋 세션이 하나라도 열려 있으면 접속됨
+  // 접속 상태 (상태 표시줄/사이드바 인디케이터): 접속 끊기 전까지 접속됨 (서버가 connected 로 알림).
+  // 이전 서버는 connected 가 없으므로 풀 연결이나 수동 커밋 세션이 하나라도 열려 있으면 접속됨
   const connState: ConnState = !currentConnection
     ? 'none'
-    : poolStatus && openConnectionsOf(poolStatus) > 0
+    : poolStatus && (poolStatus.connected || openConnectionsOf(poolStatus) > 0)
       ? 'connected'
       : isRunning
         ? 'connecting'

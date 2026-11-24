@@ -47,6 +47,22 @@ impl TxSession {
         self.in_flight || self.broken
     }
 
+    /// 쉬고 있는 세션 연결을 ping 해서 살려 둔다 (DB 서버나 방화벽의 유휴 끊김 방지).
+    /// 열린 트랜잭션은 건드리지 않는다. ping 오류(예: 실패한 트랜잭션 안)는 무시하고,
+    /// 응답이 없어 ping 을 버렸으면 연결 상태를 알 수 없으므로 다음 사용 때 새로 연다
+    pub async fn keepalive_ping(&mut self, timeout: Duration) -> bool {
+        if self.is_unusable() || self.cursor_id.is_some() {
+            return false;
+        }
+        match tokio::time::timeout(timeout, self.conn.ping()).await {
+            Ok(r) => r.is_ok(),
+            Err(_) => {
+                self.broken = true;
+                false
+            }
+        }
+    }
+
     /// 상태를 알 수 없던 세션을 닫고 새로 열었으면 true (한 번만)
     pub fn take_reset_notice(&mut self) -> bool {
         std::mem::take(&mut self.reset_notice)
@@ -443,6 +459,20 @@ impl TxSessions {
             .collect()
     }
 
+    /// 실행 중이 아닌 세션을 모두 ping 한다 (주기적으로 호출). 응답한 세션 수를 돌려준다
+    pub async fn keepalive(&self, ping_timeout: Duration) -> usize {
+        let sessions: Vec<SharedTxSession> = self.map().values().map(|e| Arc::clone(&e.session)).collect();
+        let mut alive = 0;
+        for session in sessions {
+            // 실행 중인 세션은 건너뛴다 (그 실행이 연결을 쓰고 있음)
+            let Ok(mut s) = session.try_lock() else { continue };
+            if s.keepalive_ping(ping_timeout).await {
+                alive += 1;
+            }
+        }
+        alive
+    }
+
     pub fn len(&self) -> usize {
         self.map().len()
     }
@@ -653,5 +683,31 @@ mod tests {
         sessions.close_where(|u| u == a);
         assert!(sessions.find_where(|u| u == a).is_empty());
         assert!(sessions.get("tab-3").is_some(), "other connection untouched");
+    }
+
+    #[tokio::test]
+    async fn keepalive_pings_idle_sessions_without_touching_open_transactions() {
+        let factory = DriverFactory::new();
+        let url = sqlite_url("keepalive");
+        let sessions = TxSessions::new();
+        let s = sessions.open(&factory, "tab", DatabaseKind::Sqlite, &url).await.unwrap();
+        {
+            let mut g = s.lock().await;
+            g.execute(&target(&url, "CREATE TABLE t (a INTEGER)"), CancellationToken::new()).await.unwrap();
+            g.commit().await.unwrap();
+            g.execute(&target(&url, "INSERT INTO t VALUES (1)"), CancellationToken::new()).await.unwrap();
+            assert!(g.pending);
+        }
+        assert_eq!(sessions.keepalive(Duration::from_secs(5)).await, 1);
+        // 실행 중(잠긴) 세션은 건너뛴다
+        let held = s.lock().await;
+        assert_eq!(sessions.keepalive(Duration::from_secs(5)).await, 0);
+        drop(held);
+        // 대기 중인 변경은 그대로 남아 커밋된다
+        let mut g = s.lock().await;
+        assert!(g.pending && !g.is_unusable());
+        g.commit().await.unwrap();
+        drop(g);
+        assert_eq!(count(&factory, &url).await, 1);
     }
 }
