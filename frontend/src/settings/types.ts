@@ -40,7 +40,8 @@ export type ActionId =
   | 'toggleColumnMode'
   | 'selectNextOccurrence'
   | 'unselectOccurrence'
-  | 'closeTabAlt';
+  | 'closeTabAlt'
+  | 'quickDefinition';
 
 export type Keymap = Record<ActionId, string>;
 

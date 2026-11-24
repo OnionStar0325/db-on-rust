@@ -409,6 +409,24 @@ pub fn cached_primary_keys(state: &AppState, url: &str, schema: Option<&str>, ta
     Some(found.columns.iter().filter(|c| c.is_pk).map(|c| c.name.clone()).collect())
 }
 
+/// 스키마 없이 쓴 이름의 시노님 대상 (Oracle). 캐시된 시노님에서 접속 사용자의 개인 시노님 → 공용 시노님 순서로 찾고,
+/// 대상이 다시 시노님이면 따라간다 (5단계까지). 캐시에 없으면 None
+pub fn cached_synonym_target(state: &AppState, url: &str, user: &str, name: &str) -> Option<(String, String)> {
+    let store = state.cache.lock().unwrap();
+    let conn = store.get(&area_key(state, url))?;
+    let all: Vec<&SynonymMeta> = conn.schemas.values().flat_map(|e| e.synonyms.iter().flatten()).collect();
+    let find = |owner: &str, n: &str| all.iter().find(|s| s.owner.eq_ignore_ascii_case(owner) && s.name.eq_ignore_ascii_case(n)).copied();
+    let first = find(user, name).or_else(|| find("PUBLIC", name))?;
+    let mut target = (first.target_owner.clone(), first.target_name.clone());
+    for _ in 0..5 {
+        match find(&target.0, &target.1) {
+            Some(s) => target = (s.target_owner.clone(), s.target_name.clone()),
+            None => break,
+        }
+    }
+    Some(target)
+}
+
 // ---------------------------------------------------------------- API
 
 #[derive(Deserialize)]
@@ -1213,6 +1231,34 @@ mod tests {
         assert_eq!(cache["shared:APP"].schemas["HR"].tables[0].name, "EMP");
         assert!(cache.get(&ukey(a)).is_none() && cache.get(&ukey(b)).is_none());
         drop(cache);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn synonym_targets_follow_private_then_public_and_chains() {
+        let dir = std::env::temp_dir().join(format!("dbtool-syn-cache-{}", now_ms()));
+        let url = "oracle://test@h:1521/X";
+        let st = state(&dir, vec![profile("a", url, None)]);
+        let syn = |owner: &str, name: &str, to: &str, target: &str| SynonymMeta { owner: owner.into(), name: name.into(), target_owner: to.into(), target_name: target.into() };
+        let mut hr = entry("EMP");
+        hr.tables[0].columns = vec![CachedColumn { name: "ID".into(), type_name: "NUMBER".into(), is_pk: true, nullable: false }];
+        hr.synonyms = Some(vec![
+            syn("PUBLIC", "EMP", "HR", "EMP"),
+            // 공용 시노님 → 다른 시노님 → 테이블
+            syn("PUBLIC", "STAFF", "APP", "STAFF_SYN"),
+            syn("APP", "STAFF_SYN", "HR", "EMP"),
+            // 개인 시노님이 같은 이름의 공용 시노님보다 우선
+            syn("PUBLIC", "DEPT", "OLD", "DEPT"),
+            syn("TEST", "DEPT", "HR", "DEPT"),
+        ]);
+        st.cache.lock().unwrap().entry(area_key(&st, url)).or_default().schemas.insert("HR".into(), hr);
+        assert_eq!(cached_synonym_target(&st, url, "TEST", "emp"), Some(("HR".into(), "EMP".into())));
+        assert_eq!(cached_synonym_target(&st, url, "TEST", "STAFF"), Some(("HR".into(), "EMP".into())));
+        assert_eq!(cached_synonym_target(&st, url, "TEST", "DEPT"), Some(("HR".into(), "DEPT".into())));
+        assert_eq!(cached_synonym_target(&st, url, "SCOTT", "DEPT"), Some(("OLD".into(), "DEPT".into())));
+        assert_eq!(cached_synonym_target(&st, url, "TEST", "NONE"), None);
+        // 시노님 대상 테이블의 PK
+        assert_eq!(cached_primary_keys(&st, url, Some("HR"), "EMP"), Some(vec!["ID".to_string()]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

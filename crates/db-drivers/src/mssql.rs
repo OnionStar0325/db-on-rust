@@ -743,6 +743,34 @@ impl SchemaProvider for MssqlSchemaProvider {
         Ok(rows.iter().filter_map(|r| r.get::<&str, _>(0).map(|s| s.to_string())).collect())
     }
 
+    async fn get_view_source(&mut self, schema: &str, name: &str) -> Result<String, DbError> {
+        let rows = self
+            .client
+            .query("SELECT OBJECT_DEFINITION(OBJECT_ID(QUOTENAME(@P1) + '.' + QUOTENAME(@P2)))", &[&schema, &name])
+            .await
+            .map_err(serr)?
+            .into_first_result()
+            .await
+            .map_err(serr)?;
+        rows.first()
+            .and_then(|r| r.get::<&str, _>(0))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DbError::SchemaError(format!("view {schema}.{name} not found or no privilege")))
+    }
+
+    async fn current_schema(&mut self) -> Result<Option<String>, DbError> {
+        let rows = self
+            .client
+            .query("SELECT SCHEMA_NAME()", &[])
+            .await
+            .map_err(serr)?
+            .into_first_result()
+            .await
+            .map_err(serr)?;
+        Ok(rows.first().and_then(|r| r.get::<&str, _>(0)).map(|s| s.to_string()))
+    }
+
     /// 사용자 스키마 (시스템 스키마/내장 역할 스키마 제외, 테이블/뷰/루틴이 있는 것만, 기본 스키마 우선)
     async fn get_schemas(&mut self, _database: &str) -> Result<Vec<String>, DbError> {
         let rows = self

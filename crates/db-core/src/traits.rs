@@ -104,6 +104,23 @@ pub trait SchemaProvider: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// 뷰 정의 (`CREATE VIEW ... AS SELECT ...`). 지원하지 않거나 권한이 없으면 오류
+    async fn get_view_source(&mut self, _schema: &str, _name: &str) -> Result<String, DbError> {
+        Err(DbError::UnsupportedDriver("view source is not supported for this database".to_string()))
+    }
+
+    /// 스키마 없이 쓴 이름이 시노님이면 그 대상 (소유자, 이름). 접속 사용자 스키마에 같은 이름의 테이블/뷰가 있으면
+    /// 그것이 우선이므로 None. 시노님이 다른 시노님을 가리키면 끝까지 따라간다. 시노님이 없는 DB 는 None
+    async fn resolve_synonym(&mut self, _name: &str) -> Result<Option<(String, String)>, DbError> {
+        Ok(None)
+    }
+
+    /// 스키마를 생략한 이름이 가리키는 현재 스키마 (PostgreSQL search_path 첫 스키마, MySQL 현재 데이터베이스,
+    /// SQL Server 기본 스키마). 모르면 None (호출하는 쪽이 정한다)
+    async fn current_schema(&mut self) -> Result<Option<String>, DbError> {
+        Ok(None)
+    }
+
     /// 스키마의 시퀀스 (캐시 적재용). 지원하지 않는 드라이버는 빈 목록.
     async fn get_sequences(&mut self, _schema: &str) -> Result<Vec<SequenceMeta>, DbError> {
         Ok(Vec::new())

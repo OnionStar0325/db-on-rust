@@ -1,5 +1,6 @@
 pub mod cache;
 pub mod complete;
+pub mod describe;
 pub mod embedded;
 pub mod history;
 pub mod readonly;
@@ -470,6 +471,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
         .route("/api/schema/tree", post(cache::schema_tree))
         .route("/api/schema/columns", post(cache::schema_columns))
         .route("/api/schema/routine-source", post(cache::routine_source))
+        .route("/api/schema/describe", post(describe::describe))
         .route("/api/schema/routine-cache-update", post(cache::routine_cache_update))
         .route("/api/cache/status", post(cache::cache_status))
         .route("/api/cache/schemas", post(cache::available_schemas))
@@ -1502,22 +1504,44 @@ async fn grid_context(
     };
 
     // PK 조회 실패 시 빈 목록 → 프론트가 행 전체 값 매칭(낙관적 락)으로 대체
-    let pk_schema = schema.clone().unwrap_or_else(|| match req.kind {
-        // Oracle: 스키마를 생략한 테이블은 접속 사용자의 스키마
-        DatabaseKind::Oracle => db_drivers::oracle::parse_oracle_url(&req.connection_url)
-            .map(|t| t.user.to_uppercase())
-            .unwrap_or_default(),
-        _ => "main".to_string(),
-    });
+    // Oracle: 스키마를 생략한 테이블은 접속 사용자의 스키마
+    let oracle_user = (req.kind == DatabaseKind::Oracle)
+        .then(|| db_drivers::oracle::parse_oracle_url(&req.connection_url).map(|t| t.user.to_uppercase()).ok())
+        .flatten();
     // 캐시에 있으면 DB 접속 없이 즉시 사용 (Oracle 은 스키마 생략 시 접속 사용자 스키마에서 찾는다)
-    let cache_schema = if req.kind == DatabaseKind::Oracle { Some(pk_schema.as_str()) } else { schema.as_deref() };
-    let primary_keys = match cache::cached_primary_keys(&state, &req.connection_url, cache_schema, &table) {
+    let cache_schema = if req.kind == DatabaseKind::Oracle { schema.as_deref().or(oracle_user.as_deref()) } else { schema.as_deref() };
+    let cached = cache::cached_primary_keys(&state, &req.connection_url, cache_schema, &table);
+    // Oracle: 스키마 없이 쓴 이름이 자기 스키마에 없으면 시노님(개인 → 공용)이 가리키는 다른 스키마의 테이블이다.
+    // 캐시에 시노님과 대상 테이블이 있으면 대상 테이블의 PK 를 쓴다
+    let via_synonym = match (&cached, &oracle_user, &schema) {
+        (None, Some(user), None) => cache::cached_synonym_target(&state, &req.connection_url, user, &table)
+            .and_then(|(owner, name)| cache::cached_primary_keys(&state, &req.connection_url, Some(&owner), &name)),
+        _ => None,
+    };
+    let primary_keys = match cached.into_iter().chain(via_synonym).find(|pks| !pks.is_empty()) {
+        // 캐시에 PK 가 없다고 되어 있어도(캐시 뒤에 PK 를 만들었을 수 있음) DB 에 다시 묻는다
         Some(pks) => pks,
         None => {
+            // 캐시가 아직 적재되지 않았으면(처음 접속 직후 등) DB 에서 바로 읽는다.
+            // 스키마를 생략했으면 그 DB 의 현재 스키마(search_path / 현재 DB / 기본 스키마)에서 찾는다
             let live = async {
                 let driver = state.factory.get_driver(req.kind).ok()?;
                 let mut provider = driver.schema_provider(&req.connection_url).await.ok()?;
-                provider.get_primary_keys(&pk_schema, &table).await.ok()
+                let pk_schema = match (&schema, req.kind) {
+                    (Some(s), _) => s.clone(),
+                    (None, DatabaseKind::Oracle) => oracle_user.clone()?,
+                    (None, DatabaseKind::Sqlite) => "main".to_string(),
+                    (None, _) => provider.current_schema().await.ok().flatten()?,
+                };
+                let pks = provider.get_primary_keys(&pk_schema, &table).await.ok()?;
+                if !pks.is_empty() || schema.is_some() {
+                    return Some(pks);
+                }
+                // 자기 스키마에서 PK 를 못 찾았으면 시노님 대상 (Oracle 외에는 None)
+                match provider.resolve_synonym(&table).await.ok().flatten() {
+                    Some((owner, name)) => provider.get_primary_keys(&owner, &name).await.ok(),
+                    None => Some(pks),
+                }
             };
             tokio::time::timeout(std::time::Duration::from_secs(10), live)
                 .await

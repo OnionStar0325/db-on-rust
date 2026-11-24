@@ -144,7 +144,7 @@
 <div class="layout">
 <nav class="toc" id="toc" aria-label="목차">
   <div class="brand">db-on-rust</div>
-  <div class="ver">사용 설명서 · 2026-11-20</div>
+  <div class="ver">사용 설명서 · 2026-11-25</div>
   <ol>
     <li><a href="#intro">1. 소개와 화면 구성</a></li>
     <li><a href="#install">2. 설치와 실행</a>
@@ -171,6 +171,7 @@
         <li><a href="#run">실행·스크립트·Explain·취소</a></li>
         <li><a href="#complete">자동 완성과 검사</a></li>
         <li><a href="#vars">변수 바인딩</a></li>
+        <li><a href="#definition">정의 보기와 별칭 이동</a></li>
         <li><a href="#tx">트랜잭션 (자동/수동 커밋)</a></li>
         <li><a href="#tabs">탭</a></li>
         <li><a href="#split">에디터 분할</a></li>
@@ -203,7 +204,7 @@
   <h1>db-on-rust 사용 설명서</h1>
   <button class="print-btn" type="button" onclick="savePdf()" title="인쇄 창에서 대상을 'PDF로 저장'으로 고르세요">PDF로 저장</button>
 </div>
-<p class="print-only">2026-11-20 판</p>
+<p class="print-only">2026-11-25 판</p>
 <p class="lead">Rust 로 만든 멀티 DBMS 클라이언트입니다. Oracle, SQL Server, MySQL/MariaDB, PostgreSQL, SQLite 에 접속해 SQL 을 실행하고, 결과를 그리드에서 편집해 반영합니다.</p>
 
 <!-- ============================================================ 1 -->
@@ -349,7 +350,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
     <tr><td>그룹</td><td>사이드바·접속 목록에서 묶어 보일 그룹 이름</td></tr>
     <tr><td>캐시 대상 스키마</td><td>오브젝트를 캐시할 스키마 (비우면 모두)</td></tr>
     <tr><td>공용 캐시</td><td>같은 이름을 지정한 접속끼리 스키마 캐시를 함께 씁니다 (같은 구조의 여러 DB).</td></tr>
-    <tr><td>커넥션 풀</td><td>최대 연결 수(기본 5)와 유휴 연결 유지 시간(기본 10분)</td></tr>
+    <tr><td>커넥션 풀</td><td>최대 연결 수(기본 5)와 유휴 연결 유지 시간(기본 10분). 유휴 시간이 지나면 남는 연결은 닫지만 가장 최근 연결 하나는 남겨 2분마다 확인(ping)합니다. 그래서 접속은 <b>연결 끊기</b>를 누르기 전까지 유지되고, DB 서버나 방화벽이 끊은 연결은 다음 실행 때 자동으로 다시 엽니다. 수동 커밋 세션 연결도 같은 주기로 확인합니다.</td></tr>
     <tr><td>트랜잭션 모드</td><td>새 탭의 기본 모드: 자동 커밋 / 수동 커밋 (<a href="#tx">5. 트랜잭션</a>)</td></tr>
     <tr><td>Environment</td><td>Production / Staging / Development / Local (<a href="#env">아래</a>)</td></tr>
     <tr><td>읽기 전용</td><td>조회가 아닌 문장(INSERT/UPDATE/DELETE/DDL, CTE 안의 변경 포함)을 서버가 거부합니다.</td></tr>
@@ -372,14 +373,19 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
   <img src="img/03-sidebar.png" alt="사이드바: 세 접속의 트리와 doc 검색 결과" width="300" height="560" style="max-width:300px">
   <figcaption>그림 4. 접속 중인 세 DB 의 트리와 "doc" 검색 결과</figcaption>
 </figure>
+<figure>
+  <img src="img/30-sidebar-sequences.png" alt="사이드바: public 스키마의 views 와 sequences 폴더, 시퀀스 두 개와 마지막 값" width="300" height="560" style="max-width:300px">
+  <figcaption>그림 5. sequences 폴더. 오른쪽 숫자는 시퀀스의 마지막 값입니다.</figcaption>
+</figure>
 <ul>
   <li><b>Active Data Source</b>: 입력해서 찾는 접속 선택 상자. 연필은 접속 편집, 플러그 아이콘은 이 접속의 DB 연결 끊기입니다.</li>
-  <li><b>루트 노드</b>: 현재 접속과 DB 연결이 열려 있는 모든 접속을 보여 줍니다. 서버 아이콘 색이 연결 상태입니다 (녹색 연결됨, 파랑 연결 중, 회색 끊김).</li>
+  <li><b>루트 노드</b>: 현재 접속과 DB 연결이 열려 있는 모든 접속을 보여 줍니다. 서버 아이콘 색이 연결 상태입니다 (녹색 연결됨, 파랑 연결 중, 회색 끊김). 한 번 연결한 접속은 오래 쓰지 않아도 연결 끊기 전까지 연결됨으로 남습니다.</li>
   <li>다른 접속의 루트를 클릭하면 에디터가 그 접속의 탭으로 바뀝니다 (탭이 없으면 새 콘솔). 현재 접속의 루트는 펼치기/접기입니다.</li>
   <li><b>오브젝트 검색</b>: 이름 일부로 거릅니다. 입력이 멈추고 0.3초 뒤에 적용되며, Esc 나 X 로 바로 지웁니다.</li>
   <li><b>모두 펼치기/접기</b>: 검색창 아래 두 아이콘은 모든 트리, 루트 행에 마우스를 올리면 나오는 아이콘은 그 트리만. 펼치기는 스키마와 폴더까지 엽니다 (컬럼은 열지 않습니다).</li>
   <li><b>선택 시 펼침</b>(기본 켬): 접속을 고르면 그 트리를 펼칩니다. <b>활성 DB만</b>(기본 끔): 접속을 고르면 다른 접속의 트리를 접습니다.</li>
   <li>테이블을 펼치면 컬럼과 타입이 나오고, PK 는 열쇠 아이콘으로 표시됩니다.</li>
+  <li><b>sequences</b> 폴더(Oracle, PostgreSQL, SQL Server): 스키마의 시퀀스와 마지막 값을 보여 줍니다. 마우스를 올리면 증가값, 범위, CACHE, CYCLE 여부가 나옵니다. 우클릭으로 이름을 복사합니다.</li>
   <li><b>더블클릭</b>: 테이블은 새 탭에 Quick Query(상위 행 조회), 프로시저/함수는 정의를 새 탭에 엽니다.</li>
   <li><b>우클릭</b>: 이름 복사, 스키마 포함 이름 복사, 선택한 오브젝트의 캐시 갱신, 전체 갱신, 연결 끊기. Ctrl/Shift+클릭으로 여러 노드를 골라 함께 갱신합니다.</li>
 </ul>
@@ -400,38 +406,85 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 <p>실행한 문장의 줄 번호 옆에 진행 표시(회전 → 녹색)가 나오고, 실패하면 에디터 아래에 오류와 해당 문장 표시가 남습니다. 실행 시간 제한(기본 300초)을 넘으면 DB 에서 문장을 멈추고 오류로 알립니다.</p>
 <figure>
   <img src="img/27-run-error.png" alt="오류 표시: 잘못된 컬럼명에 빨간 구불선, 에디터 아래 오류 메시지" width="1190" height="520">
-  <figcaption>그림 5. 실행 오류. 스키마 검사가 잘못된 컬럼명에 구불선을 긋고, 실행 오류는 에디터 아래에 남습니다.</figcaption>
+  <figcaption>그림 6. 실행 오류. 스키마 검사가 잘못된 컬럼명에 구불선을 긋고, 실행 오류는 에디터 아래에 남습니다.</figcaption>
 </figure>
 
 <h3 id="complete">자동 완성과 검사</h3>
 <figure>
   <img src="img/04-autocomplete.png" alt="별칭 o 뒤에서 customer 컬럼을 추천하는 자동 완성" width="900" height="420">
-  <figcaption>그림 6. 스키마 캐시 기반 자동 완성 (별칭 <code>o.</code> 뒤 컬럼)</figcaption>
+  <figcaption>그림 7. 스키마 캐시 기반 자동 완성 (별칭 <code>o.</code> 뒤 컬럼)</figcaption>
 </figure>
 <ul>
-  <li>입력 중이나 <kbd>Ctrl+Space</kbd> 로 테이블·뷰·컬럼·스키마·함수·키워드를 추천합니다. 밑줄을 빼고 쳐도 찾습니다 (<code>tbabc</code> → <code>TB_ABC_DEF</code>).</li>
+  <li>입력 중이나 <kbd>Ctrl+Space</kbd> 로 테이블·뷰·컬럼·스키마·함수·시퀀스·키워드를 추천합니다. 밑줄을 빼고 쳐도 찾습니다 (<code>tbabc</code> → <code>TB_ABC_DEF</code>).</li>
+  <li>추천 창은 긴 컬럼명과 타입이 보이도록 에디터 폭의 50% 까지 넓어집니다. 창 가장자리를 끌어 바꾼 크기는 그대로 유지됩니다.</li>
+  <li><b>시퀀스</b>: 컬럼 자리(SELECT 목록, VALUES 등)에서 시퀀스 이름을 추천하고 증가값을 함께 보여 줍니다. <code>FROM</code> 뒤에서는 추천하지 않습니다. Oracle 은 <code>시퀀스.</code> 뒤에 <code>NEXTVAL</code> / <code>CURRVAL</code> 을 추천합니다.</li>
   <li><b>Live Templates</b>: 약어를 치고 <kbd>Tab</kbd> 을 누르면 문장으로 펼칩니다 (예: <code>sel</code>, <code>ins</code>, <code>ij</code>). 설정에서 편집합니다.</li>
-  <li>입력이 멈추면 서버가 구문과 스키마(없는 테이블·컬럼)를 검사해 빨간 구불선을 긋습니다.</li>
+  <li>입력이 멈추면 서버가 구문과 스키마(없는 테이블·컬럼)를 검사해 빨간 구불선을 긋습니다. 구문 검사기가 모르는 <code>ALTER SEQUENCE</code> 와 <code>CREATE SEQUENCE</code>(Oracle 의 <code>NOCACHE</code> 같은 옵션 포함)는 오류로 표시하지 않고, 그 앞뒤 문장은 그대로 검사합니다.</li>
+  <li>경고·오류 구불선에 마우스를 올리면 설명이 문장 바로 아래에 뜹니다 (아래 공간이 모자랄 때만 위).</li>
   <li><b>NOLOCK 경고</b>(SQL Server, 접속 옵션): SELECT 안의 테이블마다 <code>WITH (NOLOCK)</code> 이 없으면 주황 구불선을 긋습니다. 서브쿼리·CTE 본문·<code>INSERT ... SELECT</code> 원본까지 보고, 임시 테이블(<code>#</code>)·테이블 변수(<code>@</code>)·CTE 이름·변경 대상은 보지 않습니다. <code>READUNCOMMITTED</code> 와 예전 문법 <code>t (NOLOCK)</code> 도 인정합니다.</li>
 </ul>
 <figure>
   <img src="img/15-nolock.png" alt="NOLOCK 이 없는 테이블에 경고 구불선과 메시지" width="900" height="300">
-  <figcaption>그림 7. NOLOCK 경고. 서브쿼리의 테이블에는 힌트가 있어 경고가 없습니다.</figcaption>
+  <figcaption>그림 8. NOLOCK 경고. 서브쿼리의 테이블에는 힌트가 있어 경고가 없습니다.</figcaption>
+</figure>
+<figure>
+  <img src="img/33-autocomplete-sequence.png" alt="doc 입력 뒤 자동 완성: 테이블, 뷰와 함께 시퀀스 doc_order_seq 를 SEQUENCE · public · INCREMENT BY 1 로 표시" width="900" height="300">
+  <figcaption>그림 9. 시퀀스 추천. 테이블·뷰와 함께 나오고 증가값을 보여 줍니다.</figcaption>
 </figure>
 <p>편집 단축키: <kbd>Ctrl+D</kbd> 줄 복제, <kbd>Ctrl+Y</kbd> 줄 삭제, <kbd>Alt+J</kbd> 다음 같은 항목을 선택에 추가, <kbd>Alt+Shift+J</kbd> 마지막에 추가한 선택 빼기, <kbd>Ctrl+Shift+I</kbd> 컬럼(세로) 선택 모드. 앱 단축키와 겹치는 Monaco 기본 단축키는 해제되어 앱 동작만 실행됩니다 (다시 실행은 <kbd>Ctrl+Shift+Z</kbd>).</p>
 
 <h3 id="vars">변수 바인딩</h3>
 <p><code>:name</code>, <code>$name</code>, <code>$1</code>, <code>#{name}</code> 같은 변수가 있으면 실행할 때 값을 묻습니다. 문자열은 따옴표를 붙여 입력합니다. 값은 DB 별 바인딩으로 넘어가므로 SQL 에 그대로 붙지 않습니다. 도구 모음의 <b>변수 바인딩</b> 으로 미리 확인할 수 있습니다.</p>
+<p>에디터는 <code>:name</code>, <code>$name</code>, <code>$1</code> 변수를 <span style="color:#D5B778">금색</span>으로 칠합니다. PostgreSQL 캐스트 <code>::text</code>, Oracle 의 <code>v$session</code> 같은 이름, 문자열 안의 <code>:</code> 는 변수가 아닙니다.</p>
 <figure>
-  <img src="img/05-variables.png" alt="변수 바인딩 입력 창: min_amount 와 status 값 입력" width="1440" height="860">
-  <figcaption>그림 8. 변수 바인딩</figcaption>
+  <img src="img/05-variables.png" alt="변수 바인딩 입력 창: status 에 'PAID' 입력, Tab·Ctrl+Enter·Esc 안내" width="1440" height="860">
+  <figcaption>그림 10. 변수 바인딩. 창이 열리면 첫 입력 칸에 커서가 있습니다.</figcaption>
+</figure>
+<div class="table-wrap"><table>
+  <thead><tr><th>키 (변수 바인딩 창)</th><th>동작</th></tr></thead>
+  <tbody>
+    <tr><td><kbd>Tab</kbd> / <kbd>Shift+Tab</kbd></td><td>다음 / 이전 입력 칸 (끝에서 처음으로 돌아갑니다)</td></tr>
+    <tr><td><kbd>Ctrl+Enter</kbd></td><td>입력한 값으로 실행</td></tr>
+    <tr><td><kbd>Esc</kbd></td><td>닫기 (실행하지 않음)</td></tr>
+  </tbody>
+</table></div>
+
+<h3 id="definition">정의 보기와 별칭 이동</h3>
+<ul>
+  <li><b>별칭 hover</b>: 테이블 별칭(<code>o.</code> 의 <code>o</code> 나 <code>FROM doc_orders o</code> 의 <code>o</code>)에 마우스를 올리면 가리키는 테이블 이름을, 인라인 뷰 별칭이면 그 서브쿼리를 보여 줍니다. CTE 이름은 <code>WITH</code> 절 정의를 보여 줍니다.</li>
+  <li><b>Ctrl+클릭</b>(또는 <kbd>F12</kbd>): 별칭에서 <code>FROM</code>·<code>JOIN</code> 절의 테이블 이름이나 인라인 뷰로 커서를 옮깁니다. 같은 별칭이 여러 서브쿼리에 있으면 그 위치를 감싸는 가장 안쪽 정의로 갑니다.</li>
+  <li><b><kbd>Ctrl+Q</kbd></b>: 커서 위치 오브젝트의 정의를 팝업으로 보여 줍니다. 단축키는 설정 &gt; 키맵(정의 보기)에서 바꿉니다.
+    <ul>
+      <li>테이블: 컬럼·타입·NOT NULL·PK 로 만든 <code>CREATE TABLE</code></li>
+      <li>뷰: DB 에서 읽은 뷰 정의</li>
+      <li>프로시저/함수: 정의 (캐시된 것이 있으면 캐시)</li>
+      <li>시퀀스: 증가값·범위·CYCLE·CACHE 와 마지막 값</li>
+      <li>시노님(Oracle): 가리키는 오브젝트의 정의와 시노님 이름</li>
+      <li>별칭이나 <code>e.name</code> 같은 컬럼: 별칭이 가리키는 테이블의 정의, 인라인 뷰면 그 서브쿼리</li>
+    </ul>
+  </li>
+  <li>스키마를 생략한 이름은 Oracle 이면 접속 사용자 스키마, 그 사용자의 시노님, 공용 시노님 순서로 찾고, 다른 DB 는 현재 스키마에서 찾습니다. 스키마 캐시에 없으면 DB 에서 직접 읽습니다.</li>
+</ul>
+<div class="grid2">
+  <figure>
+    <img src="img/31-alias-hover.png" alt="별칭 s 에 마우스를 올려 인라인 뷰 서브쿼리를 보여 주는 팝업" width="900" height="380">
+    <figcaption>그림 11. 인라인 뷰 별칭 <code>s</code> 에 마우스를 올린 모습</figcaption>
+  </figure>
+  <figure>
+    <img src="img/32-quick-definition.png" alt="doc_orders 에서 Ctrl+Q: CREATE TABLE public.doc_orders 정의 팝업" width="900" height="380">
+    <figcaption>그림 12. 테이블에서 <kbd>Ctrl+Q</kbd></figcaption>
+  </figure>
+</div>
+<figure>
+  <img src="img/32b-quick-definition-view.png" alt="doc_order_summary 에서 Ctrl+Q: CREATE OR REPLACE VIEW 정의 팝업" width="900" height="380">
+  <figcaption>그림 13. 뷰에서 <kbd>Ctrl+Q</kbd>. DB 에서 읽은 뷰 정의를 보여 줍니다.</figcaption>
 </figure>
 
 <h3 id="tx">트랜잭션 (자동/수동 커밋)</h3>
 <p>도구 모음 오른쪽의 <b>Tx</b> 를 눌러 탭의 모드를 바꿉니다. 수동 커밋 탭은 커넥션 풀과 별개인 전용 연결 하나를 쓰고, 변경이 있으면 탭에 <b>TX</b>, 도구 모음에 <b>● 커밋 대기</b> 가 표시됩니다. <b>커밋</b>/<b>롤백</b> 버튼으로 끝냅니다.</p>
 <figure>
   <img src="img/13-manual-commit.png" alt="수동 커밋 탭: 커밋/롤백 버튼과 커밋 대기 표시" width="1190" height="140">
-  <figcaption>그림 9. 수동 커밋 모드에서 UPDATE 를 실행한 뒤</figcaption>
+  <figcaption>그림 14. 수동 커밋 모드에서 UPDATE 를 실행한 뒤</figcaption>
 </figure>
 <ul>
   <li>커밋하지 않은 변경이 있는 탭을 닫거나 접속을 바꾸면 롤백할지 묻습니다.</li>
@@ -451,7 +504,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 <h3 id="split">에디터 분할</h3>
 <figure>
   <img src="img/16-split.png" alt="에디터 세 열 분할, 오른쪽 열은 다시 위아래로 분할" width="1440" height="860">
-  <figcaption>그림 10. 에디터 분할. 결과 그리드는 하나이고 포커스 창의 탭 결과를 보여 줍니다.</figcaption>
+  <figcaption>그림 15. 에디터 분할. 결과 그리드는 하나이고 포커스 창의 탭 결과를 보여 줍니다.</figcaption>
 </figure>
 <ul>
   <li>탭 우클릭 &gt; <b>오른쪽으로 분할</b> / <b>아래로 분할</b>: 그 탭을 새 창으로 옮깁니다. 창에 그 탭 하나뿐이면 빈 콘솔이 남습니다. 몇 개든 나눌 수 있고 경계선을 끌어 크기를 바꿉니다.</li>
@@ -463,11 +516,11 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 <div class="grid2">
   <figure>
     <img src="img/17-tab-switcher.png" alt="Ctrl+E 탭 전환 목록" width="1440" height="860">
-    <figcaption>그림 11. 탭 전환 (<kbd>Ctrl+E</kbd>)</figcaption>
+    <figcaption>그림 16. 탭 전환 (<kbd>Ctrl+E</kbd>)</figcaption>
   </figure>
   <figure>
     <img src="img/18-conn-switcher.png" alt="Ctrl+Shift+E 접속 전환 목록" width="1440" height="860">
-    <figcaption>그림 12. 접속 전환 (<kbd>Ctrl+Shift+E</kbd>)</figcaption>
+    <figcaption>그림 17. 접속 전환 (<kbd>Ctrl+Shift+E</kbd>)</figcaption>
   </figure>
 </div>
 <ul>
@@ -489,26 +542,32 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 
 <h3 id="grid-edit">편집과 Apply</h3>
 <p>단일 테이블 SELECT 이고 그 테이블의 PK 가 결과에 모두 있으면 편집할 수 있습니다. 그렇지 않으면 그리드 위에 이유가 표시됩니다.</p>
+<p>PK 는 스키마 캐시에서 먼저 찾고, 없으면 DB 에서 바로 읽습니다 (캐시를 적재하기 전 첫 실행도 편집 가능). 스키마를 생략한 테이블은 현재 스키마(PostgreSQL search_path, MySQL 현재 DB, SQL Server 기본 스키마)에서 찾습니다. Oracle 은 접속 사용자 스키마 → 그 사용자의 시노님 → 공용 시노님 순서로 찾으므로, 공용 시노님으로 쓰는 다른 스키마의 테이블도 편집할 수 있습니다. 적용 SQL 에는 입력한 이름(시노님)이 그대로 들어갑니다.</p>
 <figure>
   <img src="img/06-grid-edit.png" alt="수정한 셀이 노란색으로 표시되고 오른쪽 Apply SQL 에 UPDATE 문 미리보기" width="1440" height="860">
-  <figcaption>그림 13. 셀 두 개를 고친 상태. 오른쪽 Apply SQL 에 만들어질 문장이 보입니다 (Dry-Run).</figcaption>
+  <figcaption>그림 18. 셀 두 개를 고친 상태. 오른쪽 Apply SQL 에 만들어질 문장이 보입니다 (Dry-Run).</figcaption>
 </figure>
 <ul>
   <li>더블클릭/<kbd>Enter</kbd>/<kbd>F2</kbd> 로 셀 편집, <kbd>Ctrl+Alt+N</kbd> 으로 NULL 입력.</li>
   <li><b>+</b> 행 추가, 휴지통(<kbd>Ctrl+Y</kbd>)으로 삭제 표시, 되돌리기 아이콘은 모든 변경 취소(Revert).</li>
-  <li>TSV(엑셀 등에서 복사한 표)를 붙여 넣으면 여러 셀에 들어가고, 마지막 행 아래로 넘치는 줄은 새 행으로 추가됩니다.</li>
+  <li><b>행 복제</b>(<kbd>Ctrl+D</kbd>, 휴지통 옆 아이콘, 우클릭 메뉴): 선택한 행(셀 영역이면 걸친 행 모두)을 지금 값(고친 값 포함) 그대로 새 행으로 추가하고 새 행을 선택합니다. 삭제 표시한 행은 건너뜁니다. PK 도 그대로 복사되므로 적용 전에 바꾸세요.</li>
+  <li>TSV(엑셀 등에서 복사한 표)를 붙여 넣으면 여러 셀에 들어가고, 마지막 행 아래로 넘치는 줄은 새 행으로 추가됩니다. 붙여 넣은 영역이 선택되고 선택 셀은 붙여넣기 시작 위치(왼쪽 위)로 돌아옵니다.</li>
   <li><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Shift+Z</kbd> 로 그리드 변경을 되돌리고 다시 실행합니다.</li>
   <li><b>Apply (n)</b> 을 누르면 확인 창에서 SQL 을 보여 주고, 확인하면 한 트랜잭션으로 반영합니다. 한 행이라도 0행이 반영되면 전체를 롤백합니다. 적용 중에 <b>취소 (롤백)</b> 할 수 있습니다.</li>
 </ul>
 <figure>
   <img src="img/07-apply-modal.png" alt="Apply 확인 창: UPDATE 문 두 개" width="1440" height="860">
-  <figcaption>그림 14. Apply 확인. 운영 환경이면 경고와 함께 "위험 확인 및 적용" 버튼이 나옵니다.</figcaption>
+  <figcaption>그림 19. Apply 확인. 운영 환경이면 경고와 함께 "위험 확인 및 적용" 버튼이 나옵니다.</figcaption>
+</figure>
+<figure>
+  <img src="img/34-grid-duplicate.png" alt="셀 영역 우클릭 메뉴의 2개 행 복제(Ctrl+D) 항목과 맨 아래 복제된 새 행, 휴지통 옆 복제 아이콘" width="1440" height="860">
+  <figcaption>그림 20. 행 복제. 맨 아래 <b>+</b> 행이 복제한 행이고, 도구 모음 휴지통 옆에 복제 아이콘이 있습니다.</figcaption>
 </figure>
 
 <h3 id="grid-copy">복사·SQL 생성</h3>
 <figure>
   <img src="img/09-grid-menu.png" alt="셀 우클릭 메뉴: 복사, INSERT/UPDATE/MERGE 문 복사, IN 조건 값 복사, 필터, 셀 편집, 행 추가와 삭제" width="1440" height="860">
-  <figcaption>그림 15. 셀 영역 우클릭 메뉴</figcaption>
+  <figcaption>그림 21. 셀 영역 우클릭 메뉴</figcaption>
 </figure>
 <ul>
   <li><b>복사</b>(<kbd>Ctrl+C</kbd>)는 TSV, <b>복사 (헤더 포함)</b>, <b>값 복사</b>.</li>
@@ -520,21 +579,21 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 <h3 id="export">내보내기</h3>
 <figure>
   <img src="img/10-export.png" alt="내보내기 메뉴: CSV, TSV, JSON, Markdown, Excel, SQL 문" width="1440" height="860">
-  <figcaption>그림 16. 내보내기 (하단 패널 오른쪽 아이콘)</figcaption>
+  <figcaption>그림 22. 내보내기 (하단 패널 오른쪽 아이콘)</figcaption>
 </figure>
 <p>CSV, TSV, JSON, Markdown, Excel(.xlsx, 서버에서 생성), SQL 문(INSERT/UPDATE/MERGE)으로 저장합니다. 아직 불러오지 않은 행이 있으면 지금까지 불러온 행만 저장된다고 알려 줍니다.</p>
 
 <h3 id="compare">행 비교</h3>
 <figure>
   <img src="img/11-compare.png" alt="행 비교 창: 두 행의 컬럼 값을 나란히, 다른 값 강조" width="1440" height="860">
-  <figcaption>그림 17. 행 비교. 첫 행이 기준이고 다른 값은 강조됩니다.</figcaption>
+  <figcaption>그림 23. 행 비교. 첫 행이 기준이고 다른 값은 강조됩니다.</figcaption>
 </figure>
-<p>행 번호를 Ctrl/Shift+클릭으로 고르고 <kbd>Ctrl+D</kbd>(또는 비교 버튼). 표/JSON 보기, "다른 컬럼만", 컬럼 이동(<kbd>Ctrl+O</kbd>), Markdown 복사·저장을 지원합니다. 창은 끌어서 옮기고 크기를 바꿀 수 있습니다.</p>
+<p>행 번호를 Ctrl/Shift+클릭으로 고르고 <kbd>Ctrl+Shift+D</kbd>(또는 비교 버튼). 표/JSON 보기, "다른 컬럼만", 컬럼 이동(<kbd>Ctrl+O</kbd>), Markdown 복사·저장을 지원합니다. 창은 끌어서 옮기고 크기를 바꿀 수 있습니다.</p>
 
 <h3 id="json">JSON View</h3>
 <figure>
   <img src="img/08-json-view.png" alt="JSON View: 선택한 행을 JSON 으로 보여 주고 JSONB meta 값을 펼쳐 보임" width="1440" height="860">
-  <figcaption>그림 18. JSON View. 선택한 셀(meta, JSONB)이 강조됩니다.</figcaption>
+  <figcaption>그림 24. JSON View. 선택한 셀(meta, JSONB)이 강조됩니다.</figcaption>
 </figure>
 <p>오른쪽 패널의 JSON View 는 선택한 행을 JSON 으로 보여 주고, JSON/JSONB 값은 펼쳐 보입니다. 키워드나 <code>/정규식/</code> 으로 거르고 복사할 수 있습니다. 패널은 오른쪽 위 화살표로 접고 폅니다.</p>
 
@@ -542,7 +601,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 <h2 id="multi">7. 멀티 DB 탭</h2>
 <figure>
   <img src="img/12-multi-db.png" alt="멀티 탭: 대상 세 DB 에 같은 집계 쿼리를 실행해 한 그리드로 합친 결과" width="1440" height="860">
-  <figcaption>그림 19. 멀티 DB 탭. CONNECTION 컬럼에 결과를 낸 DB 가 표시됩니다.</figcaption>
+  <figcaption>그림 25. 멀티 DB 탭. CONNECTION 컬럼에 결과를 낸 DB 가 표시됩니다.</figcaption>
 </figure>
 <ol>
   <li>탭 바의 <b>+</b> 옆 화살표 &gt; <b>멀티 탭 (여러 DB 동시 실행)</b>.</li>
@@ -555,7 +614,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 <h2 id="safety">8. 안전 장치</h2>
 <figure>
   <img src="img/14-prod-confirm.png" alt="운영 접속에서 WHERE 없는 DELETE 실행 전 확인 창" width="1440" height="860">
-  <figcaption>그림 20. 운영(prod-mssql) 접속에서 WHERE 없는 DELETE. 처음 포커스는 취소 버튼에 있습니다.</figcaption>
+  <figcaption>그림 26. 운영(prod-mssql) 접속에서 WHERE 없는 DELETE. 처음 포커스는 취소 버튼에 있습니다.</figcaption>
 </figure>
 <ul>
   <li><b>운영 환경 변경 확인</b>: 조회가 아닌 문장(WITH ... DELETE, SELECT INTO, SET 등 포함, 서버의 읽기 전용 기준과 같음)은 실행 전에 대상 환경을 보여 주고 묻습니다.</li>
@@ -570,11 +629,11 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 <div class="grid2">
   <figure>
     <img src="img/19-history.png" alt="하단 패널의 실행 기록 탭" width="1440" height="860">
-    <figcaption>그림 21. 실행 기록 탭</figcaption>
+    <figcaption>그림 27. 실행 기록 탭</figcaption>
   </figure>
   <figure>
     <img src="img/20-history-palette.png" alt="Ctrl+Alt+H 실행 기록 팔레트" width="1440" height="860">
-    <figcaption>그림 22. 실행 기록 팔레트 (<kbd>Ctrl+Alt+H</kbd>)</figcaption>
+    <figcaption>그림 28. 실행 기록 팔레트 (<kbd>Ctrl+Alt+H</kbd>)</figcaption>
   </figure>
 </div>
 <p>실행한 문장은 접속별로 서버 데이터 폴더에 최근 1000건까지 남습니다 (성공/실패, 시간, 행 수). SQL 로 검색하고, 더블클릭이나 팔레트의 <kbd>Enter</kbd> 로 에디터에 넣거나 현재 접속에서 다시 실행합니다. "모든 커넥션" 으로 전체를 보고, "기록 지우기" 로 지웁니다.</p>
@@ -583,9 +642,10 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 <h2 id="cache">10. 스키마 캐시</h2>
 <figure>
   <img src="img/21-schema-cache.png" alt="스키마 캐시 관리 창: 스키마별 테이블·뷰·루틴·컬럼 수와 갱신 시각" width="1440" height="860">
-  <figcaption>그림 23. 스키마 캐시 관리 (사이드바 머리글의 보관함 아이콘)</figcaption>
+  <figcaption>그림 29. 스키마 캐시 관리 (사이드바 머리글의 보관함 아이콘). 시퀀스 수도 보여 줍니다.</figcaption>
 </figure>
-<p>캐시는 사이드바 트리, 컬럼 조회, 자동 완성, 구문 검사, 그리드 편집(키 컬럼)에 쓰입니다. 시간이 지나도 만료되지 않으며 DDL(CREATE/ALTER/DROP)을 실행하면 자동으로 갱신됩니다. 그 밖의 변경은 이 창이나 트리 우클릭에서 스키마/오브젝트 단위로 갱신합니다. 캐시 대상 스키마를 지정하면 그 스키마만 캐시합니다.</p>
+<p>캐시에는 테이블·뷰·컬럼·PK, 프로시저/함수, 시노님(Oracle), 시퀀스(Oracle·PostgreSQL·SQL Server)가 들어갑니다. 시퀀스가 생기기 전에 저장된 캐시는 처음 쓸 때 한 번 다시 읽습니다.</p>
+<p>캐시는 사이드바 트리, 컬럼 조회, 자동 완성, 구문 검사, 그리드 편집(키 컬럼), 정의 보기(<kbd>Ctrl+Q</kbd>)에 쓰입니다. 시간이 지나도 만료되지 않으며 DDL(CREATE/ALTER/DROP)을 실행하면 자동으로 갱신됩니다. 그 밖의 변경은 이 창이나 트리 우클릭에서 스키마/오브젝트 단위로 갱신합니다. 캐시 대상 스키마를 지정하면 그 스키마만 캐시합니다.</p>
 
 <!-- ============================================================ 11 -->
 <h2 id="settings">11. 설정</h2>
@@ -593,19 +653,19 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 <div class="grid2">
   <figure>
     <img src="img/22-settings-editor.png" alt="설정: 에디터" width="1440" height="860">
-    <figcaption>그림 24. 에디터: 탭 구성, SQL 포맷팅 방식, 단일 탭 모드</figcaption>
+    <figcaption>그림 30. 에디터: 탭 구성, SQL 포맷팅 방식, 단일 탭 모드</figcaption>
   </figure>
   <figure>
     <img src="img/23-settings-exec.png" alt="설정: 쿼리 실행" width="1440" height="860">
-    <figcaption>그림 25. 쿼리 실행</figcaption>
+    <figcaption>그림 31. 쿼리 실행</figcaption>
   </figure>
   <figure>
     <img src="img/24-settings-keymap.png" alt="설정: 키맵" width="1440" height="860">
-    <figcaption>그림 26. 키맵</figcaption>
+    <figcaption>그림 32. 키맵</figcaption>
   </figure>
   <figure>
     <img src="img/25-settings-templates.png" alt="설정: Live Templates" width="1440" height="860">
-    <figcaption>그림 27. Live Templates</figcaption>
+    <figcaption>그림 33. Live Templates</figcaption>
   </figure>
 </div>
 <div class="table-wrap"><table>
@@ -628,7 +688,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 </table></div>
 <figure>
   <img src="img/26-settings-storage.png" alt="설정: 저장소. --persist 없이 실행한 웹 빌드라 파일 저장이 꺼져 있다는 안내" width="1440" height="860">
-  <figcaption>그림 28. 저장소. <code>--persist</code> 없이 실행한 웹 빌드에서는 파일 저장이 꺼져 있다고 알려 줍니다.</figcaption>
+  <figcaption>그림 34. 저장소. <code>--persist</code> 없이 실행한 웹 빌드에서는 파일 저장이 꺼져 있다고 알려 줍니다.</figcaption>
 </figure>
 
 <!-- ============================================================ 12 -->
@@ -646,15 +706,17 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
     <tr><td>설정</td><td><kbd>Ctrl+Alt+S</kbd></td><td>⚙</td></tr>
     <tr><td>탭 전환 / 접속 전환 / 실행 기록</td><td><kbd>Ctrl+E</kbd> / <kbd>Ctrl+Shift+E</kbd> / <kbd>Ctrl+Alt+H</kbd></td><td>⚙</td></tr>
     <tr><td>새 콘솔 탭 / 탭 닫기</td><td><kbd>Ctrl+Alt+N</kbd> / <kbd>Ctrl+F4</kbd> (보조 키 <kbd>Ctrl+Alt+W</kbd>)</td><td>⚙</td></tr>
+    <tr><td>정의 보기 (커서 위치의 테이블·뷰·프로시저·함수·시퀀스·시노님·별칭)</td><td><kbd>Ctrl+Q</kbd></td><td>⚙</td></tr>
+    <tr><td>별칭·CTE 정의로 이동 (FROM 절의 테이블 이름 / 인라인 뷰)</td><td><kbd>Ctrl</kbd>+클릭 · <kbd>F12</kbd></td><td></td></tr>
     <tr><td>자동 완성</td><td><kbd>Ctrl+Space</kbd></td><td></td></tr>
     <tr><td>에디터 다시 실행</td><td><kbd>Ctrl+Shift+Z</kbd></td><td></td></tr>
     <tr><td colspan="3"><b>결과 그리드</b> (그리드에 포커스가 있을 때)</td></tr>
     <tr><td>복사 / 붙여넣기</td><td><kbd>Ctrl+C</kbd> / <kbd>Ctrl+V</kbd></td><td></td></tr>
     <tr><td>셀 편집 / NULL</td><td><kbd>Enter</kbd>·<kbd>F2</kbd> / <kbd>Ctrl+Alt+N</kbd></td><td></td></tr>
-    <tr><td>행 삭제 표시</td><td><kbd>Ctrl+Y</kbd></td><td></td></tr>
+    <tr><td>행 삭제 표시 / 선택 행 복제</td><td><kbd>Ctrl+Y</kbd> / <kbd>Ctrl+D</kbd></td><td></td></tr>
     <tr><td>되돌리기 / 다시 실행</td><td><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Shift+Z</kbd></td><td></td></tr>
     <tr><td>행 전체 / 컬럼 전체 / 모두 선택</td><td><kbd>Shift+Space</kbd> / <kbd>Ctrl+Shift+I</kbd> / <kbd>Ctrl+A</kbd></td><td></td></tr>
-    <tr><td>선택한 행 비교 / 컬럼 이동</td><td><kbd>Ctrl+D</kbd> / <kbd>Ctrl+O</kbd></td><td></td></tr>
+    <tr><td>선택한 행 비교 / 컬럼 이동</td><td><kbd>Ctrl+Shift+D</kbd> / <kbd>Ctrl+O</kbd></td><td></td></tr>
     <tr><td colspan="3"><b>팔레트</b></td></tr>
     <tr><td>오른쪽 새 창에 열기</td><td><kbd>Shift+Enter</kbd> / Shift+클릭</td><td></td></tr>
     <tr><td>탭 닫기 / 창 닫기 (Ctrl+E 목록)</td><td><kbd>Delete</kbd> / <kbd>Shift+Delete</kbd></td><td></td></tr>
@@ -665,7 +727,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 <h2 id="layout">13. 좁은 화면</h2>
 <figure>
   <img src="img/28-narrow.png" alt="너비 420px 화면: 사이드바와 오른쪽 패널이 접힌 막대로 바뀜" width="420" height="800" style="max-width:320px">
-  <figcaption>그림 29. 너비 420px. 사이드바와 오른쪽 패널은 접힌 막대가 됩니다.</figcaption>
+  <figcaption>그림 35. 너비 420px. 사이드바와 오른쪽 패널은 접힌 막대가 됩니다.</figcaption>
 </figure>
 <p>창 너비가 900px 보다 좁으면 오른쪽 패널이 접히고 열면 에디터 위에 겹쳐 뜹니다. 640px 보다 좁으면 사이드바가 왼쪽 막대를 눌러 여는 서랍이 됩니다. 패널 경계선은 끌어서 크기를 바꿀 수 있습니다.</p>
 
@@ -679,14 +741,15 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
     <tr><td>non-loopback 오류로 시작하지 않음</td><td><code>--host</code> 가 루프백이 아니면 <code>--allow-remote</code> 가 필요합니다.</td></tr>
     <tr><td>Oracle 접속 오류 (DPI-1047 등)</td><td>Instant Client 폴더를 실행 파일 옆에 두거나 PATH 에 넣으세요.</td></tr>
     <tr><td>트리·자동 완성에 새 테이블이 없음</td><td>스키마 캐시를 갱신하세요 (트리 우클릭 또는 스키마 캐시 관리).</td></tr>
-    <tr><td>그리드를 편집할 수 없음</td><td>단일 테이블 SELECT 이고 PK 컬럼이 결과에 모두 있어야 합니다. 그리드 위 안내를 보세요.</td></tr>
+    <tr><td>그리드를 편집할 수 없음</td><td>단일 테이블 SELECT 이고 PK 컬럼이 결과에 모두 있어야 합니다. 그리드 위 안내를 보세요. Oracle 에서 접속 사용자 스키마에 공용 시노님과 같은 이름의 테이블을 새로 만들었다면 스키마 캐시를 갱신하세요.</td></tr>
+    <tr><td>오래 쉬었다가 실행하면 첫 실행이 느림</td><td>DB 서버나 방화벽이 끊은 연결을 버리고 새로 연결했습니다. 접속 상태는 연결 끊기 전까지 유지됩니다.</td></tr>
     <tr><td>쿼리가 "Query timed out" 으로 끝남</td><td>설정 &gt; 쿼리 실행의 시간 제한(기본 300초)을 늘리거나 0(제한 없음)으로 바꾸세요.</td></tr>
     <tr><td>"트랜잭션 세션을 다시 열었습니다" 경고</td><td>이전 작업이 도중에 끊겨 수동 커밋 세션을 닫았습니다. 커밋하지 않은 변경은 롤백되었습니다.</td></tr>
     <tr><td>브라우저에서 Ctrl+F4 를 누르면 브라우저 탭이 닫힘</td><td>Chrome/Edge 는 Ctrl+F4 를 페이지보다 먼저 처리합니다. 웹 빌드에서는 <kbd>Ctrl+Alt+W</kbd> 로 탭을 닫으세요. SQL 이 든 탭이 있으면 브라우저가 나가기 전에 묻습니다. 데스크톱 앱에서는 Ctrl+F4 가 그대로 동작합니다.</td></tr>
     <tr><td>접속 정보가 재시작 후 사라짐 (웹 빌드)</td><td><code>--persist</code> 로 실행하세요.</td></tr>
   </tbody>
 </table></div>
-<p style="color:var(--muted);font-size:13px;margin-top:40px">스크린샷은 테스트용 PostgreSQL(dev-postgres), MySQL(stg-mysql), SQL Server(prod-mssql)와 데모 테이블 <code>doc_orders</code> 로 찍었습니다.</p>
+<p style="color:var(--muted);font-size:13px;margin-top:40px">스크린샷은 테스트용 PostgreSQL(dev-postgres), MySQL(stg-mysql), SQL Server(prod-mssql)와 데모 오브젝트(<code>doc_orders</code>, <code>doc_customers</code>, 뷰 <code>doc_order_summary</code>, 시퀀스 <code>doc_order_seq</code>·<code>doc_invoice_seq</code>)로 찍었습니다.</p>
 </main>
 </div>
 

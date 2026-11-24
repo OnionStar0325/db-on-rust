@@ -37,6 +37,8 @@ export const DEFAULT_KEYMAP: Keymap = {
   unselectOccurrence: 'Alt+Shift+J',
   // 브라우저(웹 빌드)는 Ctrl+F4 를 브라우저 탭 닫기로 먼저 처리해 페이지에 오지 않는다: 보조 키
   closeTabAlt: 'Ctrl+Alt+W',
+  // 커서 위치 오브젝트(테이블/뷰/프로시저/함수/시퀀스/시노님/별칭)의 정의 보기
+  quickDefinition: 'Ctrl+Q',
 };
 
 const tpl = (abbr: string, description: string, text: string): LiveTemplate => ({

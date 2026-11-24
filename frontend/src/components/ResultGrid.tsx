@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, ArrowDown, ArrowUp, ChevronDown, Copy, Filter, GitCompareArrows, Pencil, Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import { AlertCircle, ArrowDown, ArrowUp, ChevronDown, Copy, CopyPlus, Filter, GitCompareArrows, Pencil, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import { DatabaseKind, DataValue, QueryResult, RecordField } from '../types';
 import { useI18n } from '../i18n';
 import { parseEdited, rawOf, textOf, valuesEqual } from '../utils/dataValue';
@@ -53,6 +53,8 @@ interface ResultGridProps {
    * 필터/정렬이 반영된 행 순서, 값은 DB 원본 값 (적용 전인 셀 수정/추가 행은 제외).
    */
   exportRef?: React.MutableRefObject<(() => ExportTable) | null>;
+  /** 툴바의 행 복제 버튼이 부르는 함수 (그리드가 채운다) */
+  duplicateRef?: React.MutableRefObject<(() => void) | null>;
   /** 선택 위치를 따로 보관하는 단위 (콘솔 탭 ID). 바뀌면 그 탭의 선택 위치(initialActive)로 바꾼다 */
   stateKey?: string;
   /** 처음 그릴 때와 stateKey 가 바뀔 때 복원할 선택 셀 */
@@ -84,7 +86,7 @@ interface ResultGridProps {
 // props 가 같으면 다시 그리지 않는다 (상위 패널의 무관한 상태 변경과 분리)
 export const ResultGrid = React.memo(function ResultGrid({
   data, dirtyCells, onCellChange, onSelectCell, filterText, newRows, deletedRows, onNewRowChange, onSelectedRowsChange,
-  editable, primaryKeys, notice, hasMore, fetching, fetchSize, onFetchMore, onFetchAll, exportRef,
+  editable, primaryKeys, notice, hasMore, fetching, fetchSize, onFetchMore, onFetchAll, exportRef, duplicateRef,
   stateKey, initialActive, onActiveCellChange, onAddRow, onAddRows, onDeleteRow, onRevert, pendingCount = 0, dbKind = 'custom', tableName = null, tableSchema = null,
   onBeforeEdit, onUndo, onRedo, canUndo = false, canRedo = false,
 }: ResultGridProps) {
@@ -260,6 +262,30 @@ export const ResultGrid = React.memo(function ResultGrid({
     prevNewLen.current = newRows.length;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [newRows.length]);
+
+  /* ---- 행 복제 (Ctrl+D, 툴바/메뉴): 선택 행(셀 영역이면 걸친 행 모두)의 지금 값(수정 포함)으로 새 행을 만든다.
+   * 삭제 예정 행은 건너뛴다. 새 행을 선택하고, 되돌리기는 복제 전체가 한 단계 */
+  const duplicateRows = (src: number[] = selectedRows) => {
+    if (!editable || !onAddRows) return;
+    const list = src.filter((r) => !deletedRows.has(r));
+    if (list.length === 0) return;
+    const added = list.map((r) => columns.map((_, c) => effectiveCell(r, c)));
+    beforeEditOnce()();
+    keepSelectionOnAdd.current = true;
+    onAddRows(added);
+    const firstNew = rows.length + newRows.length;
+    const col = active?.col ?? 0;
+    setAnchor(added.length > 1 ? { row: firstNew + added.length - 1, col } : null);
+    setActive({ row: firstNew, col });
+    containerRef.current?.focus();
+  };
+  useEffect(() => {
+    if (!duplicateRef) return;
+    duplicateRef.current = () => duplicateRows();
+    return () => {
+      duplicateRef.current = null;
+    };
+  });
 
   /* ---- 선택 / 스크롤 */
   // extend 면 영역 선택을 넓힌다 (고정 모서리가 없으면 지금 선택 셀이 고정 모서리). 아니면 영역을 푼다
@@ -521,6 +547,16 @@ export const ResultGrid = React.memo(function ResultGrid({
 
     const pasted = new Map<string, DataValue>();
     const before = beforeEditOnce();
+    // 붙여넣은 영역을 선택하되 선택 셀(커서)은 붙여넣기 시작 위치(왼쪽 위)로 돌려놓는다.
+    // 선택 셀 값(우측 패널)은 그 셀의 붙여넣은 값으로 다시 알린다
+    const selectFromStart = (endRow: number, endCol: number) => {
+      const start = { row: view[top], col: left };
+      setAnchor(endRow === start.row && endCol === start.col ? null : { row: endRow, col: endCol });
+      setActive(start);
+      const valueAt = (c: number) => pasted.get(`${start.row}_${c}`) ?? effectiveCell(start.row, c);
+      const record: RecordField[] = columns.map((c, i) => ({ name: c.name, value: valueAt(i) }));
+      onSelectCell(columns[start.col].name, valueAt(start.col), record, true);
+    };
     for (let p = top; p <= bottom; p++) {
       const row = view[p];
       if (deletedRows.has(row)) continue;
@@ -544,19 +580,11 @@ export const ResultGrid = React.memo(function ResultGrid({
       onAddRows(added);
       // 마지막으로 추가한 행까지 선택한다 (새 행은 원본 행 다음 번호)
       const lastNew = rows.length + newRows.length + added.length - 1;
-      const endCol = right;
-      setAnchor({ row: view[top], col: left });
-      setActive({ row: lastNew, col: endCol });
+      selectFromStart(lastNew, right);
       return;
     }
 
-    // 붙여넣은 영역을 선택하고, 선택 셀 값(우측 패널)을 붙여넣은 값으로 다시 알린다
-    const end = { row: view[bottom], col: right };
-    setAnchor(bottom === top && right === left ? null : { row: view[top], col: left });
-    setActive(end);
-    const valueAt = (c: number) => pasted.get(`${end.row}_${c}`) ?? effectiveCell(end.row, c);
-    const record: RecordField[] = columns.map((c, i) => ({ name: c.name, value: valueAt(i) }));
-    onSelectCell(columns[end.col].name, valueAt(end.col), record, true);
+    selectFromStart(view[bottom], right);
   };
 
   const cancelEdit = () => {
@@ -693,6 +721,13 @@ export const ResultGrid = React.memo(function ResultGrid({
         { label: t('ctx.editCell'), icon: Pencil, shortcut: 'F2', disabled: !editable || deleted, onSelect: () => startEdit(row, col) },
         { label: t('bottom.addRow'), icon: Plus, disabled: !editable, onSelect: onAddRow },
         {
+          label: delRows.length > 1 ? t('ctx.duplicateRows', { n: delRows.length }) : t('ctx.duplicateRow'),
+          icon: CopyPlus,
+          shortcut: 'Ctrl+D',
+          disabled: !editable || !onAddRows || delRows.every((r) => deletedRows.has(r)),
+          onSelect: () => duplicateRows(delRows),
+        },
+        {
           label: multi
             ? allDeleted ? t('ctx.undeleteRows', { n: delRows.length }) : t('ctx.deleteRows', { n: delRows.length })
             : isNewRow(row) ? t('ctx.removeNewRow') : deleted ? t('ctx.undeleteRow') : t('ctx.deleteRow'),
@@ -802,9 +837,11 @@ export const ResultGrid = React.memo(function ResultGrid({
       return;
     }
 
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
+    // Ctrl+D: 선택 행 복제, Ctrl+Shift+D: 선택한 행 비교
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'd') {
       e.preventDefault(); // 브라우저 북마크 방지
-      openCompare();
+      if (e.shiftKey) openCompare();
+      else duplicateRows();
       return;
     }
     if (e.key === 'Escape' && (picked.size > 0 || anchor)) {
@@ -1103,7 +1140,7 @@ export const ResultGrid = React.memo(function ResultGrid({
         aria-multiselectable
         aria-activedescendant={active && view.includes(active.row) ? `${gridId}-${active.row}-${active.col}` : undefined}
         // 전역 단축키보다 그리드 동작이 우선하는 키 (app/hooks.ts useGlobalShortcuts)
-        data-local-keys="Ctrl+Alt+N Ctrl+Z Ctrl+Shift+Z Ctrl+Shift+I Shift+Space Ctrl+Y Ctrl+D Ctrl+A Ctrl+C Ctrl+O"
+        data-local-keys="Ctrl+Alt+N Ctrl+Z Ctrl+Shift+Z Ctrl+Shift+I Shift+Space Ctrl+Y Ctrl+D Ctrl+Shift+D Ctrl+A Ctrl+C Ctrl+O"
         onKeyDown={onKeyDown}
         onPaste={(e) => {
           if (editing) return; // 편집 입력창의 붙여넣기는 그대로

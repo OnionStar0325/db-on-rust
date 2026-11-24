@@ -39,6 +39,7 @@ export default {
             string: '#6AAB73',    // 문자열 값
             number: '#2AACB8',    // 숫자 값
             keyword: '#CF8E6D',   // 키워드 / JSON true·false·null
+            variable: '#D5B778',  // 바인딩 변수 :name / $name / $1 (DESIGN.md color.syntax.variable)
           },
         }
       },

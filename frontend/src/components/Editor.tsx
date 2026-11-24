@@ -11,6 +11,7 @@ import { registerSqlLanguage, SQL_LANGUAGE_ID } from './sqlLanguage';
 import { splitOptionsFor, statementAtOffset } from '../utils/sqlStatements';
 import { postJson } from '../utils/api';
 import { limitSuggestWidth, SUGGEST_MAX_WIDTH_RATIO } from '../utils/suggestWidth';
+import { AliasDef, findAliases, nameAt, resolveAlias } from '../utils/sqlAliases';
 
 /** 자동 완성 후보 상한 (서버가 정렬한 뒤 이 개수에서 자른다) */
 const COMPLETION_LIMIT = 300;
@@ -104,6 +105,8 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
   connectionUrlRef.current = connectionUrl;
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+  // Ctrl+Q 로 정의 hover 를 연 위치 (hover 제공자가 이 위치의 요청만 정의 보기로 처리한다)
+  const quickDefinitionAt = useRef<{ lineNumber: number; column: number } | null>(null);
   // 바깥 교체(doc.rev)를 반영하는 중에는 onChange 를 상위로 올리지 않는다
   const applyingExternal = useRef(false);
 
@@ -310,6 +313,11 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
       duplicateLine: () => editor.trigger('keymap', 'editor.action.copyLinesDownAction', null),
       deleteLine: () => editor.trigger('keymap', 'editor.action.deleteLines', null),
       toggleColumnMode: () => onActionRef.current('toggleColumnMode'),
+      // 커서 위치 오브젝트의 정의를 hover 로 (hover 제공자가 처리)
+      quickDefinition: () => {
+        quickDefinitionAt.current = editor.getPosition();
+        editor.trigger('keymap', 'editor.action.showHover', { focus: false });
+      },
       // 다음 같은 단어/선택 영역을 선택에 추가 (멀티 커서)
       selectNextOccurrence: () => editor.trigger('keymap', 'editor.action.addSelectionToNextFindMatch', null),
       // 마지막으로 추가한 선택을 뺀다 (하나만 남으면 그대로)
@@ -455,6 +463,112 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
       },
     });
     return () => provider.dispose();
+  }, [ready]);
+
+  // ---- 별칭/인라인 뷰: Ctrl+클릭(정의로 이동), 마우스 hover(테이블 이름 또는 인라인 뷰 정의).
+  // ---- Ctrl+Q(quickDefinition): 커서 위치 오브젝트의 정의를 hover 로 보여 준다
+  useEffect(() => {
+    if (!ready) return;
+    const monaco = monacoRef.current;
+
+    // 커서가 있는 문장과 그 안의 상대 위치 (스크립트 전체가 아니라 문장 하나만 본다)
+    const statementAt = (model: any, position: any) => {
+      const full: string = model.getValue();
+      const offset: number = model.getOffsetAt(position);
+      const kind = connectionUrlRef.current ? dbKindFromUrl(connectionUrlRef.current) : 'custom';
+      const stmt = statementAtOffset(full, offset, splitOptionsFor(kind));
+      const inside = stmt && offset >= stmt.start && offset <= stmt.end;
+      const base = inside ? stmt!.start : 0;
+      return { text: inside ? stmt!.text : full, base, rel: offset - base };
+    };
+    const rangeOf = (model: any, base: number, start: number, end: number) => {
+      const s = model.getPositionAt(base + start);
+      const e = model.getPositionAt(base + end);
+      return new monaco.Range(s.lineNumber, s.column, e.lineNumber, e.column);
+    };
+    // 커서/마우스 위치의 이름이 별칭으로 쓰였으면(`e.` 또는 별칭 선언) 그 정의
+    const aliasAt = (text: string, rel: number) => {
+      const n = nameAt(text, rel);
+      if (!n) return null;
+      const defs = findAliases(text);
+      if (!n.followedByDot && !defs.some((d) => d.aliasStart === n.start)) return null;
+      const def = resolveAlias(text, n.name, rel, defs);
+      // 테이블 이름 자체 위(별칭 없는 `FROM emp`)는 이동할 곳이 없다
+      if (!def || (n.start >= def.target.start && n.end <= def.target.end)) return null;
+      return { n, def };
+    };
+    const dedent = (s: string) => {
+      const lines = s.split('\n');
+      const pad = Math.min(...lines.slice(1).filter((l) => l.trim()).map((l) => l.match(/^\s*/)![0].length), Infinity);
+      return pad === Infinity ? s : [lines[0], ...lines.slice(1).map((l) => l.slice(pad))].join('\n');
+    };
+    const code = (s: string) => '```' + SQL_LANGUAGE_ID + '\n' + s.replace(/```/g, "'''") + '\n```';
+    const aliasMarkdown = (def: AliasDef) =>
+      def.target.kind === 'table'
+        ? tRef.current('editor.aliasTable', { alias: def.alias, table: def.target.text })
+        : `${tRef.current(def.cte ? 'editor.aliasCte' : 'editor.aliasInlineView', { alias: def.alias })}\n\n${code(dedent(def.target.text))}`;
+
+    const definition = monaco.languages.registerDefinitionProvider(SQL_LANGUAGE_ID, {
+      provideDefinition: (model: any, position: any) => {
+        if (model !== editorRef.current?.getModel()) return null;
+        const { text, base, rel } = statementAt(model, position);
+        const hit = aliasAt(text, rel);
+        if (!hit) return null;
+        return { uri: model.uri, range: rangeOf(model, base, hit.def.target.start, hit.def.target.end) };
+      },
+    });
+
+    const hover = monaco.languages.registerHoverProvider(SQL_LANGUAGE_ID, {
+      provideHover: async (model: any, position: any) => {
+        if (model !== editorRef.current?.getModel()) return null;
+        const { text, base, rel } = statementAt(model, position);
+        const pending = quickDefinitionAt.current;
+        const quick = !!pending && pending.lineNumber === position.lineNumber && pending.column === position.column;
+        if (quick) quickDefinitionAt.current = null;
+
+        if (!quick) {
+          // 마우스 hover: 별칭일 때만
+          const hit = aliasAt(text, rel);
+          if (!hit) return null;
+          return { range: rangeOf(model, base, hit.n.start, hit.n.end), contents: [{ value: aliasMarkdown(hit.def) }] };
+        }
+
+        // Ctrl+Q: 정의 보기
+        const n = nameAt(text, rel);
+        if (!n) return { contents: [{ value: tRef.current('editor.defNoObject') }] };
+        const range = rangeOf(model, base, n.start, n.end);
+        const defs = findAliases(text);
+        // `e.name` 의 컬럼 위면 e 가 가리키는 테이블, 별칭 위면 그 정의
+        const viaQualifier = n.qualifier ? resolveAlias(text, n.qualifier, rel, defs) : null;
+        const own = aliasAt(text, rel)?.def ?? null;
+        const def = own ?? (viaQualifier && !defs.some((d) => d.target.kind === 'table' && d.target.parts?.join('.') === `${n.qualifier}.${n.name}`) ? viaQualifier : null);
+        if (def && def.target.kind === 'subquery') return { range, contents: [{ value: aliasMarkdown(def) }] };
+        const parts = def ? def.target.parts! : n.qualifier ? [n.qualifier, n.name] : [n.name];
+        const url = connectionUrlRef.current;
+        if (!url) return { range, contents: [{ value: tRef.current('editor.defNoConnection') }] };
+        try {
+          const res = await postJson('/api/schema/describe', {
+            kind: dbKindFromUrl(url),
+            connection_url: url,
+            schema: parts.length > 1 ? parts[parts.length - 2] : null,
+            name: parts[parts.length - 1],
+          });
+          const d: { kind?: string; schema?: string; name?: string; via_synonym?: string; text?: string; error?: string } = res.ok ? await res.json() : {};
+          if (!d.kind || !d.text) {
+            return { range, contents: [{ value: tRef.current('editor.defNotFound', { name: parts.join('.') }) + (d.error ? `\n\n${d.error}` : '') }] };
+          }
+          const title = `**${d.kind}** \`${d.schema ? `${d.schema}.` : ''}${d.name}\`` + (d.via_synonym ? ` ← SYNONYM \`${d.via_synonym}\`` : '');
+          const alias = def ? `${tRef.current('editor.aliasTable', { alias: def.alias, table: def.target.text })}\n\n` : '';
+          return { range, contents: [{ value: `${alias}${title}\n\n${code(d.text)}` }] };
+        } catch (err) {
+          return { range, contents: [{ value: String(err) }] };
+        }
+      },
+    });
+    return () => {
+      definition.dispose();
+      hover.dispose();
+    };
   }, [ready]);
 
   // vs-dark 기반. 문자열은 주석(#6A9955)보다 밝은 녹색으로 구분한다.

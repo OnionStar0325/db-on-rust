@@ -477,6 +477,26 @@ impl SchemaProvider for MysqlSchemaProvider {
         Ok(vec![db.flatten().unwrap_or_default()])
     }
 
+    async fn get_view_source(&mut self, schema: &str, name: &str) -> Result<String, DbError> {
+        let def: Option<Option<String>> = self
+            .conn
+            .exec_first(
+                "SELECT VIEW_DEFINITION FROM information_schema.VIEWS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
+                (schema, name),
+            )
+            .await
+            .map_err(serr)?;
+        match def.flatten().filter(|s| !s.trim().is_empty()) {
+            Some(d) => Ok(format!("CREATE OR REPLACE VIEW `{schema}`.`{name}` AS\n{}", d.trim_end())),
+            None => Err(DbError::SchemaError(format!("view {schema}.{name} not found or no privilege"))),
+        }
+    }
+
+    async fn current_schema(&mut self) -> Result<Option<String>, DbError> {
+        let db: Option<Option<String>> = self.conn.query_first("SELECT DATABASE()").await.map_err(serr)?;
+        Ok(db.flatten())
+    }
+
     /// MySQL 의 스키마 = 데이터베이스. 시스템 데이터베이스는 제외하고 현재 데이터베이스를 먼저 보여 준다.
     async fn get_schemas(&mut self, _database: &str) -> Result<Vec<String>, DbError> {
         self.conn

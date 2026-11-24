@@ -1012,6 +1012,70 @@ mod native {
 
         /// DBMS_METADATA 로 `CREATE OR REPLACE ... "OWNER"."NAME"` 를 만들고, 권한이 없으면 ALL_SOURCE 로 대신한다.
         /// 끝에는 SQL*Plus 식 `/` 줄을 붙인다 (스크립트 실행 시 문장 경계).
+        /// Oracle 이름 해석 순서: 자기 스키마 오브젝트 → 자기(개인) 시노님 → 공용 시노님. 시노님 체인은 5단계까지
+        async fn resolve_synonym(&mut self, name: &str) -> Result<Option<(String, String)>, DbError> {
+            let conn = Arc::clone(&self.conn);
+            let name = name.to_string();
+            task::spawn_blocking(move || {
+                let guard = lock(&conn)?;
+                let own = guard
+                    .query_row_as::<(i64,)>(
+                        "SELECT COUNT(*) FROM user_objects WHERE object_name = :1 AND object_type IN ('TABLE', 'VIEW', 'MATERIALIZED VIEW')",
+                        &[&name],
+                    )
+                    .map_err(schema_err)?
+                    .0;
+                if own > 0 {
+                    return Ok(None);
+                }
+                let first = guard
+                    .query_as::<(String, String)>(
+                        "SELECT table_owner, table_name FROM all_synonyms                           WHERE synonym_name = :1 AND owner IN (USER, 'PUBLIC') AND db_link IS NULL                           ORDER BY CASE WHEN owner = 'PUBLIC' THEN 1 ELSE 0 END",
+                        &[&name],
+                    )
+                    .map_err(schema_err)?
+                    .next()
+                    .transpose()
+                    .map_err(schema_err)?;
+                let Some(mut target) = first else { return Ok(None) };
+                for _ in 0..5 {
+                    let next = guard
+                        .query_as::<(String, String)>(
+                            "SELECT table_owner, table_name FROM all_synonyms WHERE owner = :1 AND synonym_name = :2 AND db_link IS NULL",
+                            &[&target.0, &target.1],
+                        )
+                        .map_err(schema_err)?
+                        .next()
+                        .transpose()
+                        .map_err(schema_err)?;
+                    match next {
+                        Some(n) => target = n,
+                        None => break,
+                    }
+                }
+                Ok(Some(target))
+            })
+            .await
+            .map_err(|e| DbError::SchemaError(e.to_string()))?
+        }
+
+        /// ALL_VIEWS.TEXT (LONG). 접속 사용자가 볼 수 있는 뷰만
+        async fn get_view_source(&mut self, schema: &str, name: &str) -> Result<String, DbError> {
+            let conn = Arc::clone(&self.conn);
+            let (schema, name) = (schema.to_string(), name.to_string());
+            task::spawn_blocking(move || {
+                let guard = lock(&conn)?;
+                let text = guard
+                    .query_row_as::<(Option<String>,)>("SELECT text FROM all_views WHERE owner = :1 AND view_name = :2", &[&schema, &name])
+                    .map_err(schema_err)?
+                    .0
+                    .unwrap_or_default();
+                Ok(format!("CREATE OR REPLACE VIEW {schema}.{name} AS\n{}", text.trim_end()))
+            })
+            .await
+            .map_err(|e| DbError::SchemaError(e.to_string()))?
+        }
+
         async fn get_routine_source(&mut self, schema: &str, name: &str, is_function: bool) -> Result<String, DbError> {
             let conn = Arc::clone(&self.conn);
             let (schema, name) = (schema.to_string(), name.to_string());

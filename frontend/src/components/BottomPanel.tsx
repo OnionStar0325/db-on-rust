@@ -6,6 +6,7 @@ import {
   RotateCcw,
   Plus,
   Trash2,
+  CopyPlus,
   Filter,
   Download,
   Layers,
@@ -151,6 +152,8 @@ export const BottomPanel = React.memo(function BottomPanel({
   const dirtyCount = pendingCount;
   // 선택 행들 (셀 영역이면 걸친 행 모두, 아니면 선택 셀의 행)
   const [selectedRows, setSelectedRows] = useState<number[]>([]);
+  // 결과 그리드가 채우는 행 복제 함수 (툴바 버튼)
+  const duplicateRef = useRef<(() => void) | null>(null);
 
   // ---- 멀티 DB 결과: 새 실행 결과가 오면 그 탭의 첫 DB 를 보여 준다
   const [multiIdx, setMultiIdx] = useState(0);
@@ -377,6 +380,14 @@ export const BottomPanel = React.memo(function BottomPanel({
             <Trash2 className="w-3.5 h-3.5" />
           </button>
           <button
+            title={editable ? t('bottom.duplicateRow') : t('app.notEditable')}
+            onClick={() => duplicateRef.current?.()}
+            disabled={!editable || selectedRows.length === 0}
+            className="p-1 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <CopyPlus className="w-3.5 h-3.5" />
+          </button>
+          <button
             title={t('bottom.revert')}
             onClick={onRevert}
             disabled={pendingCount === 0}
@@ -512,6 +523,7 @@ export const BottomPanel = React.memo(function BottomPanel({
             primaryKeys={primaryKeys}
             notice={notice}
             exportRef={exportRef}
+            duplicateRef={duplicateRef}
             stateKey={gridStateKey}
             initialActive={gridActive}
             onActiveCellChange={onGridActiveChange}

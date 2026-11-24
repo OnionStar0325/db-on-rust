@@ -14,6 +14,9 @@ import type { AppState } from './state';
 import type { TxActions } from './txActions';
 
 /** 에디터의 SQL 을 다루는 동작: 포맷, 변수 추출, 실행(문장/스크립트/Explain), 취소 */
+/** 탭별 마지막 그리드 문맥(PK) 요청 번호 */
+const gridContextSeq = new Map<string, number>();
+
 export function createQueryActions(
   s: AppState & Pick<CursorActions, 'closeCursor'> & Pick<TxActions, 'setTabTx'> & Pick<MultiDbActions, 'handleRunMultiDb'>,
 ) {
@@ -350,7 +353,11 @@ export function createQueryActions(
   // 응답이 왔을 때 그 탭이 활성 탭이 아니면 탭 상태에 넣어 둔다
   const loadGridContext = async (sqlText: string, tabId: string = activeTabId) => {
     if (!currentConnection) return;
+    // 같은 탭에서 연달아 실행하면 앞 실행의 응답이 늦게 와서 새 결과의 PK 정보를 덮어쓸 수 있다: 마지막 요청만 반영
+    const seq = (gridContextSeq.get(tabId) ?? 0) + 1;
+    gridContextSeq.set(tabId, seq);
     const put = (ctx: GridContext | null) => {
+      if (gridContextSeq.get(tabId) !== seq) return;
       if (activeTabIdRef.current === tabId) setGridContext(ctx);
       else setTabs((list) => list.map((x) => (x.id === tabId ? { ...x, gridContext: ctx } : x)));
     };

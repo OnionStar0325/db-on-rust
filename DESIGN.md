@@ -87,6 +87,7 @@ A high-performance multi-DBMS client built on Rust. It connects to Oracle, SQL S
 - **color.syntax.string**: `#6AAB73` — SQL editor string literals
 - **color.syntax.table**: `#BCBEC4` — SQL editor schema names, table names, table aliases and dot qualifiers such as A1 in A1.DEPT_ID
 - **color.syntax.text**: `#BCBEC4` — SQL editor default text, operators, delimiters
+- **color.syntax.variable**: `#D5B778` — SQL editor bind variables (:name, $name, $1)
 - **color.text**: `#dfe1e5` — Primary text
 - **color.text-muted**: `#9ba0a8` — Secondary text
 - **color.warning**: `#f78a2e` — Warnings

@@ -463,6 +463,18 @@ impl SchemaProvider for SqliteSchemaProvider {
         .map_err(|e| DbError::SchemaError(e.to_string()))?
     }
 
+    async fn get_view_source(&mut self, _schema: &str, name: &str) -> Result<String, DbError> {
+        let conn_arc = Arc::clone(&self.conn);
+        let name = name.to_string();
+        task::spawn_blocking(move || {
+            let conn = conn_arc.lock().map_err(|e| DbError::Other(e.to_string()))?;
+            conn.query_row("SELECT sql FROM sqlite_master WHERE type = 'view' AND name = ?1", [&name], |r| r.get::<_, String>(0))
+                .map_err(|e| DbError::SchemaError(e.to_string()))
+        })
+        .await
+        .map_err(|e| DbError::Other(e.to_string()))?
+    }
+
     async fn get_columns(&mut self, _schema: &str, table: &str) -> Result<Vec<ColumnMeta>, DbError> {
         let table = table.to_string();
         let conn_arc = Arc::clone(&self.conn);

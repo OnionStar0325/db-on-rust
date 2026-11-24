@@ -571,6 +571,27 @@ impl SchemaProvider for PostgresSchemaProvider {
         Ok(vec![row.get(0)])
     }
 
+    async fn get_view_source(&mut self, schema: &str, name: &str) -> Result<String, DbError> {
+        let row = self
+            .client
+            .query_opt(
+                "SELECT c.relkind::text, pg_get_viewdef(c.oid, true) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace                   WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('v', 'm')",
+                &[&schema, &name],
+            )
+            .await
+            .map_err(serr)?
+            .ok_or_else(|| DbError::SchemaError(format!("view {schema}.{name} not found")))?;
+        let kind: String = row.get(0);
+        let def: String = row.get(1);
+        let what = if kind == "m" { "MATERIALIZED VIEW" } else { "OR REPLACE VIEW" };
+        Ok(format!("CREATE {what} {schema}.{name} AS\n{}", def.trim_end()))
+    }
+
+    async fn current_schema(&mut self) -> Result<Option<String>, DbError> {
+        let row = self.client.query_one("SELECT current_schema()::text", &[]).await.map_err(serr)?;
+        Ok(row.get(0))
+    }
+
     /// 시스템 스키마를 뺀, 접근 가능한 스키마 (현재 search_path 스키마 우선)
     async fn get_schemas(&mut self, _database: &str) -> Result<Vec<String>, DbError> {
         let rows = self
