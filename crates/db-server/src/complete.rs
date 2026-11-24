@@ -1,9 +1,10 @@
 //! 문맥 인식 SQL 자동완성.
 //!
-//! 스키마 캐시(cache.rs)의 테이블/뷰/컬럼/프로시저/함수/시노님과 정적 키워드/함수 색인을 결합한다.
+//! 스키마 캐시(cache.rs)의 테이블/뷰/컬럼/프로시저/함수/시노님/시퀀스와 정적 키워드/함수 색인을 결합한다.
 //!  - `alias.` / `table.` / `schema.` 뒤: 해당 테이블의 컬럼, 또는 스키마의 테이블/프로시저/함수
 //!  - FROM / JOIN / UPDATE / INTO 뒤: 테이블/뷰/시노님/스키마
-//!  - 그 외: 문장에서 참조한 테이블의 컬럼 → 테이블/프로시저/함수 → 키워드/함수
+//!  - 그 외: 문장에서 참조한 테이블의 컬럼 → 테이블/프로시저/함수/시퀀스 → 키워드/함수
+//!  - Oracle `시퀀스.` 뒤: NEXTVAL / CURRVAL
 //!  - 다른 스키마의 오브젝트는 `SCHEMA.NAME` 으로 넣되, 같은 이름으로 그 오브젝트를 가리키는
 //!    공용(또는 접속 사용자의) 시노님이 있으면 스키마를 생략한다.
 
@@ -355,6 +356,25 @@ impl<'a> Context<'a> {
         }
     }
 
+    fn sequence_item(&self, schema: &str, s: &db_core::SequenceMeta, rank: u8, qualify: bool) -> Suggestion {
+        Suggestion {
+            label: s.name.clone(),
+            kind: CompletionKind::Sequence,
+            detail: Some(format!("SEQUENCE · {schema} · INCREMENT BY {}", s.increment_by)),
+            insert_text: Some(if qualify { self.qualified(schema, &s.name) } else { ident_for(self.kind, &s.name) }),
+            sort: format!("{rank}{}", s.name.to_lowercase()),
+        }
+    }
+
+    /// 이름(스키마를 주면 그 스키마에서)이 같은 시퀀스
+    fn find_sequence(&self, schema: Option<&str>, name: &str) -> Option<&'a db_core::SequenceMeta> {
+        self.schemas
+            .iter()
+            .filter(|(k, _)| schema.is_none_or(|s| eq(k, s)))
+            .flat_map(|(_, e)| e.sequences.iter().flatten())
+            .find(|s| eq(&s.name, name))
+    }
+
     /// 테이블 자리에 넣을 시노님 (스키마 없이 쓸 수 있는 것은 이름만, 다른 스키마 소유는 `OWNER.NAME`)
     fn synonym_items(&self, prefix: &str, rank: u8) -> Vec<Suggestion> {
         let mut out = Vec::new();
@@ -445,6 +465,31 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                     push(s, &mut out);
                 }
             }
+            // 시퀀스는 테이블 자리(`FROM HR.`)가 아닐 때만
+            let before_qualifier = cur.before_prefix.trim_end_matches('.').trim_end_matches(is_ident_char);
+            for q in entry.sequences.iter().flatten().filter(|_| !is_table_context(before_qualifier)) {
+                if let Some(m) = matches_prefix(&q.name, &cur.prefix) {
+                    let mut s = ctx.sequence_item(schema, q, 1, false);
+                    s.sort = format!("1{m}{}", q.name.to_lowercase());
+                    push(s, &mut out);
+                }
+            }
+        } else if ctx.kind == DatabaseKind::Oracle && ctx.find_sequence(cur.outer_qualifier.as_deref(), q).is_some() {
+            // 5) Oracle 시퀀스 의사 컬럼 (`SEQ.NEXTVAL`)
+            for (rank, word) in ["NEXTVAL", "CURRVAL"].into_iter().enumerate() {
+                if let Some(m) = matches_prefix(word, &cur.prefix) {
+                    push(
+                        Suggestion {
+                            label: word.to_string(),
+                            kind: CompletionKind::Keyword,
+                            detail: Some(format!("SEQUENCE · {q}")),
+                            insert_text: Some(word.to_string()),
+                            sort: format!("0{m}{rank}"),
+                        },
+                        &mut out,
+                    );
+                }
+            }
         } else {
             // 4) 참조되지 않은 테이블명을 직접 한정자로 쓴 경우
             columns_of(ctx.find_tables(None, q), 0, false, &mut out, &mut push);
@@ -517,6 +562,13 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                     if let Some(m) = matches_prefix(&r.name, &cur.prefix) {
                         let mut s = ctx.routine_item(schema, r, 2, true);
                         s.sort = format!("2{m}{}", r.name.to_lowercase());
+                        push(s, &mut out);
+                    }
+                }
+                for q in entry.sequences.iter().flatten() {
+                    if let Some(m) = matches_prefix(&q.name, &cur.prefix) {
+                        let mut s = ctx.sequence_item(schema, q, 2, true);
+                        s.sort = format!("2{m}{}", q.name.to_lowercase());
                         push(s, &mut out);
                     }
                 }
@@ -610,6 +662,7 @@ mod tests {
                     routine("TEST", "RESET_ALL", false, vec![]),
                 ]),
                 synonyms: Some(vec![]),
+                sequences: Some(vec![seq("TEST", "SEQ_EMP_ID")]),
                 loaded_at_ms: 1,
                 error: None,
             },
@@ -634,6 +687,7 @@ mod tests {
                     // 다른 사용자의 개인 시노님은 스키마 생략 근거가 아님
                     syn("SCOTT", "JOBS", "HR", "JOBS"),
                 ]),
+                sequences: Some(vec![seq("HR", "SEQ_JOB")]),
                 loaded_at_ms: 1,
                 error: None,
             },
@@ -651,6 +705,35 @@ mod tests {
 
     fn syn(owner: &str, name: &str, target_owner: &str, target_name: &str) -> db_core::SynonymMeta {
         db_core::SynonymMeta { owner: owner.into(), name: name.into(), target_owner: target_owner.into(), target_name: target_name.into() }
+    }
+
+    fn seq(schema: &str, name: &str) -> db_core::SequenceMeta {
+        db_core::SequenceMeta {
+            schema: schema.into(),
+            name: name.into(),
+            increment_by: "1".into(),
+            min_value: Some("1".into()),
+            max_value: None,
+            last_value: None,
+            cycle: false,
+            cache_size: Some("20".into()),
+        }
+    }
+
+    #[test]
+    fn sequences_and_oracle_pseudo_columns() {
+        // 컬럼 문맥: 기본 스키마는 이름만, 다른 스키마는 `HR.SEQ_JOB`
+        let r = run("SELECT seq| FROM dual");
+        let own = r.iter().find(|s| s.label == "SEQ_EMP_ID").unwrap();
+        assert_eq!((own.kind, own.insert_text.as_deref()), (CompletionKind::Sequence, Some("SEQ_EMP_ID")));
+        assert_eq!(r.iter().find(|s| s.label == "SEQ_JOB").unwrap().insert_text.as_deref(), Some("HR.SEQ_JOB"));
+        // 스키마 한정자 뒤
+        assert!(labels(&run("SELECT HR.seq| FROM dual")).contains(&"SEQ_JOB"));
+        // 시퀀스 뒤: NEXTVAL / CURRVAL
+        assert_eq!(labels(&run("SELECT SEQ_EMP_ID.| FROM dual")), vec!["NEXTVAL", "CURRVAL"]);
+        assert_eq!(labels(&run("SELECT HR.SEQ_JOB.curr| FROM dual")), vec!["CURRVAL"]);
+        // FROM 뒤(테이블 자리)에는 시퀀스를 제안하지 않는다
+        assert!(!labels(&run("SELECT * FROM seq|")).contains(&"SEQ_EMP_ID"));
     }
 
     fn kw() -> Vec<CompletionItem> {

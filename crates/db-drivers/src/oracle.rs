@@ -372,7 +372,7 @@ mod native {
     use async_trait::async_trait;
     use db_core::{
         BoundValue, CancelHandle, ColumnMeta, ColumnType, DataValue, DbConnection, DbError, QueryResult, RowCursor,
-        RoutineMeta, RoutineParam, RowData, SchemaProvider, SynonymMeta, TableMeta,
+        RoutineMeta, RoutineParam, RowData, SchemaProvider, SequenceMeta, SynonymMeta, TableMeta,
     };
     use std::collections::HashMap;
     use oracle::sql_type::OracleType;
@@ -1070,6 +1070,29 @@ mod native {
                 for r in rows {
                     let (owner, name, target_owner, target_name) = r.map_err(schema_err)?;
                     out.push(SynonymMeta { target_owner: target_owner.unwrap_or_else(|| owner.clone()), owner, name, target_name });
+                }
+                Ok(out)
+            })
+            .await
+            .map_err(|e| DbError::SchemaError(e.to_string()))?
+        }
+
+        /// ALL_SEQUENCES. 값은 NUMBER(28) 까지 가므로 문자열로 읽는다 (LAST_NUMBER 는 캐시만큼 앞선 다음 값)
+        async fn get_sequences(&mut self, schema: &str) -> Result<Vec<SequenceMeta>, DbError> {
+            let conn = Arc::clone(&self.conn);
+            let schema = schema.to_string();
+            task::spawn_blocking(move || {
+                let guard = lock(&conn)?;
+                let rows = guard
+                    .query_as::<(String, String, Option<String>, Option<String>, Option<String>, String, Option<String>)>(
+                        "SELECT sequence_name, TO_CHAR(increment_by), TO_CHAR(min_value), TO_CHAR(max_value), TO_CHAR(last_number),                                 cycle_flag, TO_CHAR(cache_size)                            FROM all_sequences WHERE sequence_owner = :1 ORDER BY sequence_name",
+                        &[&schema],
+                    )
+                    .map_err(schema_err)?;
+                let mut out = Vec::new();
+                for r in rows {
+                    let (name, increment_by, min_value, max_value, last_value, cycle, cache_size) = r.map_err(schema_err)?;
+                    out.push(SequenceMeta { schema: schema.clone(), name, increment_by, min_value, max_value, last_value, cycle: cycle == "Y", cache_size });
                 }
                 Ok(out)
             })

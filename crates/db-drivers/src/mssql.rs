@@ -2,7 +2,7 @@ use crate::util::{percent_decode, text_or_json};
 use async_trait::async_trait;
 use db_core::{
     BoundValue, ColumnMeta, ColumnType, DataValue, DatabaseKind, DbConnection, DbDriver, DbError,
-    QueryResult, RoutineMeta, RoutineParam, RowCursor, RowData, SchemaProvider, TableMeta,
+    QueryResult, RoutineMeta, RoutineParam, RowCursor, RowData, SchemaProvider, SequenceMeta, TableMeta,
 };
 use futures::TryStreamExt;
 use std::sync::Arc;
@@ -826,6 +826,37 @@ impl SchemaProvider for MssqlSchemaProvider {
             t.columns = by_table.remove(&t.name).unwrap_or_default();
         }
         Ok(tables)
+    }
+
+    /// sys.sequences (SQL Server 2012+). 값 컬럼은 sql_variant 라 문자열로 바꿔 읽는다
+    async fn get_sequences(&mut self, schema: &str) -> Result<Vec<SequenceMeta>, DbError> {
+        let rows = self
+            .client
+            .query(
+                "SELECT q.name, CAST(q.increment AS NVARCHAR(40)), CAST(q.minimum_value AS NVARCHAR(40)),                         CAST(q.maximum_value AS NVARCHAR(40)), CAST(q.current_value AS NVARCHAR(40)), CAST(q.is_cycling AS INT),                         CASE WHEN q.is_cached = 0 THEN N'0' ELSE CAST(q.cache_size AS NVARCHAR(20)) END                    FROM sys.sequences q JOIN sys.schemas s ON s.schema_id = q.schema_id                   WHERE s.name = @P1 ORDER BY q.name",
+                &[&schema],
+            )
+            .await
+            .map_err(serr)?
+            .into_first_result()
+            .await
+            .map_err(serr)?;
+        let text = |r: &Row, i: usize| r.get::<&str, _>(i).map(|s| s.to_string());
+        Ok(rows
+            .iter()
+            .filter_map(|r| {
+                Some(SequenceMeta {
+                    schema: schema.to_string(),
+                    name: text(r, 0)?,
+                    increment_by: text(r, 1).unwrap_or_default(),
+                    min_value: text(r, 2),
+                    max_value: text(r, 3),
+                    last_value: text(r, 4),
+                    cycle: r.get::<i32, _>(5).unwrap_or(0) != 0,
+                    cache_size: text(r, 6),
+                })
+            })
+            .collect())
     }
 
     async fn get_primary_keys(&mut self, schema: &str, table: &str) -> Result<Vec<String>, DbError> {

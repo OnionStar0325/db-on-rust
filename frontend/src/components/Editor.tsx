@@ -386,6 +386,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
       Database: K.Module,
       Function: K.Function,
       Procedure: K.Method,
+      Sequence: K.Constant,
       Keyword: K.Keyword,
     };
 
@@ -486,6 +487,8 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
         { token: 'operator.sql', foreground: 'BCBEC4' },
         { token: 'delimiter', foreground: 'BCBEC4' },
         { token: 'delimiter.sql', foreground: 'BCBEC4' },
+        { token: 'variable', foreground: 'D5B778' }, // 금색 7.6:1 (바인딩 변수 :name / $name)
+        { token: 'variable.sql', foreground: 'D5B778' },
       ],
       colors: {
         'editor.background': '#1E1F22',

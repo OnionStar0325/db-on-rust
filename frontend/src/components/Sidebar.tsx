@@ -25,6 +25,7 @@ import {
   FileCode,
   ChevronsDownUp,
   ChevronsUpDown,
+  ListOrdered,
 } from 'lucide-react';
 import { ContextMenu, ContextMenuState, MenuItem } from './ContextMenu';
 import { ConnState, ConnectionProfile } from '../types';
@@ -88,6 +89,17 @@ interface TreeSynonym {
   target_owner: string;
   target_name: string;
 }
+/** 시퀀스 (Oracle / PostgreSQL / SQL Server). 숫자는 문자열 */
+interface TreeSequence {
+  schema: string;
+  name: string;
+  increment_by: string;
+  min_value?: string | null;
+  max_value?: string | null;
+  last_value?: string | null;
+  cycle: boolean;
+  cache_size?: string | null;
+}
 interface TreeSchema {
   name: string;
   /** 캐시 키 (갱신 요청에 사용). 이전 서버 응답에서는 없음 → name */
@@ -96,6 +108,8 @@ interface TreeSchema {
   /** 지원하지 않는 DB 나 이전 서버 응답에서는 없음 */
   routines?: TreeRoutine[];
   synonyms?: TreeSynonym[];
+  /** 시퀀스가 없는 DB 나 이전 서버 응답에서는 없음 */
+  sequences?: TreeSequence[];
   error?: string | null;
   loaded_at_ms?: number;
 }
@@ -435,7 +449,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (tr?.status === 'ok') {
       for (const sch of tr.schemas) {
         const sid = `${key}|sch|${sch.name}`;
-        ids.push(sid, `${sid}|tables`, `${sid}|views`, `${sid}|routines`, `${sid}|synonyms`);
+        ids.push(sid, `${sid}|tables`, `${sid}|views`, `${sid}|routines`, `${sid}|synonyms`, `${sid}|sequences`);
       }
     }
     setExpanded((prev) => ({ ...prev, ...Object.fromEntries(ids.map((id) => [id, true])) }));
@@ -461,7 +475,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const matchCount = (sch: TreeSchema) =>
     sch.tables.filter((x) => hit(x.name)).length +
     (sch.routines ?? []).filter((r) => hit(r.name)).length +
-    (sch.synonyms ?? []).filter((s) => hit(s.name) || hit(`${s.target_owner}.${s.target_name}`)).length;
+    (sch.synonyms ?? []).filter((s) => hit(s.name) || hit(`${s.target_owner}.${s.target_name}`)).length +
+    (sch.sequences ?? []).filter((s) => hit(s.name)).length;
   const totalMatches = q
     ? roots.reduce((n, c) => {
         const tr = trees[cacheKeyOf(c)];
@@ -852,6 +867,52 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   };
 
+  const renderSequences = (folderId: string, all: TreeSequence[], sch: TreeSchema) => {
+    const sequences = all.filter((s) => hit(s.name));
+    if (sequences.length === 0) return null;
+    // 시퀀스는 개별 조회가 없어 선택·갱신은 스키마 단위로 한다
+    const { ref } = schemaTarget(sch);
+    return (
+      <div>
+        {folderHeader(folderId, t('tree.sequences'), 'text-jb-icon', sequences.length, sch)}
+        {isOpen(folderId, true) && (
+          <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">
+            {sequences.map((s) => {
+              const nodeId = `${folderId}|${s.schema}|${s.name}`;
+              const range = [s.min_value, s.max_value].some((v) => v != null) ? `${s.min_value ?? ''} ~ ${s.max_value ?? ''}` : '';
+              return (
+                <div
+                  key={`${s.schema}.${s.name}`}
+                  onClick={(e) => selectNode(e, nodeId, ref)}
+                  onContextMenu={(e) =>
+                    openMenu(e, `SEQUENCE ${s.schema}.${s.name}`, [...copyNameItems(s.schema, s.name), 'separator', refreshItem()])
+                  }
+                  title={[
+                    `SEQUENCE ${s.schema}.${s.name}`,
+                    `INCREMENT BY ${s.increment_by}`,
+                    range && `${t('tree.seqRange')}: ${range}`,
+                    s.last_value != null && `${t('tree.seqLast')}: ${s.last_value}`,
+                    s.cache_size != null && `CACHE ${s.cache_size}`,
+                    s.cycle ? 'CYCLE' : 'NOCYCLE',
+                  ]
+                    .filter(Boolean)
+                    .join('\n')}
+                  className={`flex items-center justify-between pl-[18px] pr-1.5 py-0.5 rounded cursor-default ${selClass(nodeId)}`}
+                >
+                  <div className="flex items-center space-x-1.5 min-w-0">
+                    <ListOrdered className="w-3.5 h-3.5 text-jb-icon shrink-0" />
+                    <span className="font-semibold text-jb-text truncate">{mark(s.name)}</span>
+                  </div>
+                  {s.last_value != null && <span className="text-[9px] text-jb-muted ml-2 truncate max-w-[45%] shrink-0 font-mono">{s.last_value}</span>}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const renderSynonyms = (folderId: string, all: TreeSynonym[], sch: TreeSchema) => {
     // 시노님은 이름 또는 대상(OWNER.NAME)으로 찾는다
     const synonyms = all.filter((s) => hit(s.name) || hit(`${s.target_owner}.${s.target_name}`));
@@ -992,7 +1053,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       {t('tree.retry')}
                     </button>
                   </div>
-                ) : tree.schemas.every((s) => s.tables.length === 0 && !s.routines?.length && !s.synonyms?.length) ? (
+                ) : tree.schemas.every((s) => s.tables.length === 0 && !s.routines?.length && !s.synonyms?.length && !s.sequences?.length) ? (
                   <div className="px-1.5 py-1 text-jb-muted">{t('tree.empty')}</div>
                 ) : (
                   tree.schemas.map((sch) => {
@@ -1022,7 +1083,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         {isOpen(schemaId) && sch.error && (
                           <div className="ml-6 mt-0.5 text-[10px] text-jb-error break-words">{sch.error}</div>
                         )}
-                        {isOpen(schemaId) && !sch.error && sch.tables.length === 0 && !sch.routines?.length && !sch.synonyms?.length && (
+                        {isOpen(schemaId) && !sch.error && sch.tables.length === 0 && !sch.routines?.length && !sch.synonyms?.length && !sch.sequences?.length && (
                           <div className="ml-6 mt-0.5 text-[10px] text-jb-muted">{t('tree.noObjects')}</div>
                         )}
                         {isOpen(schemaId, true) && (
@@ -1031,6 +1092,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             {renderFolder(`${schemaId}|views`, t('tree.views'), 'text-purple-400/80', sch.tables.filter((x) => x.is_view), sch)}
                             {renderRoutines(`${schemaId}|routines`, sch.routines ?? [], sch)}
                             {renderSynonyms(`${schemaId}|synonyms`, sch.synonyms ?? [], sch)}
+                            {renderSequences(`${schemaId}|sequences`, sch.sequences ?? [], sch)}
                           </div>
                         )}
                       </div>

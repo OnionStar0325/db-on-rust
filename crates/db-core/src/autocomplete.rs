@@ -13,6 +13,8 @@ pub enum CompletionKind {
     Column,
     /// 저장 프로시저 (함수는 Function)
     Procedure,
+    /// 시퀀스
+    Sequence,
 }
 
 /// 자동완성 아이템

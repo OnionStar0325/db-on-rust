@@ -7,6 +7,9 @@
  *
  * 기본 'sql' 언어는 지연 로딩되는 토크나이저 팩토리가 나중에 덮어쓸 수 있으므로
  * 별도 언어 ID 로 등록한다.
+ *
+ * 바인딩 변수(`:name`, `$name`, `$1`)는 `variable` 토큰으로 칠한다. 감지 규칙은 서버 VariableBinder 와 같다
+ * (PostgreSQL 캐스트 `::type` 은 변수가 아니다. `v$session` 처럼 단어 중간의 `$` 는 이름의 일부).
  */
 import { conf, language } from 'monaco-editor/languages/definitions/sql/sql.js';
 
@@ -49,6 +52,13 @@ const wordRules = [
 // INNER / OUTER / LEFT / AND / NULL 같은 단어형 연산자는 DataGrip 처럼 키워드로 칠한다.
 // (위 cases 의 '@operators': 'keyword'. 기호 연산자는 기본 규칙대로 operator.)
 
+// 바인딩 변수. `::` 를 먼저 연산자로 소비해 `a::int` 의 `:int` 가 변수로 보이지 않게 한다
+export const variableRules = [
+  [/::/, 'operator'],
+  [/:[a-zA-Z_][\w]*/, 'variable'],
+  [/\$[a-zA-Z0-9_]+/, 'variable'],
+];
+
 // A1.DEPT_ID 의 A1 처럼 '.' 앞의 한정자(별칭·테이블·스키마)는 테이블 색으로 칠한다.
 const qualifierRule = [/[\w@#$]+(?=\.)/, 'table'];
 
@@ -65,6 +75,7 @@ const dbSqlLanguage = {
     root: [
       // 테이블 이름이 뒤따르는 키워드. 단어 경계로 update_time 같은 컬럼명은 제외한다.
       [/(?:from|join|into|update|table|view)\b/, { token: 'keyword', next: '@tableName' }],
+      ...variableRules,
       ...baseRoot,
     ],
     tableName: [

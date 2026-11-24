@@ -71,6 +71,12 @@ pub fn validate_with(sql: &str, kind: DatabaseKind, schema: Option<&Schema>, che
         return vec![];
     }
     let dialect = dialect_for(kind);
+    // SQL 파서가 모르는 시퀀스 DDL 은 공백으로 지우고 나머지 문장만 검사한다 (줄/칸 위치는 그대로)
+    let masked = mask_sequence_ddl(sql, dialect.as_ref());
+    let sql = masked.as_deref().unwrap_or(sql);
+    if sql.trim().is_empty() {
+        return vec![];
+    }
 
     match Parser::parse_sql(dialect.as_ref(), sql) {
         Ok(statements) => {
@@ -178,6 +184,64 @@ fn contains_plsql(sql: &str) -> bool {
     )
     .expect("valid regex");
     re.is_match(sql)
+}
+
+// ---------------------------------------------------------------- 시퀀스 DDL
+
+/// `ALTER SEQUENCE` / `CREATE [OR REPLACE] SEQUENCE` 문을 공백으로 바꾼 SQL. 해당 문장이 없으면 None.
+///
+/// sqlparser 는 ALTER SEQUENCE 를 지원하지 않고, CREATE SEQUENCE 의 DB 고유 옵션(Oracle NOCACHE/NOORDER 등)도
+/// 모르므로 정상 문장을 오류로 표시한다. 문장 끝 `;` 까지 지우고 줄바꿈은 남겨 다른 문장의 마커 위치를 지킨다.
+/// (DROP SEQUENCE 와 `SEQ.NEXTVAL` 은 파서가 이해하므로 그대로 검사한다)
+fn mask_sequence_ddl(sql: &str, dialect: &dyn Dialect) -> Option<String> {
+    let tokens = Tokenizer::new(dialect, sql).tokenize_with_location().ok()?;
+    // 지울 문장의 (시작 위치, 끝 위치(exclusive))
+    let mut ranges: Vec<((u64, u64), (u64, u64))> = Vec::new();
+    let mut start: Option<(u64, u64)> = None;
+    let mut words: Vec<String> = Vec::new();
+    let mut last_end = (1, 1);
+    let close = |start: &mut Option<(u64, u64)>, words: &mut Vec<String>, end: (u64, u64), ranges: &mut Vec<_>| {
+        let w: Vec<&str> = words.iter().map(String::as_str).collect();
+        let is_seq = matches!(w.as_slice(), ["ALTER", "SEQUENCE", ..] | ["CREATE", "SEQUENCE", ..] | ["CREATE", "OR", "REPLACE", "SEQUENCE", ..]);
+        if let (true, Some(s)) = (is_seq, *start) {
+            ranges.push((s, end));
+        }
+        *start = None;
+        words.clear();
+    };
+    for t in &tokens {
+        let (from, to) = ((t.span.start.line, t.span.start.column), (t.span.end.line, t.span.end.column));
+        match &t.token {
+            Token::Whitespace(_) => continue,
+            Token::SemiColon => {
+                // `;` 까지 지운다 (빈 문장 `;;` 이 남지 않게)
+                close(&mut start, &mut words, to, &mut ranges);
+                continue;
+            }
+            Token::Word(w) if words.len() < 4 => words.push(w.value.to_uppercase()),
+            _ => {}
+        }
+        start.get_or_insert(from);
+        last_end = to;
+    }
+    close(&mut start, &mut words, last_end, &mut ranges);
+    if ranges.is_empty() {
+        return None;
+    }
+    // (줄, 칸) 은 1부터, 끝은 다음 글자 위치(exclusive)
+    let mut out = String::with_capacity(sql.len());
+    let (mut line, mut col) = (1u64, 1u64);
+    for c in sql.chars() {
+        let inside = ranges.iter().any(|&(s, e)| (line, col) >= s && (line, col) < e);
+        out.push(if inside && c != '\n' && c != '\r' { ' ' } else { c });
+        if c == '\n' {
+            line += 1;
+            col = 1;
+        } else {
+            col += 1;
+        }
+    }
+    Some(out)
 }
 
 // ---------------------------------------------------------------- 구문 오류
@@ -636,6 +700,36 @@ mod tests {
     }
 
     #[test]
+    fn sequence_ddl_is_not_a_syntax_error() {
+        for kind in [DatabaseKind::Oracle, DatabaseKind::Postgres, DatabaseKind::Mssql] {
+            for sql in [
+                "ALTER SEQUENCE seq_a INCREMENT BY 1",
+                "alter sequence hr.seq_a restart start with 100",
+                "ALTER SEQUENCE seq_a MAXVALUE 999 CYCLE CACHE 20;",
+                "CREATE SEQUENCE seq_a START WITH 1 INCREMENT BY 1 NOCACHE NOORDER",
+                "CREATE OR REPLACE SEQUENCE seq_a",
+            ] {
+                assert!(validate(sql, kind, None).is_empty(), "{kind:?}: {sql}");
+            }
+        }
+    }
+
+    #[test]
+    fn statements_around_sequence_ddl_are_still_checked_at_the_same_position() {
+        let sql = "SELECT 1 FROM dual;\nALTER SEQUENCE seq_a\n  INCREMENT BY 1;\nSELECT 2 FORM dual";
+        let m = validate(sql, DatabaseKind::Oracle, None);
+        assert_eq!(m.len(), 1, "{m:?}");
+        assert_eq!((m[0].line, m[0].start_col), (4, 10), "{m:?}");
+        assert!(validate("SELECT 1 FROM dual;\nALTER SEQUENCE seq_a INCREMENT BY 1;\nSELECT 2 FROM dual", DatabaseKind::Oracle, None).is_empty());
+        // 다른 ALTER 오류와 시퀀스 사용은 그대로 검사한다
+        assert!(!validate("ALTER TABLE", DatabaseKind::Oracle, None).is_empty());
+        assert!(validate("SELECT seq_a.NEXTVAL FROM dual", DatabaseKind::Oracle, None).is_empty());
+        assert!(validate("DROP SEQUENCE seq_a", DatabaseKind::Oracle, None).is_empty());
+        // 문자열 안의 ALTER SEQUENCE 는 문장이 아니다
+        assert!(!validate("SELECT 'ALTER SEQUENCE x' FORM dual", DatabaseKind::Oracle, None).is_empty());
+    }
+
+    #[test]
     fn valid_query_has_no_markers() {
         assert!(msgs("SELECT id, name FROM users u WHERE u.status = 'A' ORDER BY id").is_empty());
     }
@@ -681,4 +775,5 @@ mod tests {
         assert!(msgs("SELECT name AS n FROM users ORDER BY n").is_empty());
     }
 }
+
 

@@ -10,7 +10,7 @@
 use async_trait::async_trait;
 use db_core::{
     BoundValue, CancelHandle, ColumnMeta, ColumnType, DataValue, DatabaseKind, DbConnection, DbDriver, DbError, QueryResult,
-    RoutineMeta, RoutineParam, RowCursor, RowData, SchemaProvider, TableMeta,
+    RoutineMeta, RoutineParam, RowCursor, RowData, SchemaProvider, SequenceMeta, TableMeta,
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -635,6 +635,31 @@ impl SchemaProvider for PostgresSchemaProvider {
             t.columns = by_table.remove(&t.name).unwrap_or_default();
         }
         Ok(tables)
+    }
+
+    /// pg_sequences (PostgreSQL 10+). last_value 는 아직 쓰지 않았거나 권한이 없으면 NULL
+    async fn get_sequences(&mut self, schema: &str) -> Result<Vec<SequenceMeta>, DbError> {
+        let rows = self
+            .client
+            .query(
+                "SELECT sequencename::text, increment_by::text, min_value::text, max_value::text, last_value::text, cycle, cache_size::text                    FROM pg_sequences WHERE schemaname = $1 ORDER BY sequencename",
+                &[&schema],
+            )
+            .await
+            .map_err(serr)?;
+        Ok(rows
+            .iter()
+            .map(|r| SequenceMeta {
+                schema: schema.to_string(),
+                name: r.get(0),
+                increment_by: r.get(1),
+                min_value: r.get(2),
+                max_value: r.get(3),
+                last_value: r.get(4),
+                cycle: r.get(5),
+                cache_size: r.get(6),
+            })
+            .collect())
     }
 
     async fn get_primary_keys(&mut self, schema: &str, table: &str) -> Result<Vec<String>, DbError> {

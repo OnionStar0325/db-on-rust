@@ -774,6 +774,7 @@ mod tests {
                     source: Some("CREATE OR REPLACE FUNCTION GET_SAL ...".into()),
                 }]),
                 synonyms: None,
+                sequences: None,
                 loaded_at_ms: 42,
                 error: None,
             },

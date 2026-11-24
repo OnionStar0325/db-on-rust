@@ -1,6 +1,6 @@
 use crate::cursor::{BufferedCursor, RowCursor};
 use crate::error::DbError;
-use crate::model::{BoundValue, ColumnMeta, DatabaseKind, QueryResult, RoutineMeta, SynonymMeta, TableMeta};
+use crate::model::{BoundValue, ColumnMeta, DatabaseKind, QueryResult, RoutineMeta, SequenceMeta, SynonymMeta, TableMeta};
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
@@ -101,6 +101,11 @@ pub trait SchemaProvider: Send + Sync {
     /// 스키마와 관련된 시노님 (캐시 적재용): 그 스키마가 소유한 것과, 그 스키마의 오브젝트를 가리키는
     /// 공용/현재 사용자 시노님. 지원하지 않는 드라이버는 빈 목록.
     async fn get_synonyms(&mut self, _schema: &str) -> Result<Vec<SynonymMeta>, DbError> {
+        Ok(Vec::new())
+    }
+
+    /// 스키마의 시퀀스 (캐시 적재용). 지원하지 않는 드라이버는 빈 목록.
+    async fn get_sequences(&mut self, _schema: &str) -> Result<Vec<SequenceMeta>, DbError> {
         Ok(Vec::new())
     }
 

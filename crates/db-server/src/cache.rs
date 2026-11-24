@@ -10,7 +10,7 @@
 //! - 프로시저/함수는 정의(소스)도 캐시한다: 처음 열 때 저장하고, 다음에 열 때 DB 정의와 비교한다.
 
 use axum::extract::{Json, State};
-use db_core::{ColumnMeta, DatabaseKind, DbError, RoutineMeta, RoutineParam, SchemaProvider, SynonymMeta, TableMeta};
+use db_core::{ColumnMeta, DatabaseKind, DbError, RoutineMeta, RoutineParam, SchemaProvider, SequenceMeta, SynonymMeta, TableMeta};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -66,6 +66,9 @@ pub struct SchemaEntry {
     /// 시노님 (그 스키마 소유 + 그 스키마 오브젝트를 가리키는 공용/현재 사용자 시노님). None: 아직 읽지 않음
     #[serde(default)]
     pub synonyms: Option<Vec<SynonymMeta>>,
+    /// 시퀀스 (Oracle / PostgreSQL / SQL Server). None: 아직 읽지 않음 (이 필드가 생기기 전에 저장된 캐시 포함)
+    #[serde(default)]
+    pub sequences: Option<Vec<SequenceMeta>>,
     pub loaded_at_ms: u64,
     pub error: Option<String>,
 }
@@ -241,7 +244,8 @@ pub async fn refresh_schema(state: &AppState, kind: DatabaseKind, url: &str, sch
             Err(e) => Err(e),
         };
         let synonyms = provider.get_synonyms(&schema).await;
-        Ok::<_, DbError>((tables, routines, synonyms))
+        let sequences = provider.get_sequences(&schema).await;
+        Ok::<_, DbError>((tables, routines, synonyms, sequences))
     })
     .await;
 
@@ -255,11 +259,12 @@ pub async fn refresh_schema(state: &AppState, kind: DatabaseKind, url: &str, sch
         tables: previous.as_ref().map(|p| p.tables.clone()).unwrap_or_default(),
         routines: previous.as_ref().and_then(|p| p.routines.clone()),
         synonyms: previous.as_ref().and_then(|p| p.synonyms.clone()),
+        sequences: previous.as_ref().and_then(|p| p.sequences.clone()),
         loaded_at_ms: previous.as_ref().map(|p| p.loaded_at_ms).unwrap_or(0),
         error: Some(error),
     };
     let entry = match loaded {
-        Ok(Ok((tables, routines, synonyms))) => {
+        Ok(Ok((tables, routines, synonyms, sequences))) => {
             let mut errors = Vec::new();
             let routines = match routines {
                 Ok(r) => Some(r),
@@ -275,8 +280,15 @@ pub async fn refresh_schema(state: &AppState, kind: DatabaseKind, url: &str, sch
                     previous.as_ref().and_then(|p| p.synonyms.clone())
                 }
             };
+            let sequences = match sequences {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    errors.push(format!("sequences: {e}"));
+                    previous.as_ref().and_then(|p| p.sequences.clone())
+                }
+            };
             let error = (!errors.is_empty()).then(|| errors.join("; "));
-            SchemaEntry { tables: convert(tables), routines, synonyms, loaded_at_ms: now_ms(), error }
+            SchemaEntry { tables: convert(tables), routines, synonyms, sequences, loaded_at_ms: now_ms(), error }
         }
         Ok(Err(e)) => failed(e.to_string()),
         Err(_) => failed(format!("timeout ({}s)", LOAD_TIMEOUT.as_secs())),
@@ -285,6 +297,11 @@ pub async fn refresh_schema(state: &AppState, kind: DatabaseKind, url: &str, sch
     drop(store);
     persist_cache(state, url);
     entry
+}
+
+/// 시퀀스를 읽는 DB (MySQL/SQLite 는 시퀀스가 없다)
+fn has_sequences(kind: DatabaseKind) -> bool {
+    matches!(kind, DatabaseKind::Oracle | DatabaseKind::Postgres | DatabaseKind::Mssql)
 }
 
 /// 대상 스키마 중 아직 적재되지 않은 것을 적재한다. 대상 목록을 돌려준다.
@@ -299,11 +316,13 @@ pub async fn ensure_loaded(state: &AppState, kind: DatabaseKind, url: &str) -> R
                 None => true,
                 // 이전 시도가 실패했고 내용이 없으면 다시 시도
                 Some(e) if e.error.is_some() && e.tables.is_empty() => true,
-                // 프로시저/함수(파라미터)/시노님을 읽기 전에 저장된 Oracle 캐시는 한 번 다시 읽는다
+                // 프로시저/함수(파라미터)/시노님을 읽기 전에 저장된 Oracle 캐시는 한 번 다시 읽는다.
+                // 시퀀스를 읽기 전에 저장된 캐시도 시퀀스가 있는 DB 면 한 번 다시 읽는다
                 Some(e) => {
-                    kind == DatabaseKind::Oracle
+                    (kind == DatabaseKind::Oracle
                         && (e.synonyms.is_none()
-                            || e.routines.as_ref().is_none_or(|rs| rs.iter().any(|r| r.params.is_none())))
+                            || e.routines.as_ref().is_none_or(|rs| rs.iter().any(|r| r.params.is_none()))))
+                        || (has_sequences(kind) && e.sequences.is_none())
                 }
             }
         };
@@ -411,6 +430,7 @@ pub struct StatusItem {
     /// 프로시저 + 함수
     pub routines: usize,
     pub synonyms: usize,
+    pub sequences: usize,
     pub columns: usize,
     /// 마지막 갱신 시각 (epoch ms), 없으면 0
     pub loaded_at_ms: u64,
@@ -455,6 +475,7 @@ fn status_of(state: &AppState, kind: DatabaseKind, url: &str) -> CacheStatus {
                 views: tables.iter().filter(|t| t.is_view).count(),
                 routines: entry.and_then(|e| e.routines.as_ref()).map_or(0, |r| r.len()),
                 synonyms: entry.and_then(|e| e.synonyms.as_ref()).map_or(0, |s| s.len()),
+                sequences: entry.and_then(|e| e.sequences.as_ref()).map_or(0, |s| s.len()),
                 columns: tables.iter().map(|t| t.columns.len()).sum(),
                 loaded_at_ms: entry.map(|e| e.loaded_at_ms).unwrap_or(0),
                 error: entry.and_then(|e| e.error.clone()),
@@ -551,6 +572,7 @@ pub struct TreeSchema {
     tables: Vec<TreeTable>,
     routines: Vec<TreeRoutine>,
     synonyms: Vec<SynonymMeta>,
+    sequences: Vec<SequenceMeta>,
     error: Option<String>,
     loaded_at_ms: u64,
 }
@@ -604,6 +626,7 @@ pub async fn schema_tree(State(state): State<AppState>, Json(req): Json<CacheReq
                     })
                     .unwrap_or_default(),
                 synonyms: entry.and_then(|e| e.synonyms.clone()).unwrap_or_default(),
+                sequences: entry.and_then(|e| e.sequences.clone()).unwrap_or_default(),
                 error: entry.and_then(|e| e.error.clone()),
                 loaded_at_ms: entry.map(|e| e.loaded_at_ms).unwrap_or(0),
                 key: name,
@@ -1019,11 +1042,12 @@ pub fn with_schemas<R>(
     {
         let store = state.cache.lock().unwrap();
         if let Some(conn) = store.get(&key) {
-            // 테이블이 없어도 루틴/시노님만 있는 스키마는 적재된 것으로 본다
+            // 테이블이 없어도 루틴/시노님/시퀀스만 있는 스키마는 적재된 것으로 본다
             if conn.schemas.values().any(|e| {
                 !e.tables.is_empty()
                     || e.routines.as_ref().is_some_and(|r| !r.is_empty())
                     || e.synonyms.as_ref().is_some_and(|s| !s.is_empty())
+                    || e.sequences.as_ref().is_some_and(|s| !s.is_empty())
             }) {
                 return f(&conn.schemas);
             }
@@ -1149,6 +1173,7 @@ mod tests {
             tables: vec![CachedTable { name: table.into(), schema: "HR".into(), is_view: false, columns: vec![] }],
             routines: None,
             synonyms: None,
+            sequences: None,
             loaded_at_ms: 1,
             error: None,
         }

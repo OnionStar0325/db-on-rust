@@ -162,6 +162,22 @@ pub struct SynonymMeta {
     pub target_name: String,
 }
 
+/// 시퀀스 (Oracle / PostgreSQL / SQL Server). 숫자는 DB 의 NUMBER(28) 범위를 잃지 않도록 문자열로 둔다
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SequenceMeta {
+    pub schema: String,
+    pub name: String,
+    pub increment_by: String,
+    pub min_value: Option<String>,
+    pub max_value: Option<String>,
+    /// 마지막으로 발급했거나 다음에 발급할 값 (Oracle LAST_NUMBER, PostgreSQL last_value, SQL Server current_value).
+    /// 아직 쓰지 않았거나 권한이 없어 볼 수 없으면 None
+    pub last_value: Option<String>,
+    pub cycle: bool,
+    /// 미리 할당해 두는 개수 (0 이면 캐시 없음)
+    pub cache_size: Option<String>,
+}
+
 /// 바인딩 변수 값
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BoundValue {

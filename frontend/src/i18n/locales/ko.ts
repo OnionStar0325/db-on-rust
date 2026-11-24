@@ -148,6 +148,7 @@ export const ko = {
   'variable.desc': 'SQL에서 감지된 변수 목록입니다. 실행 시 바인딩할 값을 입력하세요.',
   'variable.placeholder': '값 입력 (기본: NULL)',
   'variable.run': '쿼리 실행',
+  'variable.keysHint': 'Tab: 다음 입력 칸 · Ctrl+Enter: 실행 · Esc: 닫기',
 
   // 멀티 DB 모달
   'multi.title': '멀티 탭 대상 DB 선택',
@@ -473,6 +474,9 @@ export const ko = {
   'tree.noParams': '파라미터 없음',
   'tree.paramDefault': '기본값',
   'tree.synonyms': 'synonyms',
+  'tree.sequences': 'sequences',
+  'tree.seqRange': '범위',
+  'tree.seqLast': '마지막 값',
   'tree.searchPlaceholder': '오브젝트 검색 (이름 일부)',
   'tree.searchClear': '검색어 지우기 (Esc)',
   'tree.searchMatches': '{n}개 일치',
@@ -535,6 +539,7 @@ export const ko = {
   'cache.colViews': '뷰',
   'cache.colRoutines': '프로시저/함수',
   'cache.colSynonyms': '시노님',
+  'cache.colSequences': '시퀀스',
   'cache.sharedNote': "공용 캐시 '{name}' 를 사용합니다. 같은 공용 캐시를 지정한 접속들과 스키마 이름이 같은 캐시 정보를 함께 쓰므로, 여기서 갱신/삭제하면 그 접속들에도 반영됩니다.",
   'cache.localNote': '이 접속 전용(로컬) 캐시입니다. 접속 정보에서 공용 캐시를 지정할 수 있습니다.',
   'cache.confirmClearShared': "공용 캐시 '{name}' 전체를 삭제할까요? 이 공용 캐시를 쓰는 모든 접속에서 지워집니다. (대상 스키마 설정은 유지됩니다)",
