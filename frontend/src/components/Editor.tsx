@@ -54,6 +54,8 @@ export interface EditorDoc {
   text: string;
   rev: number;
   edit?: { start: number; end: number; text: string };
+  /** 교체한 뒤 되돌릴 커서/선택 (탭 전환: 그 탭에서 마지막으로 있던 위치). 문서 오프셋 */
+  selection?: { offset: number; start?: number; end?: number };
 }
 
 interface SqlEditorProps {
@@ -177,7 +179,32 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
     if (!ready) return;
     const editor = editorRef.current;
     const model = editor?.getModel();
-    if (!model || model.getValue() === doc.text) return;
+    if (!model) return;
+    // 탭 전환: 그 탭에서 마지막으로 있던 커서/선택으로 되돌리고 화면에 보이게 한다 (내용이 같아도)
+    const restoreSelection = () => {
+      const sel = doc.selection;
+      if (!sel) return;
+      const len = model.getValueLength();
+      const clamp = (n: number | undefined, d: number) => Math.max(0, Math.min(len, n ?? d));
+      const pos = clamp(sel.offset, 0);
+      const start = clamp(sel.start, pos);
+      const end = clamp(sel.end, pos);
+      // 커서가 선택의 앞에 있으면 끝을 고정점으로 (위로 넓힌 선택)
+      const anchor = start === end ? pos : pos === start ? end : start;
+      const a = model.getPositionAt(anchor);
+      const p = model.getPositionAt(pos);
+      editor.setSelection(new monacoRef.current.Selection(a.lineNumber, a.column, p.lineNumber, p.column));
+      editor.revealPositionInCenterIfOutsideViewport(p);
+      // 사이드바·팔레트로 탭을 바꿨으면 그 위치에서 바로 이어서 입력하도록 포커스를 준다.
+      // 다른 입력 칸(검색창 등)에 입력 중이면 가져오지 않는다
+      const active = document.activeElement as HTMLElement | null;
+      const typingElsewhere = !!active && !active.closest('.monaco-editor') && (/^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName) || active.isContentEditable);
+      if (!typingElsewhere) editor.focus();
+    };
+    if (model.getValue() === doc.text) {
+      restoreSelection();
+      return;
+    }
     applyingExternal.current = true;
     try {
       const { edit } = doc;
@@ -196,6 +223,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
         editor.executeEdits('external', [{ range: model.getFullModelRange(), text: doc.text, forceMoveMarkers: true }]);
         editor.pushUndoStop();
       }
+      restoreSelection();
     } finally {
       applyingExternal.current = false;
     }

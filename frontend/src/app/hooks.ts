@@ -18,10 +18,10 @@ import { SQL_COMMIT_DELAY, currentSchemaQuery } from './helpers';
  * sql: 렌더용 스냅샷 (탭 미리보기, 탭 저장, 멀티 DB 모달). 입력이 멈춘 뒤(SQL_COMMIT_DELAY) 갱신된다.
  * editorDoc: 바깥에서 에디터 내용을 교체할 때(탭 전환, 포맷, 빠른 조회) 사용. rev 가 바뀔 때만 에디터에 반영된다.
  */
-export function useEditorSql(initialSql: string) {
+export function useEditorSql(initialSql: string, initialSelection?: EditorDoc['selection']) {
   const sqlRef = useRef<string>(initialSql);
   const [sql, setSql] = useState<string>(initialSql);
-  const [editorDoc, setEditorDoc] = useState<EditorDoc>({ text: initialSql, rev: 0 });
+  const [editorDoc, setEditorDoc] = useState<EditorDoc>({ text: initialSql, rev: 0, selection: initialSelection });
   const sqlTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const cancelSqlCommit = () => {
@@ -39,12 +39,12 @@ export function useEditorSql(initialSql: string) {
     }, SQL_COMMIT_DELAY);
   }, []);
 
-  // 에디터 내용을 바깥에서 교체
-  const replaceSql = (text: string) => {
+  // 에디터 내용을 바깥에서 교체. selection 을 주면 교체한 뒤 그 커서/선택으로 되돌린다 (탭 전환)
+  const replaceSql = (text: string, selection?: EditorDoc['selection']) => {
     cancelSqlCommit();
     sqlRef.current = text;
     setSql(text);
-    setEditorDoc((d) => ({ text, rev: d.rev + 1 }));
+    setEditorDoc((d) => ({ text, rev: d.rev + 1, selection }));
   };
 
   // 에디터 내용의 [start, end) 범위만 바깥에서 교체 (선택 영역 포맷팅)

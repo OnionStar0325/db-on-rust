@@ -90,7 +90,7 @@ export default function App() {
       ...prev.slice(-199),
       { ...e, id: Date.now() + Math.random(), time: new Date().toLocaleTimeString() },
     ]);
-  const selectionRef = useRef<SelectionInfo>({ offset: 0, selectedText: '' });
+  const selectionRef = useRef<SelectionInfo>(initialTabs.tabs.find((x) => x.id === initialTabs.activeId)?.selection ?? { offset: 0, selectedText: '' });
   // 활성 탭의 결과 그리드 선택 셀 (탭 전환 시 TabState.gridActive 로 보관/복원)
   const gridActiveRef = useRef<TabState['gridActive']>(null);
   const handleGridActiveChange = useCallback((cell: TabState['gridActive']) => {
@@ -119,8 +119,10 @@ export default function App() {
   const [connectionGroups, setConnectionGroups] = useState<string[]>([]);
 
   // ---- 에디터 SQL 상태 (app/hooks.ts 의 useEditorSql)
-  const initialSql = initialTabs.tabs.find((x) => x.id === initialTabs.activeId)?.sql ?? DEFAULT_SQL;
-  const { sqlRef, sql, editorDoc, handleSqlChange, replaceSql, replaceSqlRange } = useEditorSql(initialSql);
+  const initialTab = initialTabs.tabs.find((x) => x.id === initialTabs.activeId);
+  const initialSql = initialTab?.sql ?? DEFAULT_SQL;
+  // 앱을 다시 열면 활성 탭의 마지막 커서 위치로
+  const { sqlRef, sql, editorDoc, handleSqlChange, replaceSql, replaceSqlRange } = useEditorSql(initialSql, initialTab?.selection);
 
   /** 활성 탭에서 실행 중인지 */
   const isRunning = !!runningTabs[activeTabId];

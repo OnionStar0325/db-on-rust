@@ -76,7 +76,8 @@ export function createTabActions(
 
   // 저장해 둔 탭 상태를 실시간 state 로 복원
   const loadTab = (tab: TabState, connOverride?: ConnectionProfile | null) => {
-    replaceSql(tab.sql);
+    // 그 탭에서 마지막으로 있던 커서/선택으로 되돌린다
+    replaceSql(tab.sql, tab.selection);
     const conn = connOverride ?? connections.find((c) => c.id === tab.connectionId);
     if (conn) setCurrentConnection(conn);
     setQueryResult(tab.result);
@@ -377,7 +378,9 @@ export function createTabActions(
   const persistNow = () =>
     persistTabs(
       tabs.map((x) =>
-        x.id === activeTabId ? { ...x, sql: sqlRef.current, connectionId: currentConnection?.id ?? x.connectionId } : x,
+        x.id === activeTabId
+          ? { ...x, sql: sqlRef.current, selection: selectionRef.current, connectionId: currentConnection?.id ?? x.connectionId }
+          : x,
       ),
       activeTabId,
       layout,

@@ -1,5 +1,5 @@
 import type { Dispatch, MutableRefObject, RefObject, SetStateAction } from 'react';
-import type { SelectionInfo } from '../components/Editor';
+import type { EditorDoc, SelectionInfo } from '../components/Editor';
 import type { useMessage } from '../components/MessageDialog';
 import type { TFunction } from '../i18n';
 import type { Settings } from '../settings';
@@ -53,7 +53,7 @@ export interface AppState {
 
   // ---- 에디터
   sqlRef: RefObject<string>;
-  replaceSql: (text: string) => void;
+  replaceSql: (text: string, selection?: EditorDoc['selection']) => void;
   replaceSqlRange: (start: number, end: number, text: string) => void;
   selectionRef: RefObject<SelectionInfo>;
   gridActiveRef: RefObject<TabState['gridActive']>;

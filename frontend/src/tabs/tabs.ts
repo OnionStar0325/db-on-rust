@@ -20,7 +20,8 @@ export interface TabState {
   /** 이 탭 결과의 서버 커서 (더 불러올 행이 있을 때) */
   cursorId: string | null;
   hasMore: boolean;
-  selection: { offset: number; selectedText: string };
+  /** 마지막 커서/선택 (문서 오프셋). start/end 는 선택 범위 (이전 저장값에는 없음) */
+  selection: { offset: number; selectedText: string; start?: number; end?: number };
   /** 결과 그리드의 선택 셀 (원본 행 인덱스, 컬럼 인덱스) */
   gridActive: { row: number; col: number } | null;
   /** 최근 사용 시각 (Ctrl+E 목록 정렬용) */
@@ -125,6 +126,8 @@ interface PersistedTab {
   kind?: TabKind;
   multiTargets?: string[];
   multiView?: MultiView;
+  /** 마지막 커서 위치 [offset, start, end] (이전 저장값에는 없음) */
+  cursor?: [number, number, number];
 }
 
 /** 저장된 탭(이름/SQL/접속)과 에디터 분할 배치를 복원. 없으면 기본 탭 하나 (배치가 없거나 깨졌으면 layout = null: 창 하나) */
@@ -143,6 +146,9 @@ export const loadInitialTabs = (
           txMode: p.txMode ?? null,
           multiTargets: Array.isArray(p.multiTargets) ? p.multiTargets : [],
           multiView: p.multiView === 'split' ? ('split' as const) : ('merged' as const),
+          ...(Array.isArray(p.cursor) && p.cursor.length === 3 && p.cursor.every((n) => Number.isInteger(n) && n >= 0 && n <= p.sql.length)
+            ? { selection: { offset: p.cursor[0], start: p.cursor[1], end: p.cursor[2], selectedText: p.sql.slice(p.cursor[1], p.cursor[2]) } }
+            : {}),
         }));
         const activeId = tabs.some((t) => t.id === saved.activeId) ? saved.activeId : tabs[0].id;
         return { tabs, activeId, persisted: true, layout: parseLayout(saved.layout) };
@@ -164,6 +170,7 @@ export const persistTabs = (tabs: TabState[], activeId: string, layout?: PaneLay
       connectionId: t.connectionId,
       lastUsed: t.lastUsed,
       txMode: t.txMode,
+      cursor: [t.selection.offset, t.selection.start ?? t.selection.offset, t.selection.end ?? t.selection.offset] as [number, number, number],
       ...(t.kind === 'multi' ? { kind: t.kind, multiTargets: t.multiTargets, multiView: t.multiView } : {}),
     }));
     // 데스크톱 앱 재시작에도 남도록 서버 데이터 폴더에도 보관 (clientState)
