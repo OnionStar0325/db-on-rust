@@ -545,6 +545,10 @@ fn check_schema(statements: &[Statement], schema: &Schema, kind: DatabaseKind) -
             if c.ctes.contains(&lower) {
                 continue;
             }
+            // DUAL: Oracle(SYS.DUAL, 공용 시노님)·MySQL 의 한 행짜리 의사 테이블. 스키마 캐시에는 없다
+            if lower == "dual" && matches!(kind, DatabaseKind::Oracle | DatabaseKind::Mysql) {
+                continue;
+            }
             if !schema.contains_key(&lower) {
                 if let Some(m) = marker_for(id, format!("Unknown table '{}'", id.value)) {
                     markers.push(m);
@@ -761,6 +765,24 @@ mod tests {
         assert_eq!(msgs("SELECT id FROM userz"), vec!["Unknown table 'userz'"]);
         assert_eq!(msgs("SELECT nme FROM users"), vec!["Unknown column 'nme'"]);
         assert_eq!(msgs("SELECT u.nme FROM users u"), vec!["Unknown column 'nme' in table 'users'"]);
+    }
+
+    #[test]
+    fn dual_is_not_an_unknown_table() {
+        let s = schema();
+        for sql in [
+            "SELECT 1 FROM dual",
+            "SELECT SYSDATE, dummy FROM DUAL",
+            "SELECT seq_a.NEXTVAL FROM dual",
+            "SELECT u.id FROM users u, dual d WHERE d.dummy = 'X'",
+            "SELECT 1 FROM sys.dual",
+        ] {
+            let m = validate(sql, DatabaseKind::Oracle, Some(&s));
+            assert!(m.iter().all(|m| !m.message.contains("'dual'") && !m.message.contains("'DUAL'")), "{sql}: {m:?}");
+        }
+        assert!(validate("SELECT 1 FROM dual", DatabaseKind::Mysql, Some(&s)).is_empty());
+        // SQLite 에는 DUAL 이 없다
+        assert_eq!(msgs("SELECT 1 FROM dual"), vec!["Unknown table 'dual'"]);
     }
 
     #[test]

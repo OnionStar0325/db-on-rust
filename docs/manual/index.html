@@ -416,10 +416,11 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 </figure>
 <ul>
   <li>입력 중이나 <kbd>Ctrl+Space</kbd> 로 테이블·뷰·컬럼·스키마·함수·시퀀스·키워드를 추천합니다. 밑줄을 빼고 쳐도 찾습니다 (<code>tbabc</code> → <code>TB_ABC_DEF</code>).</li>
+  <li><b>자주 고른 항목 우선</b>: 자동 완성에서 고른 항목은 접속마다 가중치(고른 횟수, 30일마다 절반으로 감소)가 쌓여 다음 추천에서 같은 종류 안의 위쪽에 나옵니다. 문맥 순서(컬럼 → 테이블 → 키워드)는 바뀌지 않습니다. 가중치는 스키마 캐시와 함께 저장되고 캐시를 삭제하면 함께 지워집니다.</li>
   <li>추천 창은 긴 컬럼명과 타입이 보이도록 에디터 폭의 50% 까지 넓어집니다. 창 가장자리를 끌어 바꾼 크기는 그대로 유지됩니다.</li>
   <li><b>시퀀스</b>: 컬럼 자리(SELECT 목록, VALUES 등)에서 시퀀스 이름을 추천하고 증가값을 함께 보여 줍니다. <code>FROM</code> 뒤에서는 추천하지 않습니다. Oracle 은 <code>시퀀스.</code> 뒤에 <code>NEXTVAL</code> / <code>CURRVAL</code> 을 추천합니다.</li>
   <li><b>Live Templates</b>: 약어를 치고 <kbd>Tab</kbd> 을 누르면 문장으로 펼칩니다 (예: <code>sel</code>, <code>ins</code>, <code>ij</code>). 설정에서 편집합니다.</li>
-  <li>입력이 멈추면 서버가 구문과 스키마(없는 테이블·컬럼)를 검사해 빨간 구불선을 긋습니다. 구문 검사기가 모르는 <code>ALTER SEQUENCE</code> 와 <code>CREATE SEQUENCE</code>(Oracle 의 <code>NOCACHE</code> 같은 옵션 포함)는 오류로 표시하지 않고, 그 앞뒤 문장은 그대로 검사합니다.</li>
+  <li>입력이 멈추면 서버가 구문과 스키마(없는 테이블·컬럼)를 검사해 빨간 구불선을 긋습니다. Oracle·MySQL 의 <code>DUAL</code> 은 없는 테이블로 표시하지 않습니다. 구문 검사기가 모르는 <code>ALTER SEQUENCE</code> 와 <code>CREATE SEQUENCE</code>(Oracle 의 <code>NOCACHE</code> 같은 옵션 포함)는 오류로 표시하지 않고, 그 앞뒤 문장은 그대로 검사합니다.</li>
   <li>경고·오류 구불선에 마우스를 올리면 설명이 문장 바로 아래에 뜹니다 (아래 공간이 모자랄 때만 위).</li>
   <li><b>NOLOCK 경고</b>(SQL Server, 접속 옵션): SELECT 안의 테이블마다 <code>WITH (NOLOCK)</code> 이 없으면 주황 구불선을 긋습니다. 서브쿼리·CTE 본문·<code>INSERT ... SELECT</code> 원본까지 보고, 임시 테이블(<code>#</code>)·테이블 변수(<code>@</code>)·CTE 이름·변경 대상은 보지 않습니다. <code>READUNCOMMITTED</code> 와 예전 문법 <code>t (NOLOCK)</code> 도 인정합니다.</li>
 </ul>
@@ -538,6 +539,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
   <li>같은 테이블을 다시 조회하면(컬럼 구성이 같음) 선택 셀과 스크롤 위치가 그대로 유지됩니다. 선택 셀이 새 결과에 없으면(행 수가 줄어듦) 맨 위로 돌아갑니다.</li>
   <li>일부만 불러온 결과를 정렬하면 "불러온 N행만 정렬됨" 안내가 나옵니다.</li>
   <li>도구 모음의 <b>클라이언트 필터</b>는 컬럼명이나 값으로 화면에서 거릅니다.</li>
+  <li><b>컬럼 이동</b>(<kbd>Ctrl+O</kbd>): 컬럼 이름 일부나 번호로 찾아 그 컬럼으로 갑니다. <code>_</code> 는 건너뛰고 찾아도 됩니다 (<code>COL_ABC_DEF</code> 를 <code>colab</code>, <code>olab</code> 으로). 그대로 포함하는 이름이 먼저 나옵니다.</li>
   <li>셀 선택: 클릭, Shift+클릭/방향키로 영역, 드래그(가장자리에서 자동 스크롤), <kbd>Shift+Space</kbd> 행 전체, <kbd>Ctrl+Shift+I</kbd> 컬럼 전체, 행 번호 Ctrl/Shift+클릭으로 행 고르기.</li>
 </ul>
 

@@ -8,11 +8,11 @@
 
 use db_core::{ConnectionProfile, EnvironmentLevel, EnvironmentTheme};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::cache::SchemaEntry;
+use crate::cache::{SchemaEntry, Usage};
 
 const SERVICE: &str = "DbTool";
 const FORMAT_VERSION: u32 = 1;
@@ -504,6 +504,22 @@ impl Store {
 
     pub fn delete_cache(&self, id: &str) {
         let _ = std::fs::remove_file(self.cache_path(id));
+        let _ = std::fs::remove_file(self.usage_path(id));
+    }
+
+    /// 자동 완성 선택 기록(가중치) 파일. 캐시 파일 옆에 따로 둔다 (선택할 때마다 큰 캐시 파일을 다시 쓰지 않도록).
+    /// 확장자가 .json 이 아니라 캐시 파일 목록에는 나오지 않는다
+    fn usage_path(&self, id: &str) -> PathBuf {
+        self.cache_path(id).with_extension("usage")
+    }
+
+    pub fn save_usage(&self, id: &str, usage: &HashMap<String, Usage>) -> Result<(), String> {
+        let json = serde_json::to_vec(usage).map_err(|e| e.to_string())?;
+        atomic_write(&self.usage_path(id), &json).map_err(|e| e.to_string())
+    }
+
+    pub fn load_usage(&self, id: &str) -> HashMap<String, Usage> {
+        std::fs::read_to_string(self.usage_path(id)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
     }
 
     pub fn delete_all_cache(&self) {

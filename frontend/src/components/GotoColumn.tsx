@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
+import { nameMatchRank } from '../utils/nameMatch';
 
 /** Ctrl+O: 컬럼 검색/이동 목록 (결과 그리드, 행 비교 팝업). 부모(relative) 영역을 덮는다 */
 interface GotoColumnProps {
@@ -15,11 +16,13 @@ export const GotoColumn: React.FC<GotoColumnProps> = ({ columns, currentCol, onP
   const [cursor, setCursor] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
 
+  // 이름 검색은 `_` 를 건너뛸 수 있다 (COL_ABC_DEF 를 colab 으로). 그대로 포함되는 이름을 먼저 보여 준다
   const matches = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = query.trim();
     return columns
-      .map((c, i) => ({ ...c, i }))
-      .filter((c) => !q || c.name.toLowerCase().includes(q) || String(c.i + 1) === q);
+      .map((c, i) => ({ ...c, i, rank: String(i + 1) === q ? 0 : nameMatchRank(c.name, q) }))
+      .filter((c) => c.rank >= 0)
+      .sort((a, b) => a.rank - b.rank || a.i - b.i);
   }, [columns, query]);
 
   useEffect(() => setCursor(0), [query]);

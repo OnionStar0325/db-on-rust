@@ -452,6 +452,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
         .route("/api/query/format", post(format_sql))
         .route("/api/variables/extract", post(extract_variables))
         .route("/api/autocomplete", post(complete::complete))
+        .route("/api/autocomplete/accept", post(complete::accept))
         .route("/api/query/execute", post(execute_query))
         .route("/api/pool/status", post(pool_status))
         .route("/api/pool/connected", get(pool_connected))

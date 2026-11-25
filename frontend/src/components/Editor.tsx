@@ -13,6 +13,9 @@ import { postJson } from '../utils/api';
 import { limitSuggestWidth, SUGGEST_MAX_WIDTH_RATIO } from '../utils/suggestWidth';
 import { AliasDef, findAliases, nameAt, resolveAlias } from '../utils/sqlAliases';
 
+/** 에디터마다 다른 자동 완성 선택 명령 id 를 만들기 위한 번호 */
+let acceptCommandSeq = 0;
+
 /** 자동 완성 후보 상한 (서버가 정렬한 뒤 이 개수에서 자른다) */
 const COMPLETION_LIMIT = 300;
 
@@ -398,6 +401,13 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
       Keyword: K.Keyword,
     };
 
+    // 자동 완성 항목을 골랐을 때: 서버에 알려 그 접속의 가중치를 올린다 (다음 목록에서 위로). 에디터마다 따로 등록
+    const acceptCommand = `dbms.completionAccepted.${++acceptCommandSeq}`;
+    const accept = monaco.editor.registerCommand(acceptCommand, (_accessor: unknown, url: string | null, kind: string, label: string, retrigger: boolean) => {
+      if (url) postJson('/api/autocomplete/accept', { connection_url: url, kind, label }).catch(() => undefined);
+      if (retrigger) editorRef.current?.trigger('accept', 'editor.action.triggerSuggest', null);
+    });
+
     const provider = monaco.languages.registerCompletionItemProvider(SQL_LANGUAGE_ID, {
       triggerCharacters: ['.', ' '],
       provideCompletionItems: async (model: any, position: any) => {
@@ -452,8 +462,8 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
                 // 밑줄을 뺀 이름도 붙여 둔다: Monaco 가 받아 둔 목록을 거를 때도 `TBABC` 로 `TB_ABC_DEF` 를 찾게
                 filterText: item.label.includes('_') ? `${item.label} ${item.label.replace(/_/g, '')}` : item.label,
                 range,
-                // `HR.` / `e.` 를 넣은 뒤 이어서 후보를 다시 연다
-                command: isSchema ? { id: 'editor.action.triggerSuggest', title: '' } : undefined,
+                // 고른 항목을 서버에 알려 가중치를 올린다 (`HR.` / `e.` 는 넣은 뒤 이어서 후보를 다시 연다)
+                command: { id: acceptCommand, title: '', arguments: [url ?? null, item.kind, item.label, isSchema] },
               };
             }),
           };
@@ -462,7 +472,10 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
         }
       },
     });
-    return () => provider.dispose();
+    return () => {
+      provider.dispose();
+      accept.dispose();
+    };
   }, [ready]);
 
   // ---- 별칭/인라인 뷰: Ctrl+클릭(정의로 이동), 마우스 hover(테이블 이름 또는 인라인 뷰 정의).

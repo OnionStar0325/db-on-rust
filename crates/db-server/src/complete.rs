@@ -5,6 +5,7 @@
 //!  - FROM / JOIN / UPDATE / INTO 뒤: 테이블/뷰/시노님/스키마
 //!  - 그 외: 문장에서 참조한 테이블의 컬럼 → 테이블/프로시저/함수/시퀀스 → 키워드/함수
 //!  - Oracle `시퀀스.` 뒤: NEXTVAL / CURRVAL
+//!  - 자동 완성에서 고른 항목은 가중치(고른 횟수, 오래될수록 감소)가 쌓여 같은 순위 묶음 안에서 위로 올라간다
 //!  - 다른 스키마의 오브젝트는 `SCHEMA.NAME` 으로 넣되, 같은 이름으로 그 오브젝트를 가리키는
 //!    공용(또는 접속 사용자의) 시노님이 있으면 스키마를 생략한다.
 
@@ -12,7 +13,7 @@ use axum::extract::{Json, State};
 use db_core::{CompletionItem, CompletionKind, DatabaseKind};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::cache::{self, CachedRoutine, CachedTable, SchemaEntry};
 use crate::AppState;
@@ -243,6 +244,8 @@ pub struct Context<'a> {
     pub keywords: Vec<CompletionItem>,
     /// 같은 이름의 시노님으로 스키마 없이 부를 수 있는 오브젝트 (대문자 `OWNER`, `NAME`)
     unqualified: HashSet<(String, String)>,
+    /// 자동 완성 선택 가중치 ([`cache::usage_key`] → 가중치)
+    weights: HashMap<String, f64>,
 }
 
 impl<'a> Context<'a> {
@@ -252,13 +255,18 @@ impl<'a> Context<'a> {
         default_schema: Option<String>,
         keywords: Vec<CompletionItem>,
     ) -> Self {
-        let mut ctx = Context { kind, schemas, default_schema, keywords, unqualified: HashSet::new() };
+        let mut ctx = Context { kind, schemas, default_schema, keywords, unqualified: HashSet::new(), weights: HashMap::new() };
         ctx.unqualified = ctx
             .visible_synonyms()
             .filter(|s| eq(&s.name, &s.target_name))
             .map(|s| (s.target_owner.to_uppercase(), s.target_name.to_uppercase()))
             .collect();
         ctx
+    }
+
+    pub fn with_weights(mut self, weights: HashMap<String, f64>) -> Self {
+        self.weights = weights;
+        self
     }
 
     /// 스키마 없이 이름만으로 쓸 수 있는 시노님 (공용 또는 접속 사용자 소유)
@@ -597,9 +605,48 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
         }
     }
 
+    apply_weights(&mut out, &ctx.weights);
     out.sort_by(|a, b| a.sort.cmp(&b.sort));
     out.truncate(limit);
     out
+}
+
+fn kind_name(kind: CompletionKind) -> String {
+    serde_json::to_value(kind).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()
+}
+
+/// 가중치가 있는 항목을 같은 순위 묶음(정렬 키 앞의 순위·일치 정도 숫자) 안에서 앞으로 보낸다.
+/// 문맥 순위(컬럼 → 테이블 → 키워드)는 바꾸지 않는다
+fn apply_weights(items: &mut [Suggestion], weights: &HashMap<String, f64>) {
+    if weights.is_empty() {
+        return;
+    }
+    for s in items.iter_mut() {
+        let w = weights.get(&cache::usage_key(&kind_name(s.kind), &s.label)).copied().unwrap_or(0.0);
+        // 정렬 키 맨 앞의 숫자(순위, 일치 정도)는 그대로 두고 그 뒤에 가중치 순서를 끼운다 (클수록 앞)
+        let head = s.sort.chars().take_while(|c| c.is_ascii_digit()).take(2).count();
+        let (prefix, rest) = s.sort.split_at(head);
+        let inv = 99_999_999u64.saturating_sub((w * 1000.0).round().clamp(0.0, 99_999_999.0) as u64);
+        s.sort = format!("{prefix}{inv:08}{rest}");
+    }
+}
+
+#[derive(Deserialize)]
+pub struct AcceptRequest {
+    pub connection_url: Option<String>,
+    /// 항목 종류 (Table, Column, ...)
+    pub kind: String,
+    pub label: String,
+}
+
+/// 자동 완성에서 항목을 골랐다: 그 접속의 가중치를 올린다
+pub async fn accept(State(state): State<AppState>, Json(req): Json<AcceptRequest>) -> axum::http::StatusCode {
+    if let Some(url) = req.connection_url.as_deref().filter(|u| !u.is_empty()) {
+        if !req.label.trim().is_empty() {
+            cache::record_usage(&state, url, &req.kind, &req.label);
+        }
+    }
+    axum::http::StatusCode::NO_CONTENT
 }
 
 // ---------------------------------------------------------------- API
@@ -622,8 +669,9 @@ pub async fn complete(State(state): State<AppState>, Json(req): Json<CompleteReq
     } else {
         None
     };
+    let weights = cache::usage_weights(&state, url);
     let suggestions = cache::with_schemas(&state, req.kind, url, |schemas| {
-        let ctx = Context::new(req.kind, schemas, default_schema.clone(), keywords);
+        let ctx = Context::new(req.kind, schemas, default_schema.clone(), keywords).with_weights(weights);
         build(&ctx, &req.sql, req.offset, limit)
     });
     Json(suggestions)
@@ -718,6 +766,25 @@ mod tests {
             cycle: false,
             cache_size: Some("20".into()),
         }
+    }
+
+    #[test]
+    fn chosen_items_rise_within_their_rank_group() {
+        let schemas = schemas();
+        let base = || Context::new(DatabaseKind::Oracle, &schemas, Some("TEST".into()), kw());
+        let sql = "SELECT * FROM sample";
+        let off = sql.chars().count();
+        assert_eq!(labels(&build(&base(), sql, off, 100)), vec!["SAMPLE_DEPT", "SAMPLE_EMP"]);
+        // SAMPLE_EMP 를 여러 번 골랐으면 위로
+        let w = HashMap::from([(cache::usage_key("Table", "SAMPLE_EMP"), 3.0)]);
+        assert_eq!(labels(&build(&base().with_weights(w), sql, off, 100)), vec!["SAMPLE_EMP", "SAMPLE_DEPT"]);
+        // 컬럼 문맥: 가중치가 커도 테이블(순위 2)은 컬럼(순위 0)보다 위로 가지 않는다
+        let w = HashMap::from([(cache::usage_key("Table", "SAMPLE_DEPT"), 50.0), (cache::usage_key("Column", "DEPT_ID"), 1.0)]);
+        let sql = "SELECT d FROM sample_emp";
+        let r = labels(&build(&base().with_weights(w), sql, 8, 100)).into_iter().map(String::from).collect::<Vec<_>>();
+        assert_eq!(r[0], "DEPT_ID");
+        let col_pos = r.iter().position(|x| x == "DEPT_ID").unwrap();
+        assert!(r.iter().position(|x| x == "SAMPLE_DEPT").map_or(true, |p| p > col_pos), "{r:?}");
     }
 
     #[test]

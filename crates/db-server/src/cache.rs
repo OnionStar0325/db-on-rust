@@ -77,6 +77,66 @@ pub struct SchemaEntry {
 pub struct ConnCache {
     schemas: BTreeMap<String, SchemaEntry>,
     loading: HashSet<String>,
+    /// 자동 완성에서 고른 항목의 기록 (가중치). 키는 [`usage_key`]
+    usage: HashMap<String, Usage>,
+}
+
+/// 자동 완성 항목 하나를 고른 기록
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Usage {
+    pub count: u32,
+    /// 마지막으로 고른 시각 (epoch ms)
+    pub last_ms: u64,
+}
+
+/// 고른 횟수가 같으면 최근 것을 위로: 30일이 지날 때마다 가중치가 줄어든다 (30일 전 10회 = 오늘 5회)
+const USAGE_HALF_LIFE_MS: f64 = 30.0 * 24.0 * 3600.0 * 1000.0;
+/// 접속(캐시 영역)마다 보관하는 최대 항목 수. 넘으면 가중치가 낮은 것부터 지운다
+const USAGE_MAX_ENTRIES: usize = 2000;
+
+impl Usage {
+    pub fn weight(&self, now_ms: u64) -> f64 {
+        let age = now_ms.saturating_sub(self.last_ms) as f64;
+        self.count as f64 / (1.0 + age / USAGE_HALF_LIFE_MS)
+    }
+}
+
+/// 가중치 키: 항목 종류(Table/Column/...)와 이름(대소문자 무시)
+pub fn usage_key(kind: &str, label: &str) -> String {
+    format!("{}|{}", kind.to_lowercase(), label.to_lowercase())
+}
+
+/// 자동 완성에서 항목을 골랐다: 횟수와 시각을 올리고 파일에 저장한다
+pub fn record_usage(state: &AppState, url: &str, kind: &str, label: &str) {
+    let key = area_key(state, url);
+    let now = now_ms();
+    let snapshot = {
+        let mut store = state.cache.lock().unwrap();
+        let usage = &mut store.entry(key).or_default().usage;
+        let u = usage.entry(usage_key(kind, label)).or_default();
+        u.count = u.count.saturating_add(1);
+        u.last_ms = now;
+        if usage.len() > USAGE_MAX_ENTRIES {
+            let mut all: Vec<(String, f64)> = usage.iter().map(|(k, u)| (k.clone(), u.weight(now))).collect();
+            all.sort_by(|a, b| a.1.total_cmp(&b.1));
+            for (k, _) in all.into_iter().take(usage.len() - USAGE_MAX_ENTRIES) {
+                usage.remove(&k);
+            }
+        }
+        usage.clone()
+    };
+    if let (Some(store), Some((file_id, _))) = (&state.store, cache_file_target(state, url)) {
+        if let Err(e) = store.save_usage(&file_id, &snapshot) {
+            tracing::warn!("could not save completion usage: {e}");
+        }
+    }
+}
+
+/// 접속의 자동 완성 가중치 (키 → 가중치)
+pub fn usage_weights(state: &AppState, url: &str) -> HashMap<String, f64> {
+    let now = now_ms();
+    let store = state.cache.lock().unwrap();
+    store.get(&area_key(state, url)).map(|c| c.usage.iter().map(|(k, u)| (k.clone(), u.weight(now))).collect()).unwrap_or_default()
 }
 
 /// connection_url → 캐시
@@ -1085,15 +1145,20 @@ fn profile_id_for(state: &AppState, url: &str) -> Option<String> {
 
 /// 이 접속의 캐시 영역을 파일에 저장한다 (캐시가 비었으면 파일 삭제). 저장이 꺼져 있으면 아무 것도 하지 않는다.
 /// 로컬 캐시는 프로필 id 파일, 공용 캐시는 `shared-<이름>-<해시>` 파일 (파일 안의 connection_id 는 `shared:<이름>`).
+/// 이 접속의 캐시 영역을 저장할 파일 id 와 파일 안의 connection_id
+fn cache_file_target(state: &AppState, url: &str) -> Option<(String, String)> {
+    let key = area_key(state, url);
+    if shared_name(&key).is_some() {
+        Some((shared_file_id(&key), key))
+    } else {
+        profile_id_for(state, url).map(|id| (id.clone(), id))
+    }
+}
+
 pub fn persist_cache(state: &AppState, url: &str) {
     let Some(store) = &state.store else { return };
     let key = area_key(state, url);
-    let (file_id, owner) = if shared_name(&key).is_some() {
-        (shared_file_id(&key), key.clone())
-    } else {
-        let Some(id) = profile_id_for(state, url) else { return };
-        (id.clone(), id)
-    };
+    let Some((file_id, owner)) = cache_file_target(state, url) else { return };
     let snapshot = state.cache.lock().unwrap().get(&key).map(|c| c.schemas.clone());
     match snapshot {
         Some(schemas) if !schemas.is_empty() => {
@@ -1115,14 +1180,22 @@ pub fn load_persisted(state: &AppState) {
             Some(name) => {
                 let key = shared_key(name);
                 if !cache.contains_key(&key) {
-                    if let Some(schemas) = store.load_cache(&shared_file_id(&key)) {
-                        cache.entry(key).or_default().schemas = schemas;
+                    let schemas = store.load_cache(&shared_file_id(&key));
+                    let usage = store.load_usage(&shared_file_id(&key));
+                    if schemas.is_some() || !usage.is_empty() {
+                        let c = cache.entry(key).or_default();
+                        c.schemas = schemas.unwrap_or_default();
+                        c.usage = usage;
                     }
                 }
             }
             None => {
-                if let Some(schemas) = store.load_cache(&p.id) {
-                    cache.entry(ukey(&p.connection_url)).or_default().schemas = schemas;
+                let schemas = store.load_cache(&p.id);
+                let usage = store.load_usage(&p.id);
+                if schemas.is_some() || !usage.is_empty() {
+                    let c = cache.entry(ukey(&p.connection_url)).or_default();
+                    c.schemas = schemas.unwrap_or_default();
+                    c.usage = usage;
                 }
             }
         }
@@ -1259,6 +1332,27 @@ mod tests {
         assert_eq!(cached_synonym_target(&st, url, "TEST", "NONE"), None);
         // 시노님 대상 테이블의 PK
         assert_eq!(cached_primary_keys(&st, url, Some("HR"), "EMP"), Some(vec!["ID".to_string()]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn completion_usage_is_weighted_persisted_and_restored() {
+        let dir = std::env::temp_dir().join(format!("dbtool-usage-{}", now_ms()));
+        let url = "postgres://u@h:5432/db";
+        let st = state(&dir, vec![profile("a", url, None)]);
+        record_usage(&st, url, "Table", "Orders");
+        record_usage(&st, url, "Table", "orders");
+        record_usage(&st, url, "Column", "status");
+        let w = usage_weights(&st, url);
+        assert!((w[&usage_key("Table", "ORDERS")] - 2.0).abs() < 0.01, "{w:?}");
+        assert!(w[&usage_key("Column", "status")] < w[&usage_key("Table", "orders")]);
+        // 오래될수록 줄어든다: 30일 전 2회 = 지금 1회
+        let old = Usage { count: 2, last_ms: now_ms() - 30 * 24 * 3600 * 1000 };
+        assert!((old.weight(now_ms()) - 1.0).abs() < 0.01);
+        // 재시작: 캐시 파일이 없어도 가중치 파일은 복원
+        let st2 = state(&dir, vec![profile("a", url, None)]);
+        load_persisted(&st2);
+        assert_eq!(usage_weights(&st2, url).len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
