@@ -1,11 +1,24 @@
 import type { EditorOptions, ExecOptions, Keymap, LiveTemplate } from './types';
 
+/** SQL 에디터 기본 글꼴 (DESIGN.md code 글꼴: 설치돼 있지 않으면 다음 글꼴로) */
+export const EDITOR_FONT_FAMILY = "'JetBrains Mono', 'Fira Code', Consolas, monospace";
+export const EDITOR_FONT_SIZE = 13;
+/** Ctrl+휠로 바꿀 수 있는 글꼴 크기 범위 (px) */
+export const EDITOR_FONT_MIN = 8;
+export const EDITOR_FONT_MAX = 40;
+
 export const DEFAULT_EDITOR: EditorOptions = {
   singleTab: false,
   tabScope: 'perConnection',
   formatMode: 'layout',
   treeAutoExpand: true,
   treeActiveOnly: false,
+  fontFamily: EDITOR_FONT_FAMILY,
+  fontSize: EDITOR_FONT_SIZE,
+  lineHeight: 0,
+  fontWeight: 'normal',
+  fontLigatures: false,
+  wheelZoom: true,
 };
 
 export const DEFAULT_EXEC: ExecOptions = {

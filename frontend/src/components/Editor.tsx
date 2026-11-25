@@ -5,6 +5,7 @@ import { dbKindFromUrl } from '../utils/dbKind';
 import { useI18n } from '../i18n';
 import { ActionId, useSettings } from '../settings';
 import { ACTION_IDS, parseKeybinding } from '../settings/keymap';
+import { EDITOR_FONT_FAMILY, EDITOR_FONT_MAX, EDITOR_FONT_MIN, EDITOR_FONT_SIZE } from '../settings/defaults';
 import { releaseConflictingMonacoKeys } from '../utils/monacoKeys';
 import { toMonacoSnippet } from '../settings/liveTemplate';
 import { registerSqlLanguage, SQL_LANGUAGE_ID } from './sqlLanguage';
@@ -94,7 +95,13 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
   columnMode = false,
 }) => {
   const { t } = useI18n();
-  const { settings } = useSettings();
+  const { settings, setEditor } = useSettings();
+  const hostRef = useRef<HTMLDivElement>(null);
+  // Ctrl+휠로 바꾼 글꼴 크기를 잠깐 보여 준다
+  const [zoomHint, setZoomHint] = useState<number | null>(null);
+  const fontSize = Math.min(EDITOR_FONT_MAX, Math.max(EDITOR_FONT_MIN, settings.editor.fontSize || EDITOR_FONT_SIZE));
+  const settingsRef = useRef(settings.editor);
+  settingsRef.current = settings.editor;
   const editorRef = useRef<any>(null);
   const monacoRef = useRef<any>(null);
   const [ready, setReady] = useState(false);
@@ -686,8 +693,40 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
     setReady(true);
   };
 
+  // ---- Ctrl+마우스 휠: 에디터에 포커스가 있을 때 글꼴 크기를 1px 씩 키우고 줄인다 (설정에 저장, 모든 에디터에 적용).
+  // 캡처 단계에서 받아 Monaco 스크롤과 브라우저 확대/축소가 함께 일어나지 않게 한다.
+  // 터치패드는 작은 휠 값이 여러 번 오므로 한 칸(100) 만큼 모였을 때 한 단계씩 바꾼다
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    let acc = 0;
+    let hintTimer: ReturnType<typeof setTimeout> | null = null;
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || settingsRef.current.wheelZoom === false) return;
+      if (!editorRef.current?.hasTextFocus()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      acc += e.deltaMode === 0 ? e.deltaY : e.deltaY * 100;
+      if (Math.abs(acc) < 100 && Math.abs(e.deltaY) < 50) return;
+      const step = acc < 0 ? 1 : -1;
+      acc = 0;
+      const cur = settingsRef.current;
+      const size = Math.min(EDITOR_FONT_MAX, Math.max(EDITOR_FONT_MIN, (cur.fontSize || EDITOR_FONT_SIZE) + step));
+      if (size !== cur.fontSize) setEditor({ ...cur, fontSize: size });
+      setZoomHint(size);
+      if (hintTimer) clearTimeout(hintTimer);
+      hintTimer = setTimeout(() => setZoomHint(null), 900);
+    };
+    host.addEventListener('wheel', onWheel, { capture: true, passive: false });
+    return () => {
+      host.removeEventListener('wheel', onWheel, { capture: true });
+      if (hintTimer) clearTimeout(hintTimer);
+    };
+  }, [setEditor]);
+
   return (
     <div
+      ref={hostRef}
       className="sql-editor-host relative flex-1 h-full w-full border-t border-jb-border overflow-hidden"
       style={{
         // 접속 환경 색의 안쪽 빛 (접속이 없으면 없음). 색은 상위가 환경 토큰에서 넘긴다
@@ -706,8 +745,12 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
         onMount={handleEditorDidMount}
         options={{
           minimap: { enabled: false },
-          fontSize: 13,
-          fontFamily: "'JetBrains Mono', 'Fira Code', Consolas, monospace",
+          // 글꼴: 설정 > 에디터 (Ctrl+휠로 크기 조절)
+          fontSize,
+          fontFamily: settings.editor.fontFamily?.trim() || EDITOR_FONT_FAMILY,
+          lineHeight: settings.editor.lineHeight && settings.editor.lineHeight > 0 ? settings.editor.lineHeight : 0,
+          fontWeight: settings.editor.fontWeight || 'normal',
+          fontLigatures: !!settings.editor.fontLigatures,
           lineNumbers: 'on',
           scrollBeyondLastLine: false,
           automaticLayout: true,
@@ -728,6 +771,14 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
           overflowWidgetsDomNode: getOverflowWidgetsNode(),
         }}
       />
+      {zoomHint !== null && (
+        <div
+          role="status"
+          className="pointer-events-none absolute top-2 right-6 z-10 px-2 py-1 rounded bg-jb-panel border border-jb-border text-[11px] text-jb-text font-mono"
+        >
+          {t('editor.fontSizeHint', { size: zoomHint })}
+        </div>
+      )}
     </div>
   );
 };

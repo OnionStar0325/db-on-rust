@@ -4,6 +4,7 @@ import { X, Plus, Trash2, RotateCcw } from 'lucide-react';
 import { useI18n, MessageKey } from '../i18n';
 import { ActionId, LiveTemplate, useSettings } from '../settings';
 import { ACTION_IDS, comboFromEvent } from '../settings/keymap';
+import { EDITOR_FONT_FAMILY, EDITOR_FONT_MAX, EDITOR_FONT_MIN, EDITOR_FONT_SIZE } from '../settings/defaults';
 import { StorageTab } from './StorageTab';
 
 type Tab = 'templates' | 'editor' | 'execution' | 'keymap' | 'storage';
@@ -355,6 +356,130 @@ const KeymapTab: React.FC = () => {
 
 /* ------------------------------------------------------------------ Editor */
 
+/** 에디터 글꼴: 글꼴·크기·줄 높이·굵기·합자, Ctrl+휠 크기 조절. 바꾸면 바로 모든 SQL 에디터에 적용된다 */
+const FONT_PRESETS = [
+  "'JetBrains Mono', 'Fira Code', Consolas, monospace",
+  "'D2Coding', Consolas, monospace",
+  'Consolas, monospace',
+  "'Cascadia Code', Consolas, monospace",
+  "'Fira Code', monospace",
+  'Menlo, Monaco, monospace',
+  "'Courier New', monospace",
+];
+const LINE_HEIGHTS = [0, 1.2, 1.4, 1.5, 1.6, 1.8, 2];
+const FONT_WEIGHTS = ['300', 'normal', '500', '600', 'bold'];
+const FONT_SAMPLE = 'SELECT o.id, o.amount\n  FROM orders o\n WHERE o.status != 0 -- 가나다 0O 1lI';
+
+const EditorFontSection: React.FC = () => {
+  const { t } = useI18n();
+  const { settings, setEditor } = useSettings();
+  const e = settings.editor;
+  const set = (patch: Partial<typeof e>) => setEditor({ ...e, ...patch });
+  const size = e.fontSize || EDITOR_FONT_SIZE;
+  const family = e.fontFamily?.trim() || EDITOR_FONT_FAMILY;
+  const inputCls = 'bg-jb-bg border border-jb-border rounded px-2 py-1 text-xs focus:outline-none focus:border-jb-accent';
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between">
+        <div className="text-[10px] text-jb-muted font-semibold uppercase tracking-wider">{t('editor.font')}</div>
+        <button
+          type="button"
+          onClick={() => set({ fontFamily: EDITOR_FONT_FAMILY, fontSize: EDITOR_FONT_SIZE, lineHeight: 0, fontWeight: 'normal', fontLigatures: false })}
+          className="px-2 py-0.5 text-[11px] rounded text-jb-muted hover:text-jb-text hover:bg-jb-hover"
+        >
+          {t('editor.fontReset')}
+        </button>
+      </div>
+      <div className="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-2">
+        <label htmlFor="editor-font-family" className="text-jb-muted">
+          {t('editor.fontFamily')}
+        </label>
+        <div>
+          <input
+            id="editor-font-family"
+            list="editor-font-presets"
+            value={e.fontFamily ?? family}
+            onChange={(ev) => set({ fontFamily: ev.target.value })}
+            spellCheck={false}
+            className={`${inputCls} w-full font-mono`}
+          />
+          <datalist id="editor-font-presets">
+            {FONT_PRESETS.map((f) => (
+              <option key={f} value={f} />
+            ))}
+          </datalist>
+        </div>
+        <label htmlFor="editor-font-size" className="text-jb-muted">
+          {t('editor.fontSize')}
+        </label>
+        <div className="flex items-center space-x-2">
+          <input
+            id="editor-font-size"
+            type="number"
+            min={EDITOR_FONT_MIN}
+            max={EDITOR_FONT_MAX}
+            value={size}
+            onChange={(ev) => {
+              const n = Number(ev.target.value);
+              if (Number.isFinite(n) && n > 0) set({ fontSize: Math.min(EDITOR_FONT_MAX, Math.max(EDITOR_FONT_MIN, Math.round(n))) });
+            }}
+            className={`${inputCls} w-20`}
+          />
+          <span className="text-jb-muted">px</span>
+        </div>
+        <label htmlFor="editor-line-height" className="text-jb-muted">
+          {t('editor.lineHeight')}
+        </label>
+        <select id="editor-line-height" value={String(e.lineHeight ?? 0)} onChange={(ev) => set({ lineHeight: Number(ev.target.value) })} className={`${inputCls} w-32`}>
+          {LINE_HEIGHTS.map((h) => (
+            <option key={h} value={String(h)}>
+              {h === 0 ? t('editor.lineHeightAuto') : `x ${h}`}
+            </option>
+          ))}
+        </select>
+        <label htmlFor="editor-font-weight" className="text-jb-muted">
+          {t('editor.fontWeight')}
+        </label>
+        <select id="editor-font-weight" value={e.fontWeight || 'normal'} onChange={(ev) => set({ fontWeight: ev.target.value })} className={`${inputCls} w-32`}>
+          {FONT_WEIGHTS.map((w) => (
+            <option key={w} value={w}>
+              {w}
+            </option>
+          ))}
+        </select>
+      </div>
+      <label className="flex items-start space-x-2 cursor-pointer">
+        <input type="checkbox" className="mt-0.5" checked={!!e.fontLigatures} onChange={(ev) => set({ fontLigatures: ev.target.checked })} />
+        <span>
+          <span className="block font-semibold">{t('editor.fontLigatures')}</span>
+          <span className="block text-[11px] text-jb-muted leading-relaxed">{t('editor.fontLigaturesDesc')}</span>
+        </span>
+      </label>
+      <label className="flex items-start space-x-2 cursor-pointer">
+        <input type="checkbox" className="mt-0.5" checked={e.wheelZoom !== false} onChange={(ev) => set({ wheelZoom: ev.target.checked })} />
+        <span>
+          <span className="block font-semibold">{t('editor.wheelZoom')}</span>
+          <span className="block text-[11px] text-jb-muted leading-relaxed">{t('editor.wheelZoomDesc', { min: EDITOR_FONT_MIN, max: EDITOR_FONT_MAX })}</span>
+        </span>
+      </label>
+      {/* 미리보기 */}
+      <div
+        aria-label={t('editor.fontPreview')}
+        className="px-3 py-2 rounded border border-jb-border bg-jb-bg text-jb-syntax-text whitespace-pre overflow-x-auto"
+        style={{
+          fontFamily: family,
+          fontSize: size,
+          lineHeight: e.lineHeight ? String(e.lineHeight) : undefined,
+          fontWeight: e.fontWeight || 'normal',
+          fontVariantLigatures: e.fontLigatures ? 'normal' : 'none',
+        }}
+      >
+        {FONT_SAMPLE}
+      </div>
+    </div>
+  );
+};
+
 const EditorTab: React.FC = () => {
   const { t } = useI18n();
   const { settings, setEditor } = useSettings();
@@ -407,6 +532,8 @@ const EditorTab: React.FC = () => {
           </label>
         ))}
       </div>
+
+      <EditorFontSection />
 
       <label className="flex items-start space-x-2 cursor-pointer">
         <input

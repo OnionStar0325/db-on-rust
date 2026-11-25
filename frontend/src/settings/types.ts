@@ -64,6 +64,18 @@ export interface EditorOptions {
   treeAutoExpand?: boolean;
   /** 사이드바: 접속을 고르면 다른 접속의 트리를 접어 활성 데이터베이스의 트리만 펼쳐 둔다 (없으면 false) */
   treeActiveOnly?: boolean;
+  /** SQL 에디터 글꼴 (CSS font-family). 없으면 기본 */
+  fontFamily?: string;
+  /** SQL 에디터 글꼴 크기(px). 없으면 기본 */
+  fontSize?: number;
+  /** 줄 높이 (글꼴 크기의 배수, 0 이면 자동) */
+  lineHeight?: number;
+  /** 글꼴 굵기 (CSS font-weight 값) */
+  fontWeight?: string;
+  /** 합자(ligature) 사용 (=>, != 등을 한 글자로) */
+  fontLigatures?: boolean;
+  /** 에디터에 포커스가 있을 때 Ctrl+마우스 휠로 글꼴 크기 조절 (없으면 true) */
+  wheelZoom?: boolean;
 }
 
 export interface Settings {
