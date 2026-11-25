@@ -331,12 +331,13 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
   <li>DB 별 항목:
     <ul>
       <li>SQL Server: SSL 사용과 서버 인증서 신뢰, 인증 방식(SQL Server 인증 / Windows 인증 NTLM + 도메인)</li>
-      <li>Oracle: Connection String(호스트·포트·서비스 이름) 또는 TNS(tnsnames.ora 위치 + TNS_NAME)</li>
-      <li>SQLite: DB 파일 경로</li>
+      <li>Oracle: Connection String(호스트·포트·서비스 이름) 또는 TNS(tnsnames.ora 위치 + TNS_NAME). TNS 파일 위치는 <b>찾아보기</b>로 tnsnames.ora 파일이나 그 폴더를 고를 수 있습니다.</li>
+      <li>SQLite: DB 파일 경로. <b>찾아보기</b>로 파일을 고를 수 있습니다 (<code>.db</code>, <code>.sqlite</code>, <code>.sqlite3</code> 등, "모든 파일"로 전부 보기).</li>
     </ul>
   </li>
   <li><b>Test</b> 로 접속을 확인하고 <b>Save</b> 로 저장합니다. <b>Connect</b> 는 저장하고 바로 그 접속으로 전환합니다.</li>
 </ol>
+<div class="note"><p><b>찾아보기</b>는 앱을 실행하는 PC(서버)의 폴더를 보여 줍니다. 경로 칸에 직접 입력하고 <kbd>Enter</kbd> 로 이동, <kbd>Backspace</kbd> 상위 폴더, 더블클릭으로 선택합니다. 원격 접속 모드(<code>--allow-remote</code>)에서는 서버 PC 의 폴더가 드러나지 않도록 쓸 수 없습니다.</p></div>
 <div class="note"><p>URL 에서 비밀번호의 특수 문자는 퍼센트 인코딩합니다. 예: <code>!</code> → <code>%21</code></p></div>
 
 <h3 id="ds-options">접속 옵션</h3>

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useMessage } from './MessageDialog';
-import { X, Plus, Trash2, Copy, Link2, PlugZap, CheckCircle2, AlertCircle, Eye, EyeOff, Database, Folder, FolderPlus, ChevronDown, ChevronRight, Pencil } from 'lucide-react';
+import { FileBrowser } from './FileBrowser';
+import { X, Plus, Trash2, Copy, Link2, PlugZap, CheckCircle2, AlertCircle, Eye, EyeOff, Database, Folder, FolderPlus, FolderOpen, ChevronDown, ChevronRight, Pencil } from 'lucide-react';
 import { ConnectionProfile } from '../types';
 import {
   Section, addGroup, buildSections, deleteGroup, moveConnection, moveGroup, renameGroup, toLayout, LayoutItem,
@@ -236,6 +237,10 @@ interface Props {
 const inputCls =
   'w-full bg-jb-bg border border-jb-border text-jb-text text-xs rounded px-2 py-1.5 focus:outline-none focus:border-jb-accent font-mono disabled:opacity-50';
 const labelCls = 'block mb-1 text-[10px] text-jb-muted font-semibold uppercase tracking-wider';
+const browseBtnCls =
+  'shrink-0 flex items-center space-x-1 px-2 py-1.5 text-xs rounded border border-jb-border text-jb-text hover:bg-jb-hover';
+/** SQLite DB 파일로 흔히 쓰는 확장자 */
+const SQLITE_EXTS = ['db', 'sqlite', 'sqlite3', 'db3', 's3db', 'sl3'];
 
 export const DataSourceModal: React.FC<Props> = ({
   isOpen, connections, groups, onLayoutChange, initial, onClose, onSave, onDelete, onTest, onConnect,
@@ -275,6 +280,8 @@ export const DataSourceModal: React.FC<Props> = ({
   };
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [form, setForm] = useState<FormState>(emptyForm());
+  // 파일 브라우저: SQLite DB 파일 / Oracle TNS 파일 위치
+  const [browse, setBrowse] = useState<'sqlite' | 'tns' | null>(null);
   const [showPw, setShowPw] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -373,6 +380,21 @@ export const DataSourceModal: React.FC<Props> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+      {browse && (
+        <FileBrowser
+          title={browse === 'sqlite' ? t('fs.titleSqlite') : t('fs.titleTns')}
+          initialPath={browse === 'sqlite' ? form.filePath : form.tnsAdmin}
+          exts={browse === 'sqlite' ? SQLITE_EXTS : ['ora']}
+          allowDir={browse === 'tns'}
+          onPick={(path) => {
+            // SQLite URL 은 슬래시 경로로 (sqlite://C:/data/a.db). TNS 위치는 그대로
+            if (browse === 'sqlite') set('filePath', path.replace(/\\/g, '/'));
+            else set('tnsAdmin', path);
+            setBrowse(null);
+          }}
+          onClose={() => setBrowse(null)}
+        />
+      )}
       <div className="bg-jb-panel border border-jb-border rounded-lg w-full max-w-4xl h-[600px] max-h-full shadow-2xl overflow-hidden text-xs text-jb-text flex flex-col">
         <div className="flex items-center justify-between px-4 py-2.5 border-b border-jb-border bg-jb-header shrink-0">
           <h3 className="text-sm font-semibold">{t('ds.title')}</h3>
@@ -592,7 +614,13 @@ export const DataSourceModal: React.FC<Props> = ({
               ) : form.type === 'sqlite' ? (
                 <div>
                   <label className={labelCls}>{t('ds.file')}</label>
-                  <input value={form.filePath} onChange={(e) => set('filePath', e.target.value)} className={inputCls} placeholder="data/my.db" />
+                  <div className="flex items-center space-x-1.5">
+                    <input value={form.filePath} onChange={(e) => set('filePath', e.target.value)} className={inputCls} placeholder="data/my.db" />
+                    <button type="button" onClick={() => setBrowse('sqlite')} title={t('fs.browse')} className={browseBtnCls}>
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      <span>{t('fs.browse')}</span>
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <>
@@ -620,12 +648,18 @@ export const DataSourceModal: React.FC<Props> = ({
                     <>
                       <div>
                         <label className={labelCls}>{t('ds.tnsAdmin')}</label>
-                        <input
-                          value={form.tnsAdmin}
-                          onChange={(e) => set('tnsAdmin', e.target.value)}
-                          className={inputCls}
-                          placeholder="C:\oracle\network\admin\tnsnames.ora"
-                        />
+                        <div className="flex items-center space-x-1.5">
+                          <input
+                            value={form.tnsAdmin}
+                            onChange={(e) => set('tnsAdmin', e.target.value)}
+                            className={inputCls}
+                            placeholder="C:\oracle\network\admin\tnsnames.ora"
+                          />
+                          <button type="button" onClick={() => setBrowse('tns')} title={t('fs.browse')} className={browseBtnCls}>
+                            <FolderOpen className="w-3.5 h-3.5" />
+                            <span>{t('fs.browse')}</span>
+                          </button>
+                        </div>
                         <p className="mt-1 text-[10px] text-jb-muted leading-relaxed">{t('ds.tnsAdminHint')}</p>
                       </div>
                       <div>

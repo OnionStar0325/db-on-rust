@@ -2,6 +2,7 @@ pub mod cache;
 pub mod complete;
 pub mod describe;
 pub mod embedded;
+pub mod fsbrowse;
 pub mod history;
 pub mod readonly;
 pub mod secrets;
@@ -251,6 +252,8 @@ fn sample_profile(id: &str, name: &str, level: EnvironmentLevel, url: &str) -> C
 /// 상태를 만들고 모든 API 와 정적 UI 를 묶은 라우터를 반환한다.
 pub async fn build_app(cfg: ServerConfig) -> Router {
     let _ = std::fs::create_dir_all(&cfg.data_dir);
+    // 파일 브라우저(접속 정보의 파일 선택)는 서버 PC 의 폴더를 보여 주므로 원격 허용 모드에서는 끈다
+    fsbrowse::set_enabled(cfg.access_token.is_none());
     let demo_path = cfg.data_dir.join("local_demo.db");
     let demo_url = format!("sqlite://{}", demo_path.to_string_lossy().replace('\\', "/"));
 
@@ -446,6 +449,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
                 .layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024)),
         )
         .route("/api/storage/info", get(storage::storage_info))
+        .route("/api/fs/list", post(fsbrowse::list))
         .route("/api/storage/open-folder", post(storage::open_data_folder))
         .route("/api/storage/reveal-export", post(storage::reveal_export))
         .route("/api/storage/cache/delete", post(storage::delete_cache))
