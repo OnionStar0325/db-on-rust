@@ -6,6 +6,7 @@ import type { Settings } from '../settings';
 import type { TabState } from '../tabs/tabs';
 import type { ConnectionProfile, ConsoleEntry, DataValue, GridContext, MultiDbRun, QueryResult, SelectedCell } from '../types';
 import type { RunMode } from './helpers';
+import type { ApplyStep } from '../components/ApplyModal';
 import type { PaneLayout } from './paneLayout';
 import type { TabActions } from './tabActions';
 
@@ -94,6 +95,12 @@ export interface AppState {
   setSelectedCellData: Setter<SelectedCell | null>;
   applySql: string | null;
   setApplySql: Setter<string | null>;
+  /** 적용할 문장 목록 (applySql 을 문장별로. 적용 창의 진행 표시용) */
+  applyStatements: string[];
+  setApplyStatements: Setter<string[]>;
+  /** 적용 진행: 실행 중인 문장 순번, 끝난(성공한) 문장 수, 실패한 문장 순번 */
+  applyStep: ApplyStep | null;
+  setApplyStep: Setter<ApplyStep | null>;
   applyError: string | null;
   setApplyError: Setter<string | null>;
   /** 진행 중인 Apply (DB 반영 요청을 보내고 응답을 기다리는 중). 취소를 누르면 cancelling */

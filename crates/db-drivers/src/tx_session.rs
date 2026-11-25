@@ -231,13 +231,30 @@ impl TxSession {
     /// 중간에 끊으면 연결 상태를 알 수 없어 세이브포인트로 되돌릴 수 없고,
     /// 세션 전체(그 전의 커밋하지 않은 변경 포함)를 버려야 하기 때문이다.
     pub async fn apply_cancellable(&mut self, sqls: Vec<String>, cancel: &CancellationToken) -> ApplyOutcome {
+        let stmts = sqls.into_iter().map(|s| (s, Vec::new())).collect();
+        self.apply_bound(stmts, cancel, &|_| {}).await
+    }
+
+    /// `apply_cancellable` 와 같되 문장마다 바인드 값을 함께 받고(문장 재사용), 각 문장을 실행하기 직전에
+    /// `progress(순번)` 을 부른다 (화면의 진행 표시용)
+    pub async fn apply_bound(
+        &mut self,
+        stmts: Vec<(String, Vec<db_core::BoundValue>)>,
+        cancel: &CancellationToken,
+        progress: &(dyn Fn(usize) + Send + Sync),
+    ) -> ApplyOutcome {
         self.in_flight = true;
-        let out = self.apply_inner(sqls, cancel).await;
+        let out = self.apply_inner(stmts, cancel, progress).await;
         self.in_flight = false;
         out
     }
 
-    async fn apply_inner(&mut self, sqls: Vec<String>, cancel: &CancellationToken) -> ApplyOutcome {
+    async fn apply_inner(
+        &mut self,
+        stmts: Vec<(String, Vec<db_core::BoundValue>)>,
+        cancel: &CancellationToken,
+        progress: &(dyn Fn(usize) + Send + Sync),
+    ) -> ApplyOutcome {
         let can_cancel = self.conn.cancel_handle().is_some();
         let mut done = Vec::new();
         let savepoint = match self.set_savepoint().await {
@@ -245,20 +262,21 @@ impl TxSession {
             Err(e) => return ApplyOutcome { statements: done, error: Some(e.to_string()) },
         };
         let mut failure = None;
-        for sql in sqls {
+        for (i, (sql, params)) in stmts.into_iter().enumerate() {
             if cancel.is_cancelled() {
                 failure = Some(APPLY_CANCELLED.to_string());
                 break;
             }
+            progress(i);
             let run = if can_cancel {
                 let handle = self.conn.cancel_handle();
-                let r = run_cancellable(handle, cancel, self.conn.execute_statement(&sql, &[], cancel.clone())).await;
+                let r = run_cancellable(handle, cancel, self.conn.execute_statement(&sql, &params, cancel.clone())).await;
                 if !r.clean {
                     self.broken = true;
                 }
                 r.result
             } else {
-                self.stmt(&sql).await
+                self.conn.execute_statement(&sql, &params, CancellationToken::new()).await
             };
             match run {
                 Ok(1) => done.push((sql, 1)),

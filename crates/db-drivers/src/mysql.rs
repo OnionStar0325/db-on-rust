@@ -21,6 +21,19 @@ use tokio_util::sync::CancellationToken;
 
 pub struct MysqlDriver;
 
+/// 바인드 값 (문자열 계열은 바이트로 보내고 서버가 컬럼 타입으로 바꾼다)
+fn mysql_param(v: &DataValue) -> Value {
+    match v {
+        DataValue::Null => Value::NULL,
+        DataValue::Bool(b) => Value::Int(*b as i64),
+        DataValue::Int(n) => Value::Int(*n),
+        DataValue::Float(f) => Value::Double(*f),
+        DataValue::Text(s) | DataValue::DateTime(s) => Value::Bytes(s.as_bytes().to_vec()),
+        DataValue::Json(j) => Value::Bytes(j.to_string().into_bytes()),
+        DataValue::Bytes(b) => Value::Bytes(b.clone()),
+    }
+}
+
 fn qerr(e: mysql_async::Error) -> DbError {
     match &e {
         mysql_async::Error::Server(s) => DbError::QueryError(format!("{} (error {}, SQLSTATE {})", s.message, s.code, s.state)),
@@ -376,10 +389,18 @@ impl DbConnection for MysqlConnection {
     async fn execute_statement(
         &mut self,
         sql: &str,
-        _params: &[BoundValue],
+        params: &[BoundValue],
         _cancel_token: CancellationToken,
     ) -> Result<u64, DbError> {
         let mut conn = self.conn.lock().await;
+        if !params.is_empty() {
+            // 바인드 변수 (?): 서버 쪽 준비 문장으로 실행한다 (같은 문장은 연결의 문장 캐시를 재사용)
+            let values: Vec<mysql_async::Value> = params.iter().map(|p| mysql_param(&p.value)).collect();
+            let result = conn.exec_iter(sql, mysql_async::Params::Positional(values)).await.map_err(qerr)?;
+            let affected = result.affected_rows();
+            result.drop_result().await.map_err(qerr)?;
+            return Ok(affected);
+        }
         let result = conn.query_iter(sql).await.map_err(qerr)?;
         let affected = result.affected_rows();
         result.drop_result().await.map_err(qerr)?;

@@ -124,6 +124,11 @@ export const en: Record<MessageKey, string> = {
   'status.rows': '({n} rows)',
 
   'apply.title': 'Apply grid changes (Apply SQL)',
+  'apply.reuse': 'Reuse statements (bind variables)',
+  'apply.reuseDesc': 'Values in UPDATE (SET values, primary key conditions), INSERT (VALUES) and DELETE (primary key conditions) are bound as variables. Changes of the same shape share one statement, so the database reuses its plan. Values are shown in a comment after each statement.',
+  'apply.step.running': 'Running',
+  'apply.step.done': 'Done',
+  'apply.step.failed': 'Failed',
   'apply.prodTitle': 'Production warning:',
   'apply.prodBody': 'Changes are applied to the live production database immediately. Review the generated SQL carefully.',
   'apply.desc': 'SQL reverse-generated from the cells edited in the grid. Click Apply to commit it to the database.',

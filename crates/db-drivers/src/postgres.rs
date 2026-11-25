@@ -30,6 +30,49 @@ fn qerr(e: tokio_postgres::Error) -> DbError {
     }
 }
 
+/// 텍스트 형식으로 보내는 바인드 값: 어떤 파라미터 타입이든 받아 문자열 그대로 보내고, 서버가 그 타입으로 해석한다
+#[derive(Debug)]
+struct PgText(Option<String>);
+
+impl tokio_postgres::types::ToSql for PgText {
+    fn to_sql(
+        &self,
+        _ty: &Type,
+        out: &mut bytes::BytesMut,
+    ) -> Result<tokio_postgres::types::IsNull, Box<dyn std::error::Error + Sync + Send>> {
+        match &self.0 {
+            None => Ok(tokio_postgres::types::IsNull::Yes),
+            Some(s) => {
+                out.extend_from_slice(s.as_bytes());
+                Ok(tokio_postgres::types::IsNull::No)
+            }
+        }
+    }
+
+    fn accepts(_ty: &Type) -> bool {
+        true
+    }
+
+    fn encode_format(&self, _ty: &Type) -> tokio_postgres::types::Format {
+        tokio_postgres::types::Format::Text
+    }
+
+    tokio_postgres::types::to_sql_checked!();
+}
+
+/// 바인드 값의 텍스트 표현 (NULL 은 None)
+fn pg_text_param(v: &DataValue) -> Option<String> {
+    match v {
+        DataValue::Null => None,
+        DataValue::Bool(b) => Some(if *b { "true" } else { "false" }.to_string()),
+        DataValue::Int(n) => Some(n.to_string()),
+        DataValue::Float(f) => Some(f.to_string()),
+        DataValue::Text(s) | DataValue::DateTime(s) => Some(s.clone()),
+        DataValue::Json(j) => Some(j.to_string()),
+        DataValue::Bytes(b) => Some(format!("\\x{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>())),
+    }
+}
+
 fn serr(e: tokio_postgres::Error) -> DbError {
     DbError::SchemaError(e.as_db_error().map(|d| d.message().to_string()).unwrap_or_else(|| e.to_string()))
 }
@@ -157,7 +200,7 @@ impl DbDriver for PostgresDriver {
             .map(|c| !matches!(c.get_ssl_mode(), tokio_postgres::config::SslMode::Disable))
             .unwrap_or(true);
         let cancel = Arc::new(PgCancel { token: client.cancel_token(), tls });
-        Ok(Box::new(PostgresConnection { client, manual: false, cancel }))
+        Ok(Box::new(PostgresConnection { client, manual: false, cancel, prepared: HashMap::new() }))
     }
 
     async fn schema_provider(&self, connection_url: &str) -> Result<Box<dyn SchemaProvider>, DbError> {
@@ -287,7 +330,12 @@ pub struct PostgresConnection {
     /// 수동 커밋 모드: 문장 실행 전에 BEGIN 한다 (이미 트랜잭션 안이면 서버는 경고만 낸다)
     manual: bool,
     cancel: Arc<PgCancel>,
+    /// 바인드 변수 문장의 준비된 문장 (SQL 텍스트 → 서버 쪽 준비 문장). 같은 문장은 다시 준비하지 않고 실행만 한다
+    prepared: HashMap<String, tokio_postgres::Statement>,
 }
+
+/// 연결마다 보관하는 준비된 문장 수. 넘으면 비우고 다시 쌓는다 (서버 쪽 문장은 drop 될 때 닫힌다)
+const PG_PREPARED_MAX: usize = 64;
 
 /// PostgreSQL 취소 요청: 서버에 새 연결을 열어 이 세션(백엔드 PID)의 실행 중인 문장을 멈추게 한다.
 /// 연결은 그대로 쓸 수 있다 (트랜잭션 안이었다면 그 트랜잭션은 오류 상태가 되어 롤백해야 한다)
@@ -469,10 +517,34 @@ impl DbConnection for PostgresConnection {
     async fn execute_statement(
         &mut self,
         sql: &str,
-        _params: &[BoundValue],
+        params: &[BoundValue],
         _cancel_token: CancellationToken,
     ) -> Result<u64, DbError> {
         self.ensure_tx(sql).await?;
+        if !params.is_empty() {
+            // 바인드 변수 ($1, $2 ...): 서버가 문맥에서 정한 파라미터 타입에 값을 텍스트 형식으로 보낸다.
+            // 리터럴을 쓸 때처럼 서버가 대상 컬럼 타입으로 해석한다 (정수·숫자·날짜·JSON·bytea 모두 같은 방법)
+            // 같은 SQL 은 처음 한 번만 준비하고 그 뒤에는 준비된 문장으로 실행만 한다 (여러 행을 고친 Apply 등)
+            let stmt = match self.prepared.get(sql) {
+                Some(s) => s.clone(),
+                None => {
+                    let s = self.client.prepare(sql).await.map_err(qerr)?;
+                    if self.prepared.len() >= PG_PREPARED_MAX {
+                        self.prepared.clear();
+                    }
+                    self.prepared.insert(sql.to_string(), s.clone());
+                    s
+                }
+            };
+            let values: Vec<PgText> = params.iter().map(|p| PgText(pg_text_param(&p.value))).collect();
+            let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = values.iter().map(|v| v as &(dyn tokio_postgres::types::ToSql + Sync)).collect();
+            let result = self.client.execute(&stmt, &refs).await.map_err(qerr);
+            // 실패하면(테이블이 바뀌어 준비 문장이 무효 등) 다음에 다시 준비하도록 버린다
+            if result.is_err() {
+                self.prepared.remove(sql);
+            }
+            return result;
+        }
         let msgs = self.client.simple_query(sql).await.map_err(qerr)?;
         Ok(msgs
             .iter()

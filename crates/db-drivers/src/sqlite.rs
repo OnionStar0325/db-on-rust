@@ -162,6 +162,20 @@ impl CancelHandle for SqliteCancel {
 
 /// 수동 커밋 모드에서 열린 트랜잭션이 없으면 시작한다 (SQLite 에는 세션 단위 autocommit 설정이 없다).
 /// 조회 문장은 트랜잭션을 열지 않는다 (읽기 잠금을 커밋할 때까지 쥐고 있지 않도록).
+/// 바인드 값
+fn sqlite_param(v: &DataValue) -> rusqlite::types::Value {
+    use rusqlite::types::Value as V;
+    match v {
+        DataValue::Null => V::Null,
+        DataValue::Bool(b) => V::Integer(*b as i64),
+        DataValue::Int(n) => V::Integer(*n),
+        DataValue::Float(f) => V::Real(*f),
+        DataValue::Text(s) | DataValue::DateTime(s) => V::Text(s.clone()),
+        DataValue::Json(j) => V::Text(j.to_string()),
+        DataValue::Bytes(b) => V::Blob(b.clone()),
+    }
+}
+
 fn ensure_tx(conn: &Connection, manual: bool, sql: &str) -> Result<(), DbError> {
     if manual && conn.is_autocommit() && !db_core::is_read_only_sql(sql) && !db_core::is_transaction_control(sql) {
         conn.execute_batch("BEGIN").map_err(|e| DbError::TransactionError(e.to_string()))?;
@@ -339,20 +353,25 @@ impl DbConnection for SqliteConnection {
     async fn execute_statement(
         &mut self,
         sql: &str,
-        _params: &[BoundValue],
+        params: &[BoundValue],
         _cancel_token: CancellationToken,
     ) -> Result<u64, DbError> {
         let sql = sql.to_string();
         let conn_arc = Arc::clone(&self.conn);
 
         let manual = self.manual;
+        // 바인드 변수 (?): 준비 문장 캐시를 써서 같은 문장을 재사용한다
+        let values: Vec<rusqlite::types::Value> = params.iter().map(|p| sqlite_param(&p.value)).collect();
 
         task::spawn_blocking(move || {
             let conn = conn_arc.lock().map_err(|e| DbError::Other(e.to_string()))?;
             ensure_tx(&conn, manual, &sql)?;
-            let affected = conn
-                .execute(&sql, [])
-                .map_err(|e| DbError::QueryError(e.to_string()))?;
+            let affected = if values.is_empty() {
+                conn.execute(&sql, [])
+            } else {
+                conn.prepare_cached(&sql).and_then(|mut stmt| stmt.execute(rusqlite::params_from_iter(values.iter())))
+            }
+            .map_err(|e| DbError::QueryError(e.to_string()))?;
             Ok(affected as u64)
         })
         .await

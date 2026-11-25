@@ -1,11 +1,24 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { X, CheckCircle, AlertTriangle, Loader2 } from 'lucide-react';
 import { useI18n } from '../i18n';
+
+/** 적용 진행: 실행 중인 문장 순번(없으면 실행 중 아님), 성공한 문장 수, 실패한 문장 순번 */
+export interface ApplyStep {
+  current: number | null;
+  done: number;
+  failedAt: number | null;
+}
 
 interface ApplyModalProps {
   isOpen: boolean;
   onClose: () => void;
   sql: string | null;
+  /** 적용할 문장 목록 (문장마다 왼쪽에 진행 표시) */
+  statements?: string[];
+  step?: ApplyStep | null;
+  /** 문장 재사용 (UPDATE/INSERT/DELETE 를 바인드 변수 방식으로) */
+  reuse?: boolean;
+  onReuseChange?: (on: boolean) => void;
   error?: string | null;
   isProduction?: boolean;
   onConfirm: () => void;
@@ -19,6 +32,10 @@ export const ApplyModal: React.FC<ApplyModalProps> = ({
   isOpen,
   onClose,
   sql,
+  statements = [],
+  step = null,
+  reuse = false,
+  onReuseChange,
   error,
   isProduction = false,
   onConfirm,
@@ -26,8 +43,24 @@ export const ApplyModal: React.FC<ApplyModalProps> = ({
   onCancelApply,
 }) => {
   const { t } = useI18n();
+  const listRef = useRef<HTMLOListElement>(null);
+  // 실행 중인 문장이 보이게 스크롤
+  const current = step?.current ?? null;
+  useEffect(() => {
+    if (current == null) return;
+    listRef.current?.querySelector(`[data-stmt="${current}"]`)?.scrollIntoView({ block: 'nearest' });
+  }, [current]);
   if (!isOpen) return null;
   const busy = applying !== 'idle';
+  // 문장 목록이 미리보기 SQL 과 같을 때만 문장별로 보여 준다 (아니면 SQL 전체)
+  const list = sql && statements.length > 0 && statements.join('\n') === sql ? statements : null;
+  // 문장 왼쪽 진행 표시 (에디터의 실행 표시와 같은 모양): 실행 중 회전, 완료 녹색, 실패 붉은 원
+  const markOf = (i: number): 'running' | 'done' | 'failed' | null => {
+    if (!step) return null;
+    if (step.failedAt === i) return 'failed';
+    if (step.current === i && busy) return 'running';
+    return i < step.done ? 'done' : null;
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
@@ -62,14 +95,44 @@ export const ApplyModal: React.FC<ApplyModalProps> = ({
             {t('apply.desc')}
           </p>
 
-          {error ? (
-            <div className="p-3 bg-jb-error/10 border border-jb-error/60 rounded text-xs text-jb-text font-mono">
+          {error && (
+            <div className="p-3 bg-jb-error/10 border border-jb-error/60 rounded text-xs text-jb-text font-mono whitespace-pre-wrap break-words">
               {error}
             </div>
+          )}
+          {list ? (
+            <ol ref={listRef} className="py-1 bg-jb-bg border border-jb-border rounded font-mono text-xs text-jb-text overflow-auto select-text max-h-60">
+              {list.map((s, i) => {
+                const mark = markOf(i);
+                return (
+                  <li key={i} data-stmt={i} className="flex items-start pr-3">
+                    <span
+                      aria-label={mark ? t(`apply.step.${mark}`) : undefined}
+                      className={`relative shrink-0 w-6 h-[18px] ${mark === 'running' ? 'sql-run-mark-running' : mark === 'done' ? 'sql-run-mark-done' : ''}`}
+                    >
+                      {mark === 'failed' && <span className="absolute left-1/2 top-1/2 -ml-[4.5px] -mt-[4.5px] w-[9px] h-[9px] rounded-full bg-jb-error" />}
+                    </span>
+                    <pre className="whitespace-pre leading-[18px]">{s}</pre>
+                  </li>
+                );
+              })}
+            </ol>
           ) : (
-            <div className="p-3 bg-jb-bg border border-jb-border rounded font-mono text-xs text-jb-text overflow-x-auto select-text max-h-48">
-              <pre>{sql || t('apply.empty')}</pre>
-            </div>
+            !error && (
+              <div className="p-3 bg-jb-bg border border-jb-border rounded font-mono text-xs text-jb-text overflow-x-auto select-text max-h-48">
+                <pre>{sql || t('apply.empty')}</pre>
+              </div>
+            )
+          )}
+
+          {onReuseChange && (
+            <label className={`flex items-start space-x-2 text-xs ${busy ? 'opacity-50' : 'cursor-pointer'}`}>
+              <input type="checkbox" className="mt-0.5" checked={reuse} disabled={busy} onChange={(e) => onReuseChange(e.target.checked)} />
+              <span>
+                <span className="block font-semibold">{t('apply.reuse')}</span>
+                <span className="block text-[11px] text-jb-muted leading-relaxed">{t('apply.reuseDesc')}</span>
+              </span>
+            </label>
           )}
         </div>
 

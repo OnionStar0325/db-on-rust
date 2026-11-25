@@ -6,7 +6,7 @@ import { RightPanel } from './components/RightPanel';
 import { BottomPanel } from './components/BottomPanel';
 import { StatusBar } from './components/StatusBar';
 import { VariableModal } from './components/VariableModal';
-import { ApplyModal } from './components/ApplyModal';
+import { ApplyModal, ApplyStep } from './components/ApplyModal';
 import { MultiDbQueryModal } from './components/MultiDbQueryModal';
 import { DataSourceModal } from './components/DataSourceModal';
 import { ResizeHandle } from './components/ResizeHandle';
@@ -48,7 +48,7 @@ import { PaneLayout, PaneLeaf, reconcileLayout, resizeSplit, singlePaneLayout } 
 export default function App() {
   const { t } = useI18n();
   useBlockBrowserContextMenu();
-  const { settings } = useSettings();
+  const { settings, setExec } = useSettings();
   const message = useMessage();
   const initialTabs = useRef(loadInitialTabs(DEFAULT_SQL)).current;
   const [tabs, setTabs] = useState<TabState[]>(initialTabs.tabs);
@@ -142,6 +142,8 @@ export default function App() {
 
   // Apply SQL 역생성 상태
   const [applySql, setApplySql] = useState<string | null>(null);
+  const [applyStatements, setApplyStatements] = useState<string[]>([]);
+  const [applyStep, setApplyStep] = useState<ApplyStep | null>(null);
   const [applyError, setApplyError] = useState<string | null>(null);
   const [applying, setApplying] = useState<'idle' | 'running' | 'cancelling'>('idle');
   const applyIdRef = useRef<string | null>(null);
@@ -256,7 +258,7 @@ export default function App() {
     pendingRun, lastRun, isRunning, startRun, endRun, abortOf, setResultSeq, multiRun, setMultiRun, log,
     queryResult, setQueryResult, gridContext, setGridContext, fetchInfo, setFetchInfo, cursorChain, prefetched,
     dirtyCells, setDirtyCells, newRows, setNewRows, deletedRows, setDeletedRows, selectedCellData, setSelectedCellData,
-    applySql, setApplySql, applyError, setApplyError, applying, setApplying, applyIdRef, pendingCount, editable, handleRevert,
+    applySql, setApplySql, applyStatements, setApplyStatements, applyStep, setApplyStep, applyError, setApplyError, applying, setApplying, applyIdRef, pendingCount, editable, handleRevert,
     pushGridUndo: gridUndo.push, resetGridUndo: gridUndo.reset,
     isRightPanelOpen, setIsRightPanelOpen, setVariableModal, setApplyModalOpen, setTargetPickerOpen, setCacheVersion, setPoolTick,
   };
@@ -410,10 +412,11 @@ export default function App() {
   const handleSelectCell = useStableCallback(gridActions.handleSelectCell);
 
   // 변경 사항이 바뀔 때마다 미리보기 SQL 갱신
+  // (문장 재사용 옵션을 바꿔도 다시 만든다)
   useEffect(() => {
     triggerApplySqlGeneration();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dirtyCells, newRows, deletedRows, gridContext]);
+  }, [dirtyCells, newRows, deletedRows, gridContext, settings.exec.applyReuse]);
 
   // Add row: 빈 행을 맨 아래에 추가
   const handleAddRow = useStableCallback(gridActions.handleAddRow);
@@ -713,8 +716,15 @@ export default function App() {
 
       <ApplyModal
         isOpen={applyModalOpen}
-        onClose={() => setApplyModalOpen(false)}
+        onClose={() => {
+          setApplyModalOpen(false);
+          setApplyStep(null);
+        }}
         sql={applySql}
+        statements={applyStatements}
+        step={applyStep}
+        reuse={!!settings.exec.applyReuse}
+        onReuseChange={(on) => setExec({ ...settings.exec, applyReuse: on })}
         error={applyError}
         isProduction={isProduction}
         onConfirm={handleConfirmApply}

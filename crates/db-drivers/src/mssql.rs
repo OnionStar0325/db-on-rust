@@ -283,6 +283,19 @@ fn mssql_type_of(raw: &str) -> ColumnType {
 /// 실행해도 바깥 트랜잭션(수동 커밋 모드 포함)에 그대로 묶인다.
 /// 나머지(조회, DDL, SET, USE, BEGIN/COMMIT, #임시 테이블 생성, EXEC 등)는 SQL 배치로 보낸다:
 /// RPC 로 보내면 그 효과가 프로시저 범위에 갇힌다 (#임시 테이블 삭제, SET 원복, BEGIN TRAN 은 오류 266).
+/// 바인드 값. 문자열 계열은 NVARCHAR 로 보내고 서버가 대상 컬럼 타입으로 암묵 변환한다
+fn mssql_param(v: &DataValue) -> Box<dyn tiberius::ToSql> {
+    match v {
+        DataValue::Null => Box::new(Option::<String>::None),
+        DataValue::Bool(b) => Box::new(*b as i64),
+        DataValue::Int(n) => Box::new(*n),
+        DataValue::Float(f) => Box::new(*f),
+        DataValue::Text(s) | DataValue::DateTime(s) => Box::new(s.clone()),
+        DataValue::Json(j) => Box::new(j.to_string()),
+        DataValue::Bytes(b) => Box::new(b.clone()),
+    }
+}
+
 fn is_counted_dml(sql: &str) -> bool {
     let lower = sql.trim_start().to_ascii_lowercase();
     let first = lower.split_whitespace().next().unwrap_or("");
@@ -486,10 +499,20 @@ impl DbConnection for MssqlConnection {
     async fn execute_statement(
         &mut self,
         sql: &str,
-        _params: &[BoundValue],
+        params: &[BoundValue],
         _cancel_token: CancellationToken,
     ) -> Result<u64, DbError> {
         let mut client = self.client.lock().await;
+        if !params.is_empty() {
+            // 바인드 변수 (@P1, @P2 ...): sp_executesql 로 실행되어 같은 문장은 실행 계획을 재사용한다
+            let values: Vec<Box<dyn tiberius::ToSql>> = params.iter().map(|p| mssql_param(&p.value)).collect();
+            let refs: Vec<&dyn tiberius::ToSql> = values.iter().map(|b| b.as_ref()).collect();
+            let res = client
+                .execute(sql, &refs)
+                .await
+                .map_err(|e| DbError::QueryError(format!("MSSQL execute statement error: {}", e)))?;
+            return Ok(res.rows_affected().iter().sum());
+        }
         if !is_counted_dml(sql) {
             // 행 수가 필요 없는 문장은 SQL 배치로 (세션 효과가 유지되도록)
             let stream = client

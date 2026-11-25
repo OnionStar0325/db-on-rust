@@ -559,6 +559,8 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
   <li>TSV(엑셀 등에서 복사한 표)를 붙여 넣으면 여러 셀에 들어가고, 마지막 행 아래로 넘치는 줄은 새 행으로 추가됩니다. 붙여 넣은 영역이 선택되고 선택 셀은 붙여넣기 시작 위치(왼쪽 위)로 돌아옵니다.</li>
   <li><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Shift+Z</kbd> 로 그리드 변경을 되돌리고 다시 실행합니다.</li>
   <li><b>Apply (n)</b> 을 누르면 확인 창에서 SQL 을 보여 주고, 확인하면 한 트랜잭션으로 반영합니다. 한 행이라도 0행이 반영되면 전체를 롤백합니다. 적용 중에 <b>취소 (롤백)</b> 할 수 있습니다.</li>
+  <li>확인 창은 문장마다 왼쪽에 진행 표시를 보여 줍니다 (에디터 실행 표시와 같은 모양): 실행 중인 문장은 회전, 반영된 문장은 녹색, 실패한 문장은 붉은 원.</li>
+  <li><b>문장 재사용 (바인드 변수)</b>: 확인 창에서 켜면(설정에 저장) UPDATE 를 <code>SET 컬럼 = :1 ... WHERE PK = :n</code> 처럼 바꾼 값과 PK 조건만 바인드 변수로 만들어 실행합니다. 같은 모양의 변경이 같은 문장을 쓰므로, 같은 문장은 연결마다 한 번만 준비(파싱)하고 그 뒤에는 준비된 문장으로 실행만 합니다 (PostgreSQL·MySQL·Oracle·SQLite 는 드라이버의 문장 캐시, SQL Server 는 sp_executesql 계획 캐시). 바인드 값은 문장 뒤 주석(<code>-- :1 = 'a', :2 = 10</code>)으로 보여 줍니다. INSERT 는 <code>VALUES (:1, :2, ...)</code>, DELETE 는 <code>WHERE PK = :1</code> 로 같은 방식입니다. PK 가 없는 UPDATE/DELETE 와 값이 없는 INSERT 는 값을 넣은 문장으로 실행합니다.</li>
 </ul>
 <figure>
   <img src="img/07-apply-modal.png" alt="Apply 확인 창: UPDATE 문 두 개" width="1440" height="860">

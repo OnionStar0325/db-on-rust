@@ -11,7 +11,7 @@ import type { TxActions } from './txActions';
 export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx'> & Pick<QueryActions, 'runResolved'>) {
   const {
     t, message, tabs, activeTabId, currentConnection, queryResult, gridContext, dirtyCells, setDirtyCells, newRows, setNewRows,
-    deletedRows, setDeletedRows, setSelectedCellData, setApplySql, setApplyError, pendingCount, editable, handleRevert,
+    deletedRows, setDeletedRows, setSelectedCellData, setApplySql, setApplyStatements, setApplyStep, setApplyError, pendingCount, editable, handleRevert, settings,
     applying, setApplying, applyIdRef, setApplyModalOpen, lastRun, log, setTabTx, runResolved, pushGridUndo,
   } = s;
 
@@ -115,6 +115,8 @@ export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx'> & Pi
       dry_run: dryRun,
       tx_session: txSession,
       apply_id: applyId,
+      // 문장 재사용: UPDATE 를 바인드 변수 방식으로 (미리보기와 실행이 같은 문장)
+      reuse_statements: !!settings.exec.applyReuse,
     });
     const data = (await res.json()) as {
       statements: { sql: string; affected: number }[];
@@ -132,8 +134,10 @@ export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx'> & Pi
   // Apply SQL 역생성 (미리보기)
   const triggerApplySqlGeneration = async () => {
     if (!queryResult || !currentConnection) return;
+    setApplyStep(null);
     if (pendingCount === 0) {
       setApplySql(null);
+      setApplyStatements([]);
       setApplyError(null);
       return;
     }
@@ -147,6 +151,7 @@ export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx'> & Pi
 
     try {
       const data = await callGridApply(diffs, true);
+      setApplyStatements(data.error ? [] : data.statements.map((s) => s.sql));
       setApplySql(data.error ? null : data.statements.map((s) => s.sql).join('\n'));
       setApplyError(data.error);
     } catch (err) {
@@ -213,11 +218,32 @@ export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx'> & Pi
     applyIdRef.current = applyId;
     setApplying('running');
     setApplyError(null);
+    // 진행 표시: 서버가 기록한 지금 실행 중인 문장 순번을 짧은 간격으로 읽는다
+    setApplyStep({ current: 0, done: 0, failedAt: null });
+    let polling = true;
+    const poll = async () => {
+      while (polling) {
+        try {
+          const r = await postJson('/api/grid/apply/progress', { apply_id: applyId });
+          const p: { current: number | null } = await r.json();
+          if (polling && typeof p.current === 'number') setApplyStep({ current: p.current, done: p.current, failedAt: null });
+        } catch {
+          /* 진행 표시는 보조 기능: 실패해도 적용은 계속된다 */
+        }
+        await new Promise((res) => setTimeout(res, 150));
+      }
+    };
+    poll();
 
     try {
       const data = await callGridApply(diffs, false, applyId);
+      polling = false;
       applyIdRef.current = null;
       setApplying('idle');
+      // 끝난 결과로 진행 표시: 성공한 문장은 정확히 1행, 마지막 문장이 1행이 아니면 그 문장에서 실패
+      const n = data.statements.length;
+      const lastFailed = n > 0 && data.statements[n - 1].affected !== 1;
+      setApplyStep({ current: null, done: lastFailed ? n - 1 : n, failedAt: data.error && lastFailed ? n - 1 : null });
       // 수동 커밋 세션: 오류가 없으면 반영됐지만 커밋 대기
       const inSession = typeof data.tx_pending === 'boolean';
       const applied = data.committed || (inSession && !data.error);
@@ -245,7 +271,9 @@ export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx'> & Pi
       }
     } catch (err) {
       setApplyError(String(err));
+      setApplyStep(null);
     } finally {
+      polling = false;
       if (applyIdRef.current === applyId) applyIdRef.current = null;
       setApplying('idle');
     }

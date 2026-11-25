@@ -485,6 +485,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
         .route("/api/cache/clear", post(cache::cache_clear))
         .route("/api/grid/apply", post(grid_apply))
         .route("/api/grid/apply/cancel", post(grid_apply_cancel))
+        .route("/api/grid/apply/progress", post(grid_apply_progress))
         .route("/api/query/cancel", post(query_cancel))
         .route(
             "/api/export/xlsx",
@@ -1573,6 +1574,46 @@ struct GridApplyRequest {
     /// 브라우저가 붙인 Apply ID. 있으면 /api/grid/apply/cancel 로 이 Apply 를 취소할 수 있다
     #[serde(default)]
     apply_id: Option<String>,
+    /// 문장 재사용: UPDATE/INSERT/DELETE 를 바인드 변수 방식(값과 PK 조건만 자리표시자)으로 실행한다
+    #[serde(default)]
+    reuse_statements: bool,
+}
+
+#[derive(Deserialize)]
+struct GridApplyProgressRequest {
+    apply_id: String,
+}
+
+#[derive(Serialize)]
+struct GridApplyProgressResponse {
+    /// 지금 실행 중인 문장의 순번 (0부터). 아직 시작 전이거나 끝났으면 None
+    current: Option<usize>,
+}
+
+/// 진행 중인 Apply 의 현재 문장 순번 (Apply ID → 순번). 화면이 문장 옆 진행 표시를 그리려고 읽는다
+static APPLY_PROGRESS: std::sync::LazyLock<Mutex<HashMap<String, usize>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Apply 가 끝나면(어떤 경로로든) 진행 기록을 지운다
+struct ApplyProgress(Option<String>);
+
+impl ApplyProgress {
+    fn set(&self, i: usize) {
+        if let Some(id) = &self.0 {
+            APPLY_PROGRESS.lock().unwrap().insert(id.clone(), i);
+        }
+    }
+}
+
+impl Drop for ApplyProgress {
+    fn drop(&mut self) {
+        if let Some(id) = &self.0 {
+            APPLY_PROGRESS.lock().unwrap().remove(id);
+        }
+    }
+}
+
+async fn grid_apply_progress(Json(req): Json<GridApplyProgressRequest>) -> Json<GridApplyProgressResponse> {
+    Json(GridApplyProgressResponse { current: APPLY_PROGRESS.lock().unwrap().get(&req.apply_id).copied() })
 }
 
 #[derive(Deserialize)]
@@ -1657,18 +1698,30 @@ async fn grid_apply(
     State(state): State<AppState>,
     Json(req): Json<GridApplyRequest>,
 ) -> Json<GridApplyResponse> {
-    let mut sqls = Vec::new();
+    // (실행할 SQL, 바인드 값, 화면/로그에 보여 줄 SQL). 문장 재사용이면 UPDATE 는 바인드 변수 방식
+    let mut stmts: Vec<(String, Vec<db_core::BoundValue>, String)> = Vec::new();
     for diff in &req.diffs {
-        match SqlReverseGenerator::generate_sql(diff, req.kind) {
-            Ok(sql) => sqls.push(sql),
+        let made = if req.reuse_statements {
+            SqlReverseGenerator::generate_bound(diff, req.kind)
+        } else {
+            SqlReverseGenerator::generate_sql(diff, req.kind).map(|sql| (sql, Vec::new()))
+        };
+        match made {
+            Ok((sql, values)) => {
+                let shown = SqlReverseGenerator::describe_bound(&sql, &values, req.kind);
+                let params = values.into_iter().enumerate().map(|(i, value)| db_core::BoundValue { name: (i + 1).to_string(), value }).collect();
+                stmts.push((sql, params, shown));
+            }
             Err(e) => return apply_error(vec![], e.to_string()),
         }
     }
 
     if req.dry_run {
-        let statements = sqls.into_iter().map(|sql| ExecutedStatement { sql, affected: 0 }).collect();
+        let statements = stmts.into_iter().map(|(_, _, sql)| ExecutedStatement { sql, affected: 0 }).collect();
         return Json(GridApplyResponse { statements, committed: false, error: None, tx_pending: None, tx_reset: false });
     }
+    let progress = ApplyProgress(req.apply_id.clone());
+    let shown: Vec<String> = stmts.iter().map(|(_, _, s)| s.clone()).collect();
 
     if is_read_only_connection(&state, &req.connection_url) {
         return apply_error(vec![], "read-only connection: changes cannot be applied");
@@ -1687,8 +1740,14 @@ async fn grid_apply(
         let mut s = session.lock().await;
         close_session_cursor(&state, &mut s);
         let reset = s.take_reset_notice();
-        let outcome = s.apply_cancellable(sqls, &cancel).await;
-        let statements = outcome.statements.into_iter().map(|(sql, affected)| ExecutedStatement { sql, affected }).collect();
+        let bound = stmts.into_iter().map(|(sql, params, _)| (sql, params)).collect();
+        let outcome = s.apply_bound(bound, &cancel, &|i| progress.set(i)).await;
+        let statements = outcome
+            .statements
+            .into_iter()
+            .enumerate()
+            .map(|(i, (sql, affected))| ExecutedStatement { sql: shown.get(i).cloned().unwrap_or(sql), affected })
+            .collect();
         // 취소하면서 실행을 버린 세션은 닫는다 (DB 가 커밋하지 않은 변경을 롤백)
         if s.is_unusable() {
             drop(s);
@@ -1716,7 +1775,8 @@ async fn grid_apply(
 
     let cancelled_msg = format!("{} Rolled back.", db_drivers::APPLY_CANCELLED);
     let mut done = Vec::new();
-    for sql in sqls {
+    for (i, (exec_sql, params, sql)) in stmts.into_iter().enumerate() {
+        progress.set(i);
         // 문장 사이에서 취소됨: 아직 커밋하지 않았으므로 롤백한다
         if cancel.is_cancelled() {
             if conn.rollback().await.is_err() {
@@ -1727,7 +1787,7 @@ async fn grid_apply(
         }
         // 실행 중인 문장은 취소 신호와 경쟁시킨다: DB 쪽 취소를 지원하면 문장을 멈추고 연결을 그대로 쓰며,
         // 아니면(SQL Server) 실행을 버린다 (cancel.rs)
-        let run = db_drivers::cancel::run_cancellable(handle.clone(), &cancel, conn.execute_statement(&sql, &[], cancel.clone())).await;
+        let run = db_drivers::cancel::run_cancellable(handle.clone(), &cancel, conn.execute_statement(&exec_sql, &params, cancel.clone())).await;
         if !run.clean {
             // 실행을 버렸다: 롤백을 시도하되, 연결 상태를 알 수 없으므로 풀에 돌려보내지 않는다.
             // 롤백이 안 되어도 COMMIT 은 보내지 않았으므로 연결이 닫힐 때 DB 가 트랜잭션을 롤백한다

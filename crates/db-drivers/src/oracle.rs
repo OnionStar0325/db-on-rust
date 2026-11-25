@@ -382,6 +382,41 @@ mod native {
     use tokio::task;
     use tokio_util::sync::CancellationToken;
 
+    /// 바인드 값 (스레드로 넘기기 위해 소유한 값). 문자열 계열은 VARCHAR2 로 보내고 Oracle 이 컬럼 타입으로 바꾼다
+    /// (날짜는 생성기가 TO_TIMESTAMP(:n, 형식) 으로 감싼다)
+    enum OraParam {
+        Null,
+        Int(i64),
+        Float(f64),
+        Text(String),
+        Bytes(Vec<u8>),
+    }
+
+    impl OraParam {
+        fn from(v: &DataValue) -> Self {
+            match v {
+                DataValue::Null => OraParam::Null,
+                DataValue::Bool(b) => OraParam::Int(*b as i64),
+                DataValue::Int(n) => OraParam::Int(*n),
+                DataValue::Float(f) => OraParam::Float(*f),
+                DataValue::Text(s) | DataValue::DateTime(s) => OraParam::Text(s.clone()),
+                DataValue::Json(j) => OraParam::Text(j.to_string()),
+                DataValue::Bytes(b) => OraParam::Bytes(b.clone()),
+            }
+        }
+
+        fn as_sql(&self) -> &dyn oracle::sql_type::ToSql {
+            const NULL: Option<String> = None;
+            match self {
+                OraParam::Null => &NULL,
+                OraParam::Int(n) => n,
+                OraParam::Float(f) => f,
+                OraParam::Text(s) => s,
+                OraParam::Bytes(b) => b,
+            }
+        }
+    }
+
     /// 연결은 가변 설정(autocommit)과 커서 스레드 공유가 필요해서 Arc 로 보관한다.
     /// - exec: 한 연결에서 문장을 한 번에 하나씩만 실행하게 한다
     /// - conn: 실행은 읽기 잠금(&Connection)으로, autocommit 변경만 쓰기 잠금으로 쓴다.
@@ -738,15 +773,18 @@ mod native {
         async fn execute_statement(
             &mut self,
             sql: &str,
-            _params: &[BoundValue],
+            params: &[BoundValue],
             _cancel_token: CancellationToken,
         ) -> Result<u64, DbError> {
             let sql = normalize_oracle_sql(sql);
             let conn = Arc::clone(&self.conn);
+            let values: Vec<OraParam> = params.iter().map(|p| OraParam::from(&p.value)).collect();
             task::spawn_blocking(move || {
                 let guard = lock(&conn)?;
+                // 바인드 변수 (:1, :2 ...): 문장 캐시로 같은 문장은 커서를 재사용한다
                 let mut stmt = guard.statement(&sql).build().map_err(qerr)?;
-                stmt.execute(&[]).map_err(qerr)?;
+                let refs: Vec<&dyn oracle::sql_type::ToSql> = values.iter().map(OraParam::as_sql).collect();
+                stmt.execute(&refs).map_err(qerr)?;
                 stmt.row_count().map_err(qerr)
             })
             .await

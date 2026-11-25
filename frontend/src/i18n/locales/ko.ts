@@ -134,6 +134,11 @@ export const ko = {
 
   // Apply 모달
   'apply.title': '그리드 변경 사항 적용 (Apply SQL)',
+  'apply.reuse': '문장 재사용 (바인드 변수)',
+  'apply.reuseDesc': 'UPDATE(SET 값·PK 조건), INSERT(VALUES), DELETE(PK 조건)의 값을 바인드 변수로 만들어 실행합니다. 같은 모양의 변경은 같은 문장을 쓰므로 DB 가 실행 계획을 재사용합니다. 값은 문장 뒤 주석으로 보여 줍니다.',
+  'apply.step.running': '실행 중',
+  'apply.step.done': '완료',
+  'apply.step.failed': '실패',
   'apply.prodTitle': '운영 환경(Production) 경고:',
   'apply.prodBody': '실제 운영 데이터베이스에 변경 사항이 즉시 적용됩니다. 생성된 SQL을 꼼꼼히 확인하세요.',
   'apply.desc': '그리드에서 편집된 셀을 바탕으로 역생성된 SQL 문입니다. 확인 후 적용 버튼을 누르면 데이터베이스에 반영됩니다.',

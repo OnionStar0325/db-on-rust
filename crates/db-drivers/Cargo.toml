@@ -10,6 +10,8 @@ oracle = ["dep:oracle"]
 
 [dependencies]
 tracing = "0.1"
+# PostgreSQL 바인드 값을 텍스트 형식으로 직접 쓰기 위해 (tokio-postgres 가 이미 쓰는 버전)
+bytes = "1"
 db-core = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }

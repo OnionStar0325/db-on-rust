@@ -107,6 +107,130 @@ impl SqlReverseGenerator {
         }
     }
 
+    /// 문장 재사용(바인드 변수) 방식의 SQL 과 바인드 값. 값 자리는 모두 자리표시자로 만들어, 같은 모양의 변경이
+    /// 같은 문장을 쓰게 한다 (DB 가 실행 계획/커서를 재사용).
+    /// - UPDATE: `SET 컬럼 = ?` 와 PK 조건(`WHERE PK = ?`)
+    /// - INSERT: `VALUES (?, ?, ...)` (컬럼은 이름순)
+    /// - DELETE: PK 조건(`WHERE PK = ?`)
+    ///
+    /// PK 가 없는 UPDATE/DELETE 는 원본 값 비교가 필요하므로, 값 없는 INSERT 는 DB 기본값 문법이므로 리터럴 방식 그대로 만든다.
+    pub fn generate_bound(diff: &RowDiff, dialect: DatabaseKind) -> Result<(String, Vec<DataValue>), DbError> {
+        let literal = match diff.action {
+            RowChangeAction::Insert => diff.insert_values.is_empty(),
+            RowChangeAction::Update | RowChangeAction::Delete => diff.primary_keys.is_empty(),
+        };
+        if literal {
+            return Ok((Self::generate_sql(diff, dialect)?, Vec::new()));
+        }
+        let table_identifier = match &diff.schema_name {
+            Some(schema) => format!("{}.{}", Self::escape_identifier(schema, dialect), Self::escape_identifier(&diff.table_name, dialect)),
+            None => Self::escape_identifier(&diff.table_name, dialect),
+        };
+        let mut values: Vec<DataValue> = Vec::new();
+        let bind = |v: &DataValue, values: &mut Vec<DataValue>| -> String {
+            let (v, wrap) = Self::bind_value(v, dialect);
+            values.push(v);
+            let ph = Self::placeholder(dialect, values.len());
+            match wrap {
+                Some(fmt) => format!("{}({ph}, '{}')", fmt.0, fmt.1),
+                None => ph,
+            }
+        };
+        // PK 조건 (NULL 은 바인드할 수 없어 IS NULL)
+        let pk_where = |values: &mut Vec<DataValue>| -> String {
+            let mut keys: Vec<&String> = diff.primary_keys.keys().collect();
+            keys.sort();
+            keys.into_iter()
+                .map(|k| match &diff.primary_keys[k] {
+                    DataValue::Null => format!("{} IS NULL", Self::escape_identifier(k, dialect)),
+                    v => format!("{} = {}", Self::escape_identifier(k, dialect), bind(v, values)),
+                })
+                .collect::<Vec<_>>()
+                .join(" AND ")
+        };
+        let sql = match diff.action {
+            RowChangeAction::Update => {
+                if diff.changed_cells.is_empty() {
+                    return Err(DbError::Other("No cells changed in update".to_string()));
+                }
+                let set_clauses: Vec<String> = diff
+                    .changed_cells
+                    .iter()
+                    .map(|c| format!("{} = {}", Self::escape_identifier(&c.column_name, dialect), bind(&c.new_value, &mut values)))
+                    .collect();
+                let where_clause = pk_where(&mut values);
+                format!("UPDATE {} SET {} WHERE {};", table_identifier, set_clauses.join(", "), where_clause)
+            }
+            RowChangeAction::Insert => {
+                // HashMap 순서는 비결정적이므로 컬럼명 순으로 정렬해 같은 컬럼 구성이면 항상 같은 문장
+                let mut entries: Vec<(&String, &DataValue)> = diff.insert_values.iter().collect();
+                entries.sort_by(|a, b| a.0.cmp(b.0));
+                let cols: Vec<String> = entries.iter().map(|(c, _)| Self::escape_identifier(c, dialect)).collect();
+                let vals: Vec<String> = entries.iter().map(|(_, v)| bind(v, &mut values)).collect();
+                format!("INSERT INTO {} ({}) VALUES ({});", table_identifier, cols.join(", "), vals.join(", "))
+            }
+            RowChangeAction::Delete => {
+                let where_clause = pk_where(&mut values);
+                format!("DELETE FROM {} WHERE {};", table_identifier, where_clause)
+            }
+        };
+        Ok((sql, values))
+    }
+
+    /// n 번째(1부터) 바인드 자리표시자
+    pub fn placeholder(dialect: DatabaseKind, n: usize) -> String {
+        match dialect {
+            DatabaseKind::Postgres => format!("${n}"),
+            DatabaseKind::Mssql => format!("@P{n}"),
+            DatabaseKind::Oracle => format!(":{n}"),
+            DatabaseKind::Mysql | DatabaseKind::Sqlite | DatabaseKind::Custom => "?".to_string(),
+        }
+    }
+
+    /// 바인드할 값과, 자리표시자를 감쌀 변환 함수 (Oracle 날짜: 세션 NLS 와 상관없이 형식을 지정)
+    fn bind_value(v: &DataValue, dialect: DatabaseKind) -> (DataValue, Option<(&'static str, &'static str)>) {
+        match (v, dialect) {
+            // BOOLEAN 이 없거나 숫자 플래그로 쓰는 DB
+            (DataValue::Bool(b), DatabaseKind::Oracle | DatabaseKind::Mssql) => (DataValue::Int(*b as i64), None),
+            (DataValue::DateTime(dt), DatabaseKind::Oracle) => {
+                let s = dt.trim();
+                let has_fraction = s.contains('.');
+                let has_tz = s.len() > 6 && {
+                    let tail = &s[s.len() - 6..];
+                    (tail.starts_with('+') || tail.starts_with('-')) && tail.as_bytes()[3] == b':'
+                };
+                let wrap = match (has_tz, has_fraction) {
+                    (true, true) => ("TO_TIMESTAMP_TZ", "YYYY-MM-DD HH24:MI:SS.FF TZH:TZM"),
+                    (true, false) => ("TO_TIMESTAMP_TZ", "YYYY-MM-DD HH24:MI:SS TZH:TZM"),
+                    (false, true) => ("TO_TIMESTAMP", "YYYY-MM-DD HH24:MI:SS.FF"),
+                    (false, false) => ("TO_TIMESTAMP", "YYYY-MM-DD HH24:MI:SS"),
+                };
+                (DataValue::Text(s.to_string()), Some(wrap))
+            }
+            (other, _) => (other.clone(), None),
+        }
+    }
+
+    /// 화면·로그용: 문장 뒤에 바인드 값을 주석으로 붙인다 (`-- :1 = 'a', :2 = 10`). 바인드 값이 없으면 문장 그대로
+    pub fn describe_bound(sql: &str, values: &[DataValue], dialect: DatabaseKind) -> String {
+        if values.is_empty() {
+            return sql.to_string();
+        }
+        let shown: Vec<String> = values
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let name = match dialect {
+                    DatabaseKind::Mysql | DatabaseKind::Sqlite | DatabaseKind::Custom => format!("?{}", i + 1),
+                    _ => Self::placeholder(dialect, i + 1),
+                };
+                let lit = Self::value_to_sql_literal(v, dialect).replace(['\r', '\n'], " ");
+                format!("{name} = {lit}")
+            })
+            .collect();
+        format!("{sql} -- {}", shown.join(", "))
+    }
+
     /// 식별자 Escaping (DBMS별 따옴표/백틱 규격)
     fn escape_identifier(name: &str, dialect: DatabaseKind) -> String {
         match dialect {
@@ -245,6 +369,70 @@ mod tests {
 
         let sql = SqlReverseGenerator::generate_sql(&diff, DatabaseKind::Postgres).unwrap();
         assert_eq!(sql, "UPDATE \"public\".\"users\" SET \"nickname\" = 'new_nick' WHERE \"id\" = 100;");
+    }
+
+    #[test]
+    fn bound_update_uses_placeholders_for_set_and_pk_only() {
+        let diff = RowDiff {
+            table_name: "EMP".into(),
+            schema_name: None,
+            action: RowChangeAction::Update,
+            primary_keys: HashMap::from([("ID".to_string(), DataValue::Int(7)), ("DEPT".to_string(), DataValue::Text("A".into()))]),
+            changed_cells: vec![
+                CellDiff { column_name: "NAME".into(), original_value: DataValue::Text("x".into()), new_value: DataValue::Text("y".into()) },
+                CellDiff { column_name: "HIRED".into(), original_value: DataValue::Null, new_value: DataValue::DateTime("2024-05-06 07:08:09".into()) },
+                CellDiff { column_name: "OK".into(), original_value: DataValue::Null, new_value: DataValue::Bool(true) },
+            ],
+            insert_values: HashMap::new(),
+        };
+        let (sql, vals) = SqlReverseGenerator::generate_bound(&diff, DatabaseKind::Oracle).unwrap();
+        assert_eq!(
+            sql,
+            "UPDATE \"EMP\" SET \"NAME\" = :1, \"HIRED\" = TO_TIMESTAMP(:2, 'YYYY-MM-DD HH24:MI:SS'), \"OK\" = :3 WHERE \"DEPT\" = :4 AND \"ID\" = :5;"
+        );
+        assert_eq!(vals[2], DataValue::Int(1));
+        assert_eq!(vals.len(), 5);
+        let (pg, _) = SqlReverseGenerator::generate_bound(&diff, DatabaseKind::Postgres).unwrap();
+        assert!(pg.contains("\"NAME\" = $1") && pg.ends_with("\"ID\" = $5;"), "{pg}");
+        let (ms, _) = SqlReverseGenerator::generate_bound(&diff, DatabaseKind::Mssql).unwrap();
+        assert!(ms.starts_with("UPDATE [EMP] SET [NAME] = @P1") && ms.ends_with("[ID] = @P5;"), "{ms}");
+        let (my, _) = SqlReverseGenerator::generate_bound(&diff, DatabaseKind::Mysql).unwrap();
+        assert_eq!(my.matches('?').count(), 5);
+        // 같은 컬럼을 고친 다른 행은 같은 문장 (재사용)
+        let mut other = diff.clone();
+        other.primary_keys.insert("ID".into(), DataValue::Int(8));
+        assert_eq!(SqlReverseGenerator::generate_bound(&other, DatabaseKind::Oracle).unwrap().0, sql);
+        // 표시: 문장 뒤 주석으로 값
+        let shown = SqlReverseGenerator::describe_bound("UPDATE t SET a = ? WHERE id = ?;", &[DataValue::Text("o'k".into()), DataValue::Int(3)], DatabaseKind::Mysql);
+        assert_eq!(shown, "UPDATE t SET a = ? WHERE id = ?; -- ?1 = 'o''k', ?2 = 3");
+        // DELETE: PK 조건만 바인드
+        let mut del = diff.clone();
+        del.action = RowChangeAction::Delete;
+        let (dsql, dvals) = SqlReverseGenerator::generate_bound(&del, DatabaseKind::Oracle).unwrap();
+        assert_eq!(dsql, "DELETE FROM \"EMP\" WHERE \"DEPT\" = :1 AND \"ID\" = :2;");
+        assert_eq!(dvals, vec![DataValue::Text("A".into()), DataValue::Int(7)]);
+        // INSERT: 값 모두 바인드 (컬럼은 이름순, Oracle 날짜는 TO_TIMESTAMP)
+        let ins = RowDiff {
+            action: RowChangeAction::Insert,
+            primary_keys: HashMap::new(),
+            changed_cells: vec![],
+            insert_values: HashMap::from([
+                ("NAME".to_string(), DataValue::Text("n".into())),
+                ("ID".to_string(), DataValue::Int(9)),
+                ("HIRED".to_string(), DataValue::DateTime("2024-05-06 07:08:09".into())),
+            ]),
+            ..diff.clone()
+        };
+        let (isql, ivals) = SqlReverseGenerator::generate_bound(&ins, DatabaseKind::Oracle).unwrap();
+        assert_eq!(isql, "INSERT INTO \"EMP\" (\"HIRED\", \"ID\", \"NAME\") VALUES (TO_TIMESTAMP(:1, 'YYYY-MM-DD HH24:MI:SS'), :2, :3);");
+        assert_eq!(ivals.len(), 3);
+        assert_eq!(SqlReverseGenerator::generate_bound(&ins, DatabaseKind::Mssql).unwrap().0, "INSERT INTO [EMP] ([HIRED], [ID], [NAME]) VALUES (@P1, @P2, @P3);");
+        // 값 없는 INSERT, PK 없는 UPDATE/DELETE 는 리터럴 그대로
+        let empty = RowDiff { insert_values: HashMap::new(), ..ins.clone() };
+        assert!(SqlReverseGenerator::generate_bound(&empty, DatabaseKind::Postgres).unwrap().1.is_empty());
+        let mut nopk = diff.clone();
+        nopk.primary_keys.clear();
+        assert!(SqlReverseGenerator::generate_bound(&nopk, DatabaseKind::Oracle).unwrap().1.is_empty());
     }
 
     #[test]

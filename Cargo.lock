@@ -894,6 +894,7 @@ name = "db-drivers"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "bytes",
  "chrono",
  "db-core",
  "futures",

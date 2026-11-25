@@ -21,6 +21,8 @@ export interface ExecOptions {
   prefetch: boolean;
   /** 쿼리 실행 시간 제한(초). 넘으면 DB 쪽에서 문장을 멈춘다. 0 이면 제한 없음 */
   queryTimeoutSec: number;
+  /** 그리드 적용: UPDATE/INSERT/DELETE 를 바인드 변수 방식(값과 PK 조건만 자리표시자)으로 실행해 같은 문장을 재사용 (없으면 false) */
+  applyReuse?: boolean;
 }
 
 export type ActionId =
