@@ -1006,16 +1006,25 @@ export const ResultGrid = React.memo(function ResultGrid({
 
   // 새 결과(새 SQL 실행)를 받으면 스크롤을 맨 위/왼쪽으로 되돌린다. 화면을 그리기 전에 처리한다.
   // 더 불러오기(같은 columns 객체에 기존 행 객체를 그대로 두고 행만 붙임)와 탭 전환(stateKey 변경)은 위치를 유지한다.
+  // 같은 테이블을 다시 조회(컬럼 구성이 같음)했고 선택 셀이 새 결과에도 있으면 선택 셀과 스크롤 위치를 그대로 둔다.
   const scrollData = useRef(data);
   const scrollKey = useRef(stateKey);
+  const scrollSignature = useRef(signature);
   useLayoutEffect(() => {
     const prev = scrollData.current;
     const sameTab = scrollKey.current === stateKey;
+    const sameColumns = scrollSignature.current === signature;
     scrollData.current = data;
     scrollKey.current = stateKey;
+    scrollSignature.current = signature;
     if (!data || prev === data || !sameTab) return;
     const appended = !!prev && prev.columns === data.columns && (prev.rows.length === 0 || prev.rows[0] === data.rows[0]);
     if (appended) return;
+    if (sameColumns && active && active.row < data.rows.length + newRows.length && active.col < data.columns.length) {
+      // 행 수가 줄었으면 스크롤 위치만 브라우저가 줄여 준다. 선택 셀이 보이도록 맞춘다 (가상 스크롤은 다음 렌더에서 정확히)
+      revealPending.current = true;
+      return;
+    }
     const el = containerRef.current;
     if (el) {
       el.scrollTop = 0;

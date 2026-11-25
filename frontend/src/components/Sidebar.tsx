@@ -981,10 +981,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   : plainMenu(e, conn.name, conn.name)
               }
               aria-current={isCurrent ? 'true' : undefined}
-              className={`group/root flex items-center space-x-1 px-1.5 py-1 rounded cursor-pointer text-jb-text font-semibold ${
+              className={`group/root relative flex items-center space-x-1 pl-2.5 pr-1.5 py-1 rounded cursor-pointer text-jb-text font-semibold ${
                 isCurrent && roots.length > 1 ? 'bg-jb-accent/15 hover:bg-jb-accent/25' : 'hover:bg-jb-hover'
               }`}
             >
+              {/* 접속 환경 색 막대 (운영·스테이징·개발·로컬). 환경 이름은 마우스를 올리면 */}
+              <span
+                title={envLabel(conn)}
+                className="absolute left-0 top-0.5 bottom-0.5 w-[3px]"
+                style={{ backgroundColor: conn.environment.primary_color }}
+              />
               <span
                 onClick={(e) => {
                   e.stopPropagation();
