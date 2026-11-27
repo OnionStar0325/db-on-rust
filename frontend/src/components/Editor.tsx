@@ -69,6 +69,8 @@ interface SqlEditorProps {
   primaryColor?: string;
   /** 구문/스키마 검사에 사용할 접속 URL */
   connectionUrl?: string;
+  /** 접속 ID (같은 URL 의 접속이 여럿일 때 서버가 그 접속의 캐시 설정을 쓰도록) */
+  connectionId?: string;
   /** 바뀌면 다시 검사한다 (접속의 검사 옵션 등) */
   validateKey?: string;
   /** 단축키/메뉴 액션 */
@@ -87,6 +89,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
   onChange,
   primaryColor,
   connectionUrl,
+  connectionId,
   validateKey,
   onAction,
   onSelectionChange,
@@ -115,6 +118,8 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
   tRef.current = t;
   const connectionUrlRef = useRef(connectionUrl);
   connectionUrlRef.current = connectionUrl;
+  const connectionIdRef = useRef(connectionId);
+  connectionIdRef.current = connectionId;
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
   // Ctrl+Q 로 정의 hover 를 연 위치 (hover 제공자가 이 위치의 요청만 정의 보기로 처리한다)
@@ -146,7 +151,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
       try {
         const res = await postJson(
           '/api/sql/validate',
-          { sql: model.getValue(), kind: url ? dbKindFromUrl(url) : 'custom', connection_url: url ?? null },
+          { sql: model.getValue(), kind: url ? dbKindFromUrl(url) : 'custom', connection_url: url ?? null, connection_id: connectionIdRef.current },
           controller.signal,
         );
         if (!res.ok) return;
@@ -177,7 +182,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
   useEffect(() => {
     if (!ready) return;
     scheduleValidateRef.current();
-  }, [connectionUrl, validateKey, ready]);
+  }, [connectionUrl, connectionId, validateKey, ready]);
 
   useEffect(() => () => cancelValidate(), []);
 
@@ -439,7 +444,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
     // 자동 완성 항목을 골랐을 때: 서버에 알려 그 접속의 가중치를 올린다 (다음 목록에서 위로). 에디터마다 따로 등록
     const acceptCommand = `dbms.completionAccepted.${++acceptCommandSeq}`;
     const accept = monaco.editor.registerCommand(acceptCommand, (_accessor: unknown, url: string | null, kind: string, label: string, retrigger: boolean) => {
-      if (url) postJson('/api/autocomplete/accept', { connection_url: url, kind, label }).catch(() => undefined);
+      if (url) postJson('/api/autocomplete/accept', { connection_url: url, connection_id: connectionIdRef.current, kind, label }).catch(() => undefined);
       if (retrigger) editorRef.current?.trigger('accept', 'editor.action.triggerSuggest', null);
     });
 
@@ -471,6 +476,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
           const res = await postJson('/api/autocomplete', {
             kind: url ? dbKindFromUrl(url) : 'custom',
             connection_url: url ?? null,
+            connection_id: connectionIdRef.current,
             sql,
             offset,
             limit: COMPLETION_LIMIT,
@@ -598,6 +604,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
           const res = await postJson('/api/schema/describe', {
             kind: dbKindFromUrl(url),
             connection_url: url,
+            connection_id: connectionIdRef.current,
             schema: parts.length > 1 ? parts[parts.length - 2] : null,
             name: parts[parts.length - 1],
           });

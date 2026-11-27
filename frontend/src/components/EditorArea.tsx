@@ -293,6 +293,7 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
           onChange={onSqlChange}
           primaryColor={primaryColor}
           connectionUrl={currentConnection?.connection_url}
+          connectionId={currentConnection?.id}
           validateKey={currentConnection?.warn_nolock ? 'nolock' : ''}
           onAction={onAction}
           onSelectionChange={onSelectionChange}

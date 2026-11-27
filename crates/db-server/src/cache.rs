@@ -159,17 +159,46 @@ pub fn shared_name(key: &str) -> Option<&str> {
     key.strip_prefix(SHARED_PREFIX)
 }
 
+tokio::task_local! {
+    /// 요청이 가리키는 접속(프로필) ID (브라우저가 `X-Connection-Id` 헤더로 보낸다).
+    /// 같은 URL 의 프로필이 여럿일 때(접속 복제) 어느 프로필의 설정(공용 캐시, 캐시 대상 스키마 등)을 쓸지 정한다
+    pub static PROFILE_HINT: Option<String>;
+}
+
+/// 지금 요청의 접속 ID (없으면 None)
+pub fn profile_hint() -> Option<String> {
+    PROFILE_HINT.try_with(|h| h.clone()).ok().flatten()
+}
+
+/// 요청이 가리킨 접속 ID 의 프로필 (그 프로필의 URL 이 같을 때만. 헤더가 없거나 다르면 None)
+pub fn hinted_profile<'a>(profiles: &'a [db_core::ConnectionProfile], url: &str) -> Option<&'a db_core::ConnectionProfile> {
+    let id = profile_hint()?;
+    let key = ukey(url);
+    profiles.iter().find(|p| p.id == id && ukey(&p.connection_url) == key)
+}
+
+/// URL 에 해당하는 프로필: 같은 URL 의 프로필이 여럿이면 요청이 가리킨 접속 ID 의 프로필, 없으면 처음 것
+pub fn profile_for_url<'a>(profiles: &'a [db_core::ConnectionProfile], url: &str) -> Option<&'a db_core::ConnectionProfile> {
+    let key = ukey(url);
+    let hint = profile_hint();
+    let mut same = profiles.iter().filter(|p| ukey(&p.connection_url) == key);
+    let first = same.next()?;
+    if let Some(id) = hint.as_deref() {
+        if first.id == id {
+            return Some(first);
+        }
+        if let Some(p) = same.find(|p| p.id == id) {
+            return Some(p);
+        }
+    }
+    Some(first)
+}
+
 /// 접속이 쓰는 캐시 영역 키: 프로필에 공용 캐시 이름이 있으면 `shared:<이름>`, 아니면 로컬(비밀번호를 뺀 URL)
 pub fn area_key(state: &AppState, url: &str) -> String {
-    let key = ukey(url);
-    let shared = state
-        .profiles
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|p| ukey(&p.connection_url) == key)
+    let shared = profile_for_url(&state.profiles.lock().unwrap(), url)
         .and_then(|p| p.shared_cache.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(shared_key));
-    shared.unwrap_or(key)
+    shared.unwrap_or_else(|| ukey(url))
 }
 
 /// 공용 캐시 파일 id: 파일 이름에 쓸 수 있는 글자 + 이름 해시 (특수문자만 다른 이름끼리 겹치지 않도록)
@@ -203,9 +232,7 @@ fn dedup_norm(kind: DatabaseKind, names: impl IntoIterator<Item = String>) -> Ve
 /// 프로필에 지정된 캐시 대상 스키마 (비어 있으면 자동)
 fn configured(state: &AppState, kind: DatabaseKind, url: &str) -> Vec<String> {
     let profiles = state.profiles.lock().unwrap();
-    profiles
-        .iter()
-        .find(|p| ukey(&p.connection_url) == ukey(url))
+    profile_for_url(&profiles, url)
         .map(|p| dedup_norm(kind, p.cache_schemas.clone()))
         .unwrap_or_default()
 }
@@ -438,7 +465,9 @@ fn spawn_background_load(state: &AppState, kind: DatabaseKind, url: &str) {
     }
     let state = state.clone();
     let url = url.to_string();
-    tokio::spawn(async move {
+    // 백그라운드 작업에도 요청의 접속 ID 를 넘긴다 (같은 URL 의 다른 프로필 캐시에 적재하지 않도록)
+    let hint = profile_hint();
+    tokio::spawn(PROFILE_HINT.scope(hint, async move {
         // 적재 도중 패닉이 나도 "*" 표시가 남아 계속 적재 중으로 보이지 않도록 drop 에서 지운다
         struct ClearOnDrop(AppState, String);
         impl Drop for ClearOnDrop {
@@ -451,7 +480,7 @@ fn spawn_background_load(state: &AppState, kind: DatabaseKind, url: &str) {
         }
         let _clear = ClearOnDrop(state.clone(), key);
         let _ = ensure_loaded(&state, kind, &url).await;
-    });
+    }));
 }
 
 /// 캐시에서 테이블의 키 컬럼을 찾는다 (없으면 None → 호출자가 DB 에 직접 조회)
@@ -1139,8 +1168,7 @@ pub fn with_schemas<R>(
 
 /// 접속 URL 에 대응하는 프로필 id
 fn profile_id_for(state: &AppState, url: &str) -> Option<String> {
-    let key = ukey(url);
-    state.profiles.lock().unwrap().iter().find(|p| ukey(&p.connection_url) == key).map(|p| p.id.clone())
+    profile_for_url(&state.profiles.lock().unwrap(), url).map(|p| p.id.clone())
 }
 
 /// 이 접속의 캐시 영역을 파일에 저장한다 (캐시가 비었으면 파일 삭제). 저장이 꺼져 있으면 아무 것도 하지 않는다.
@@ -1233,6 +1261,32 @@ mod tests {
             manual_commit: false,
             warn_nolock: false,
         }
+    }
+
+    #[tokio::test]
+    async fn duplicated_profile_with_same_url_uses_its_own_cache_setting() {
+        // 접속 복제: 같은 URL, 원본은 공용 캐시 APP, 복제본은 로컬 캐시
+        let dir = std::env::temp_dir().join(format!("dbtool-cache-dup-{}", std::process::id()));
+        let url = "oracle://u@h:1521/svc";
+        let mut copy = profile("copy", url, None);
+        copy.cache_schemas = vec!["SALES".into()];
+        let st = state(&dir, vec![profile("orig", url, Some("APP")), copy]);
+        // 접속 ID 가 없으면(이전 브라우저) 처음 프로필
+        assert_eq!(area_key(&st, url), "shared:APP");
+        // 복제본을 가리키면 로컬 캐시와 그 접속의 캐시 대상 스키마
+        let (key, schemas, file) = PROFILE_HINT
+            .scope(Some("copy".into()), async { (area_key(&st, url), configured(&st, DatabaseKind::Oracle, url), cache_file_target(&st, url)) })
+            .await;
+        assert_eq!(key, ukey(url));
+        assert_eq!(schemas, vec!["SALES".to_string()]);
+        assert_eq!(file, Some(("copy".to_string(), "copy".to_string())));
+        // 원본을 가리키면 공용 캐시
+        let key = PROFILE_HINT.scope(Some("orig".into()), async { area_key(&st, url) }).await;
+        assert_eq!(key, "shared:APP");
+        // 다른 URL 의 접속 ID 는 무시한다
+        let key = PROFILE_HINT.scope(Some("copy".into()), async { area_key(&st, "oracle://u@other:1521/svc") }).await;
+        assert_eq!(key, ukey("oracle://u@other:1521/svc"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn state(dir: &std::path::Path, profiles: Vec<db_core::ConnectionProfile>) -> AppState {

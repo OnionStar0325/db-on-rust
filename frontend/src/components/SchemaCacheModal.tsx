@@ -59,11 +59,11 @@ export const SchemaCacheModal: React.FC<Props> = ({ isOpen, connection, onClose,
 
   const call = useCallback(
     async (path: string, extra: Record<string, unknown> = {}) => {
-      const res = await postJson(path, { kind, connection_url: connection?.connection_url, ...extra });
+      const res = await postJson(path, { kind, connection_url: connection?.connection_url, connection_id: connection?.id, ...extra });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return res.json();
     },
-    [kind, connection?.connection_url],
+    [kind, connection?.connection_url, connection?.id],
   );
 
   const loadStatus = useCallback(async () => {

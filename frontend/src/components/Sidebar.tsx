@@ -388,6 +388,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       const data = await post<{ schemas: TreeSchema[]; error: string | null }>('/api/schema/tree', {
         kind: dbKindFromUrl(c.connection_url),
         connection_url: c.connection_url,
+        connection_id: c.id,
       });
       setTrees((prev) => ({
         ...prev,
@@ -415,7 +416,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const key = cacheKeyOf(conn);
     setRefreshing(true);
     try {
-      await post('/api/cache/refresh', { kind: dbKindFromUrl(conn.connection_url), connection_url: conn.connection_url });
+      await post('/api/cache/refresh', { kind: dbKindFromUrl(conn.connection_url), connection_url: conn.connection_url, connection_id: conn.id });
       setColumns((prev) => Object.fromEntries(Object.entries(prev).filter(([k]) => !k.startsWith(`${key}|`))));
       await loadTree(conn, true);
     } catch (err) {
@@ -512,6 +513,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     post<{ columns: TreeColumn[]; error: string | null }>('/api/schema/columns', {
       kind: dbKindFromUrl(conn.connection_url),
       connection_url: conn.connection_url,
+      connection_id: conn.id,
       schema: tbl.schema,
       table: tbl.name,
     })
@@ -567,6 +569,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       const data = await post<{ results: RefreshResult[] }>('/api/cache/refresh-objects', {
         kind: dbKindFromUrl(conn.connection_url),
         connection_url: conn.connection_url,
+        connection_id: conn.id,
         objects: targets.map(({ ref }) => ({ type: ref.type, schema_key: ref.schema_key, name: ref.name })),
       });
       // 실패한 노드에 오류 표시 (스키마 갱신 결과는 스키마 노드, 나머지는 같은 종류/이름의 노드)

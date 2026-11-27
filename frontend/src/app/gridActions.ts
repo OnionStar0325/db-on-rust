@@ -111,6 +111,7 @@ export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx' | 'dr
     const res = await postJson('/api/grid/apply', {
       kind: dbKindFromUrl(currentConnection!.connection_url),
       connection_url: currentConnection!.connection_url,
+      connection_id: currentConnection!.id,
       diffs,
       dry_run: dryRun,
       tx_session: txSession,

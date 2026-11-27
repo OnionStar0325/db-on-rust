@@ -112,6 +112,18 @@ pub fn init_logging() {
 }
 
 /// API 요청 한 줄 로그: 메서드, 경로, 상태, 걸린 시간 (정적 파일은 남기지 않는다)
+/// 브라우저가 `X-Connection-Id` 헤더로 보낸 접속 ID 를 요청 처리 동안 둔다 (cache::profile_for_url 이 쓴다)
+async fn profile_hint(req: axum::extract::Request, next: Next) -> Response {
+    let hint = req
+        .headers()
+        .get("x-connection-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && v.len() <= 200)
+        .map(String::from);
+    cache::PROFILE_HINT.scope(hint, next.run(req)).await
+}
+
 async fn log_requests(req: axum::extract::Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
     if !path.starts_with("/api/") {
@@ -495,6 +507,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
         .route("/api/history/clear", post(history::history_clear))
         // 요청 본문의 비밀번호 없는 접속 URL 에 저장된 비밀번호를 붙인다 (브라우저는 비밀번호를 받지 않는다)
         .layer(middleware::from_fn_with_state(state.clone(), secrets::resolve_connection_urls))
+        .layer(middleware::from_fn(profile_hint))
         .with_state(state);
 
     // UI: 개발용 정적 폴더가 지정되면 그것을, 아니면 실행 파일에 내장된 UI 를 서빙
@@ -914,9 +927,8 @@ impl OutcomeDto {
 
 /// 접속 URL 의 풀 설정: 프로필(비밀번호를 뺀 URL 이 같은 것)의 값, 없으면 기본
 pub(crate) fn pool_config(state: &AppState, url: &str) -> PoolConfig {
-    let key = cache::ukey(url);
     let mut cfg = PoolConfig::default();
-    if let Some(p) = state.profiles.lock().unwrap().iter().find(|p| cache::ukey(&p.connection_url) == key) {
+    if let Some(p) = cache::profile_for_url(&state.profiles.lock().unwrap(), url) {
         if let Some(n) = p.pool_max {
             cfg.max_size = n.clamp(1, 50) as usize;
         }
@@ -1210,9 +1222,14 @@ async fn classify_sql(Json(req): Json<ClassifyRequest>) -> Json<ClassifyResponse
     Json(ClassifyResponse { writes })
 }
 
-/// 이 접속 URL 이 읽기 전용으로 저장된 접속인지
+/// 이 접속 URL 이 읽기 전용으로 저장된 접속인지.
+/// 요청이 접속 ID 를 알려 주면 그 접속의 설정, 아니면 같은 URL 의 접속 중 하나라도 읽기 전용이면 읽기 전용
 fn is_read_only_connection(state: &AppState, url: &str) -> bool {
-    state.profiles.lock().unwrap().iter().any(|p| p.connection_url == url && p.read_only)
+    let profiles = state.profiles.lock().unwrap();
+    match cache::hinted_profile(&profiles, url) {
+        Some(p) => p.read_only,
+        None => profiles.iter().any(|p| p.connection_url == url && p.read_only),
+    }
 }
 
 /// 읽기 전용 접속에서 실행할 수 없는 문장(선행 문장 포함)이 있으면 오류 메시지를 돌려준다
@@ -1455,7 +1472,11 @@ async fn validate_sql(
     let nolock = req.kind == DatabaseKind::Mssql
         && req.connection_url.as_deref().is_some_and(|url| {
             let key = cache::ukey(url);
-            state.profiles.lock().unwrap().iter().any(|p| p.warn_nolock && cache::ukey(&p.connection_url) == key)
+            let profiles = state.profiles.lock().unwrap();
+            match cache::hinted_profile(&profiles, url) {
+                Some(p) => p.warn_nolock,
+                None => profiles.iter().any(|p| p.warn_nolock && cache::ukey(&p.connection_url) == key),
+            }
         });
     let markers = validate::validate_with(&masked, req.kind, schema.as_ref(), validate::Checks { nolock });
     Json(ValidateResponse { markers, schema_checked: schema.is_some() })

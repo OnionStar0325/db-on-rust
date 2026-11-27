@@ -307,7 +307,7 @@ export default function App() {
     if (!currentConnection || isRunning) return;
     let alive = true;
     const load = () =>
-      postJson('/api/pool/status', { connection_url: currentConnection.connection_url })
+      postJson('/api/pool/status', { connection_url: currentConnection.connection_url, connection_id: currentConnection.id })
         .then((r) => (r.ok ? (r.json() as Promise<PoolStatus>) : null))
         .then((p) => alive && setPoolStatus(p))
         .catch(() => alive && setPoolStatus(null));

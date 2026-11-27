@@ -277,7 +277,7 @@ export function createTabActions(
     if (!conn) return;
     if (!confirmRunCancel(true, (a) => a.openRoutineDefinition(r, onConn))) return;
     try {
-      const res = await postJson('/api/schema/routine-source', { kind: dbKindFromUrl(conn.connection_url), connection_url: conn.connection_url, ...r });
+      const res = await postJson('/api/schema/routine-source', { kind: dbKindFromUrl(conn.connection_url), connection_url: conn.connection_url, connection_id: conn.id, ...r });
       type SourceResponse = {
         source: string | null;
         cached_source?: string | null;
@@ -296,7 +296,7 @@ export function createTabActions(
       } else if (data.differs) {
         // 캐시된 정의가 DB 와 다름: 캐시를 DB 기준으로 갱신할지 묻는다 (탭에는 DB 정의를 연다)
         if (await message.confirm({ message: t('app.routineCacheDiffers', { name: `${r.schema}.${r.name}` }) })) {
-          const up = await postJson('/api/schema/routine-cache-update', { kind: dbKindFromUrl(conn.connection_url), connection_url: conn.connection_url, ...r })
+          const up = await postJson('/api/schema/routine-cache-update', { kind: dbKindFromUrl(conn.connection_url), connection_url: conn.connection_url, connection_id: conn.id, ...r })
             .then((x) => x.json() as Promise<{ ok: boolean; error: string | null }>)
             .catch((err) => ({ ok: false, error: String(err) }));
           if (up.ok) setCacheVersion((v) => v + 1);

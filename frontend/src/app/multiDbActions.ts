@@ -175,7 +175,7 @@ export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPend
           targets
             .filter((c) => ddlDone.has(c.id))
             .map((c) =>
-              postJson('/api/cache/refresh', { kind: dbKindFromUrl(c.connection_url), connection_url: c.connection_url }).catch(() => undefined),
+              postJson('/api/cache/refresh', { kind: dbKindFromUrl(c.connection_url), connection_url: c.connection_url, connection_id: c.id }).catch(() => undefined),
             ),
         ).then(() => setCacheVersion((v) => v + 1));
       }

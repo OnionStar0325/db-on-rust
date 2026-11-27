@@ -183,7 +183,7 @@ export function createQueryActions(
     // 임시 연결을 더 열지 묻는다. 열기로 하면 그 실행만 임시 연결로 하고, 그 결과(커서)를 닫으면 임시 연결도 닫힌다
     let extraConnection = false;
     if (newResult && !txSession) {
-      const pool = await postJson('/api/pool/status', { connection_url: currentConnection.connection_url })
+      const pool = await postJson('/api/pool/status', { connection_url: currentConnection.connection_url, connection_id: currentConnection.id })
         .then((r) => (r.ok ? (r.json() as Promise<PoolStatus>) : null))
         .catch(() => null);
       const used = pool ? pool.in_use + (pool.fetching ?? 0) : 0;
@@ -307,7 +307,7 @@ export function createQueryActions(
 
       // 스키마가 바뀌었을 수 있으므로 캐시를 백그라운드로 갱신하고 트리를 다시 읽는다
       if (ranDdl) {
-        postJson('/api/cache/refresh', { kind, connection_url: currentConnection.connection_url })
+        postJson('/api/cache/refresh', { kind, connection_url: currentConnection.connection_url, connection_id: currentConnection.id })
           .then(() => setCacheVersion((v) => v + 1))
           .catch(() => undefined);
       }
@@ -435,6 +435,7 @@ export function createQueryActions(
         sql: sqlText,
         kind: dbKindFromUrl(currentConnection.connection_url),
         connection_url: currentConnection.connection_url,
+        connection_id: currentConnection.id,
       });
       if (res.ok) put(await res.json());
     } catch {
