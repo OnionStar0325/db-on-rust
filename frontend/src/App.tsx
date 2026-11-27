@@ -3,7 +3,8 @@ import { Sidebar } from './components/Sidebar';
 import { EditorArea } from './components/EditorArea';
 import { EditorPanes } from './components/EditorPanes';
 import { RightPanel } from './components/RightPanel';
-import { BottomPanel } from './components/BottomPanel';
+import { BottomPanel, ResultTabInfo } from './components/BottomPanel';
+import { slotHasPending } from './tabs/resultSlots';
 import { StatusBar } from './components/StatusBar';
 import { VariableModal } from './components/VariableModal';
 import { ApplyModal, ApplyStep } from './components/ApplyModal';
@@ -96,7 +97,7 @@ export default function App() {
   const handleGridActiveChange = useCallback((cell: TabState['gridActive']) => {
     gridActiveRef.current = cell;
   }, []);
-  const pendingRun = useRef<{ mode: RunMode; text: string } | null>(null);
+  const pendingRun = useRef<{ mode: RunMode; text: string; newResult?: boolean } | null>(null);
   // 실행 중인 탭과 탭별 취소 컨트롤러. 활성 탭이 아닌 탭의 실행은 백그라운드로 계속되고 결과는 그 탭에 들어간다
   const [runningTabs, setRunningTabs] = useState<Record<string, true>>({});
   const runAborts = useRef(new Map<string, AbortController>());
@@ -361,6 +362,7 @@ export default function App() {
   const handleAction = (id: ActionId) => {
     switch (id) {
       case 'run': handleRun('statement'); break;
+      case 'runNewResult': handleRun('statement', undefined, true); break;
       case 'runScript': handleRun('script'); break;
       case 'explain': handleRun('explain'); break;
       case 'cancel': handleCancel(); break;
@@ -436,6 +438,30 @@ export default function App() {
   const handleApplyClick = useStableCallback(gridActions.handleApplyClick);
 
   const handleFetchMore = useStableCallback(() => fetchMore(false));
+  // 결과 그리드 탭 (Result N): 보고 있는 결과는 실시간 state, 나머지는 탭에 보관한 값
+  const hasPendingEdits = pendingCount > 0;
+  const resultTabs = useMemo((): ResultTabInfo[] => {
+    if (!activeTab) return [];
+    const live: ResultTabInfo = {
+      id: activeTab.resultId,
+      no: activeTab.resultNo,
+      table: gridContext?.table ?? '',
+      rows: queryResult ? queryResult.total_rows : null,
+      more: fetchInfo.hasMore,
+      dirty: hasPendingEdits,
+    };
+    const stored = activeTab.resultSlots.map((r) => ({
+      id: r.id,
+      no: r.no,
+      table: r.gridContext?.table ?? '',
+      rows: r.result ? r.result.total_rows : null,
+      more: r.hasMore,
+      dirty: slotHasPending(r),
+    }));
+    return [...stored, live].sort((a, b) => a.no - b.no);
+  }, [activeTab, gridContext, queryResult, fetchInfo.hasMore, hasPendingEdits]);
+  const handleSelectResult = useStableCallback((id: string) => tabActions.switchResult(id));
+  const handleCloseResult = useStableCallback((id: string) => void tabActions.closeResult(id));
   const handleFetchAll = useStableCallback(() => fetchMore(true));
   const handleClearConsole = useCallback(() => setConsoleLog([]), []);
 
@@ -621,7 +647,7 @@ export default function App() {
               onCellChange={handleCellChange}
               dirtyCells={dirtyCells}
               onSelectCell={handleSelectCell}
-              gridStateKey={activeTabId}
+              gridStateKey={`${activeTabId}:${activeTab?.resultId ?? ''}`}
               gridActive={gridActiveRef.current}
               onGridActiveChange={handleGridActiveChange}
               onApplyClick={handleApplyClick}
@@ -661,6 +687,11 @@ export default function App() {
               multiView={activeTab?.multiView ?? 'merged'}
               onMultiViewChange={handleMultiViewChange}
               resultSeq={resultSeq}
+              results={resultTabs}
+              activeResultId={activeTab?.resultId}
+              onSelectResult={handleSelectResult}
+              onCloseResult={handleCloseResult}
+              resultLocked={tabActions.resultLocked()}
             />
           </div>
         </main>
@@ -710,7 +741,7 @@ export default function App() {
         onConfirm={(values) => {
           const p = pendingRun.current ?? { mode: 'statement' as RunMode, text: resolveRunText('statement') };
           pendingRun.current = null;
-          runResolved(p.mode, p.text, values);
+          runResolved(p.mode, p.text, values, p.newResult);
         }}
       />
 

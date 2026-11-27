@@ -2,6 +2,7 @@ import type { ActionId } from './types';
 
 export const ACTION_IDS: ActionId[] = [
   'run',
+  'runNewResult',
   'runScript',
   'explain',
   'cancel',
@@ -37,6 +38,7 @@ const NAMED: Record<string, string> = {
   ';': 'Semicolon',
   '[': 'BracketLeft',
   ']': 'BracketRight',
+  '\\': 'Backslash',
 };
 
 /** "Ctrl+Shift+F10" → Monaco 키바인딩 숫자 (해석 불가 시 null) */
@@ -77,6 +79,7 @@ const CODE_NAMES: Record<string, string> = {
   Semicolon: ';',
   BracketLeft: '[',
   BracketRight: ']',
+  Backslash: '\\',
 };
 
 interface KeyLike {

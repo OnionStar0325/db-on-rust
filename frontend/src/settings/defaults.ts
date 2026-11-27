@@ -33,6 +33,8 @@ export const DEFAULT_EXEC: ExecOptions = {
 /** DataGrip 기본 단축키를 참조한 기본 키맵 */
 export const DEFAULT_KEYMAP: Keymap = {
   run: 'Ctrl+Enter',
+  // 이전 결과 그리드를 남기고 새 결과 그리드(Result N)에 실행
+  runNewResult: 'Ctrl+\\',
   runScript: 'Ctrl+Shift+F10',
   explain: 'Ctrl+Alt+Shift+E',
   cancel: 'Ctrl+F2',

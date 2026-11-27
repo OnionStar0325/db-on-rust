@@ -8,11 +8,11 @@ import type { AppState } from './state';
 import type { TxActions } from './txActions';
 
 /** 결과 그리드 편집: 셀 수정/행 추가/행 삭제를 모아 SQL 로 미리 보고(Dry-Run) DB 에 적용한다 */
-export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx'> & Pick<QueryActions, 'runResolved'>) {
+export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx' | 'dropSessionCursor'> & Pick<QueryActions, 'runResolved'>) {
   const {
     t, message, tabs, activeTabId, currentConnection, queryResult, gridContext, dirtyCells, setDirtyCells, newRows, setNewRows,
     deletedRows, setDeletedRows, setSelectedCellData, setApplySql, setApplyStatements, setApplyStep, setApplyError, pendingCount, editable, handleRevert, settings,
-    applying, setApplying, applyIdRef, setApplyModalOpen, lastRun, log, setTabTx, runResolved, pushGridUndo,
+    applying, setApplying, applyIdRef, setApplyModalOpen, lastRun, log, setTabTx, runResolved, pushGridUndo, dropSessionCursor,
   } = s;
 
   // 그리드 셀 변경 핸들러
@@ -126,6 +126,8 @@ export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx'> & Pi
       tx_reset?: boolean;
     };
     if (txSession && typeof data.tx_pending === 'boolean') setTabTx(txSession, { txPending: data.tx_pending });
+    // 세션에서 실행하면 서버가 세션의 결과 커서를 닫는다: 더 불러오기를 끈다
+    if (txSession) dropSessionCursor();
     // 수동 커밋 세션의 연결 상태를 알 수 없어 서버가 세션을 닫았다 (커밋하지 않은 변경은 롤백됨)
     if (data.tx_reset) message.warning(t('tx.sessionReset'));
     return data;

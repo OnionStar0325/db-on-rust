@@ -1,5 +1,6 @@
 import { multiSessionId } from '../tabs/tabs';
 import type { TabState } from '../tabs/tabs';
+import { dropStoredCursors, isSessionCursor } from '../tabs/resultSlots';
 import type { TxMode } from '../types';
 import { postJson } from '../utils/api';
 import type { CursorActions } from './cursorActions';
@@ -23,10 +24,19 @@ export function createTxActions(s: AppState & Pick<CursorActions, 'dropBuffer'>)
     }
   };
 
-  // 커밋/롤백하면 세션의 결과 커서도 닫히므로 더 불러오기를 끈다
-  const dropSessionCursor = () => {
-    dropBuffer(fetchInfo.cursorId);
-    if (fetchInfo.cursorId) setFetchInfo({ cursorId: null, hasMore: false, loading: false });
+  // 커밋/롤백하면 세션의 결과 커서도 닫히므로 더 불러오기를 끈다. 보관 중인 결과 그리드도 같다.
+  // 자동 커밋으로 연 풀 커서는 세션과 상관없이 계속 읽을 수 있으므로 남긴다 (all: 접속을 끊어 모든 커서가 닫힌 경우)
+  const dropSessionCursor = (all = false) => {
+    if (fetchInfo.cursorId && (all || isSessionCursor(fetchInfo.cursorId))) {
+      dropBuffer(fetchInfo.cursorId);
+      setFetchInfo({ cursorId: null, hasMore: false, loading: false });
+    }
+    const cur = tabs.find((x) => x.id === activeTabId);
+    if (!cur) return;
+    const { tab, closeCursors } = dropStoredCursors(cur, !all);
+    if (closeCursors.length === 0) return;
+    closeCursors.forEach(dropBuffer);
+    setTabs((prev) => prev.map((x) => (x.id === cur.id ? { ...x, resultSlots: tab.resultSlots } : x)));
   };
 
   // ---- 멀티 DB 탭 수동 커밋: 대상마다 세션(탭 ID::접속 ID)을 따로 연다. DB 사이에 원자적 커밋은 없다.

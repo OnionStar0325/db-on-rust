@@ -857,6 +857,10 @@ struct ExecuteRequest {
     /// 사용자가 실행한 문장이면 true: 실행 기록에 남긴다 (대상 ID = 접속 ID). 앱 내부 조회는 남기지 않는다
     #[serde(default)]
     history: bool,
+    /// 임시 연결로 실행한다: 풀의 최대 연결 수와 상관없이 새로 연결하고, 결과(커서)를 닫으면 그 연결도 닫는다.
+    /// 가용 연결을 모두 쓰는 중에 사용자가 새 결과 그리드를 열기로 한 경우
+    #[serde(default)]
+    extra_connection: bool,
 }
 
 #[derive(Deserialize)]
@@ -935,6 +939,8 @@ struct PoolStatusResponse {
     idle: usize,
     /// 열린 커서(가져오는 중인 결과)가 쥐고 있는 연결
     fetching: usize,
+    /// 최대 연결 수 밖에서 연 임시 연결 (in_use/fetching 에 포함)
+    extra: usize,
     /// 지금까지 새로 연 연결 수 / 풀에서 재사용한 횟수
     opened: u64,
     reused: u64,
@@ -955,6 +961,7 @@ async fn pool_status(State(state): State<AppState>, Json(req): Json<PoolRequest>
         in_use: s.as_ref().map_or(0, |s| s.in_use),
         idle: s.as_ref().map_or(0, |s| s.idle),
         fetching: s.as_ref().map_or(0, |s| s.fetching),
+        extra: s.as_ref().map_or(0, |s| s.extra),
         opened: s.as_ref().map_or(0, |s| s.opened),
         reused: s.as_ref().map_or(0, |s| s.reused),
         idle_timeout_secs: cfg.idle_timeout.as_secs(),
@@ -1114,7 +1121,7 @@ async fn run_query(state: &AppState, payload: ExecuteRequest, cancel_token: Canc
                     binder.inline_literals(&t.sql, &t.variables, t.kind)
                 };
                 QueryTarget {
-                    pool: (!payload.no_pool).then(|| pool_config(&state, &t.connection_url)),
+                    pool: (!payload.no_pool).then(|| PoolConfig { extra: payload.extra_connection, ..pool_config(&state, &t.connection_url) }),
                     id: t.id,
                     kind: t.kind,
                     connection_url: t.connection_url,

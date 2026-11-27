@@ -1,5 +1,6 @@
 import { createTab, multiSessionId, nextTabName, persistTabs } from '../tabs/tabs';
 import type { TabState } from '../tabs/tabs';
+import { closeSlot, openCursorsOf, slotHasPending, switchSlot } from '../tabs/resultSlots';
 import type { ConnectionProfile } from '../types';
 import { postJson } from '../utils/api';
 import { dbKindFromUrl } from '../utils/dbKind';
@@ -21,7 +22,7 @@ export function createTabActions(
     queryResult, setQueryResult, gridContext, setGridContext, fetchInfo, setFetchInfo, dirtyCells, setDirtyCells, newRows, setNewRows,
     deletedRows, setDeletedRows, selectedCellData, setSelectedCellData, applySql, setApplySql, applyError, setApplyError, pendingCount,
     setTargetPickerOpen, setCacheVersion, closeCursor, txRequest, dropSessionCursor, handleCancel, resetGridUndo,
-    layout, setLayout, setResultSeq, abortOf, activeTabIdRef, tabActionsRef, runConfirmedRef,
+    layout, setLayout, setResultSeq, abortOf, activeTabIdRef, tabActionsRef, runConfirmedRef, applying,
   } = s;
 
   /**
@@ -74,15 +75,11 @@ export function createTabActions(
     multiRun,
   });
 
-  // 저장해 둔 탭 상태를 실시간 state 로 복원
-  const loadTab = (tab: TabState, connOverride?: ConnectionProfile | null) => {
-    // 그 탭에서 마지막으로 있던 커서/선택으로 되돌린다
-    replaceSql(tab.sql, tab.selection);
-    const conn = connOverride ?? connections.find((c) => c.id === tab.connectionId);
-    if (conn) setCurrentConnection(conn);
+  // 탭의 보고 있는 결과 그리드를 실시간 state 로 복원
+  const loadResult = (tab: TabState) => {
     setQueryResult(tab.result);
     setGridContext(tab.gridContext);
-    // 다른 탭의 변경으로 바뀌므로 되돌리기 기록을 비운다
+    // 다른 결과의 변경으로 바뀌므로 되돌리기 기록을 비운다
     resetGridUndo();
     setDirtyCells(tab.dirtyCells);
     setNewRows(tab.newRows);
@@ -90,10 +87,61 @@ export function createTabActions(
     setSelectedCellData(tab.selectedCell);
     setApplySql(tab.applySql);
     setApplyError(tab.applyError);
-    lastRun.current = tab.lastRun;
     setFetchInfo({ cursorId: tab.cursorId, hasMore: tab.hasMore, loading: false });
-    selectionRef.current = tab.selection;
     gridActiveRef.current = tab.gridActive;
+  };
+
+  /**
+   * 결과 그리드를 바꾸거나 닫을 수 있는지: 실행·더 불러오기·적용 중에는 그 응답이 보고 있는 결과로 들어가므로 바꾸지 않는다
+   */
+  const resultLocked = () => isRunning || fetchInfo.loading || applying !== 'idle';
+
+  /** 활성 탭의 다른 결과 그리드(Result N)로 전환한다 */
+  const switchResult = (id: string) => {
+    const cur = tabs.find((x) => x.id === activeTabId);
+    if (!cur || cur.resultId === id || resultLocked()) return;
+    const next = switchSlot(liveOf(cur), id);
+    if (!next) return;
+    setTabs((list) => list.map((x) => (x.id === cur.id ? next : x)));
+    loadResult(next);
+  };
+
+  /** 활성 탭의 결과 그리드를 닫는다 (그 결과의 서버 커서도 닫는다). 적용하지 않은 변경이 있으면 묻는다 */
+  const closeResult = async (id: string) => {
+    if (resultLocked()) return;
+    const cur = tabs.find((x) => x.id === activeTabId);
+    if (!cur) return;
+    const live = liveOf(cur);
+    const stored = live.resultSlots.find((r) => r.id === id);
+    const slot = id === live.resultId ? live : stored;
+    if (!slot) return;
+    const n = stored ? stored.no : live.resultNo;
+    if (slotHasPending(slot) && !(await message.confirm({ message: t('result.confirmClose', { n }), danger: true }))) return;
+    // 확인 창을 닫은 뒤의 최신 상태로 닫는다
+    const latest = tabActionsRef.current;
+    if (!latest) return;
+    latest.closeResultNow(id);
+  };
+  const closeResultNow = (id: string) => {
+    if (resultLocked()) return;
+    const cur = tabs.find((x) => x.id === activeTabId);
+    if (!cur) return;
+    const change = closeSlot(liveOf(cur), id);
+    if (!change) return;
+    change.closeCursors.forEach(closeCursor);
+    setTabs((list) => list.map((x) => (x.id === cur.id ? change.tab : x)));
+    if (id === cur.resultId) loadResult(change.tab);
+  };
+
+  // 저장해 둔 탭 상태를 실시간 state 로 복원
+  const loadTab = (tab: TabState, connOverride?: ConnectionProfile | null) => {
+    // 그 탭에서 마지막으로 있던 커서/선택으로 되돌린다
+    replaceSql(tab.sql, tab.selection);
+    const conn = connOverride ?? connections.find((c) => c.id === tab.connectionId);
+    if (conn) setCurrentConnection(conn);
+    loadResult(tab);
+    lastRun.current = tab.lastRun;
+    selectionRef.current = tab.selection;
     setMultiRun(tab.multiRun);
     pendingRun.current = null;
     // 다른 탭을 보는 동안 백그라운드 실행이 끝났으면 결과 그리드로 전환한다
@@ -315,9 +363,9 @@ export function createTabActions(
       const target = tabs.find((x) => x.id === id);
       if (!target) continue;
       const isActive = id === activeTabId;
-      const hasPending = isActive
-        ? pendingCount > 0
-        : Object.keys(target.dirtyCells).length + target.newRows.length + target.deletedRows.length > 0;
+      // 보관 중인 결과 그리드의 변경도 본다
+      const hasPending =
+        (isActive ? pendingCount > 0 : slotHasPending(target)) || target.resultSlots.some(slotHasPending);
       if (hasPending && !(await message.confirm({ message: t('tab.confirmClose', { name: target.name }), danger: true }))) continue;
       if (target.txPending && !(await message.confirm({ message: t('tx.confirmCloseTab', { name: target.name }), danger: true }))) continue;
       closing.push(target);
@@ -327,7 +375,8 @@ export function createTabActions(
     for (const target of closing) {
       // 백그라운드로 실행 중인 탭이면 실행을 취소한다 (활성 탭은 아래 전환에서 취소)
       if (target.id !== activeTabId) cancelRun(abortOf(target.id));
-      closeCursor(target.id === activeTabId ? fetchInfo.cursorId : target.cursorId);
+      // 모든 결과 그리드의 커서를 닫는다
+      openCursorsOf(target.id === activeTabId ? liveOf(target) : target).forEach(closeCursor);
       // 수동 커밋 세션이 있으면 닫는다 (커밋하지 않은 변경은 롤백). 세션이 없으면 서버에서 아무 일도 없다
       void txRequest('close', { session_id: target.id });
       // 멀티 탭은 대상별 세션도 닫는다
@@ -405,7 +454,7 @@ export function createTabActions(
   return {
     liveOf, loadTab, syncedTabs, activate, switchTab, addTab, addMultiTab, openRoutineDefinition, selectConnection,
     closeTabs, closeTab, renameTab, persistNow, handleTableDoubleClick, focusPane, splitTab, openConnectionInNewPane, openConnectionTab,
-    closePaneOf,
+    closePaneOf, switchResult, closeResult, closeResultNow, resultLocked,
   };
 }
 

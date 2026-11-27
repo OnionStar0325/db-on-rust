@@ -14,7 +14,8 @@ import {
   ListEnd,
   Rows3,
   PanelTop,
-  History
+  History,
+  X
 } from 'lucide-react';
 import { ConnectionProfile, DatabaseKind, QueryResult, DataValue, ConsoleEntry, RecordField, MultiDbRun, MultiView, dbTimeOf } from '../types';
 import { ResultGrid, Cell as GridCell } from './ResultGrid';
@@ -94,6 +95,24 @@ interface BottomPanelProps {
   onMultiViewChange?: (view: MultiView) => void;
   /** 실행으로 새 조회 결과를 받을 때마다 바뀌는 값. 바뀌면 결과 그리드 탭으로 전환한다 */
   resultSeq?: number;
+  /** 탭의 결과 그리드 목록 (번호 순, 보고 있는 결과 포함). 없으면 결과 탭 하나 */
+  results?: ResultTabInfo[];
+  /** 보고 있는 결과 그리드 ID */
+  activeResultId?: string;
+  onSelectResult?: (id: string) => void;
+  onCloseResult?: (id: string) => void;
+  /** 실행·더 불러오기·적용 중: 결과 그리드를 바꾸거나 닫지 않는다 */
+  resultLocked?: boolean;
+}
+
+/** 결과 그리드 탭 하나 (Result N): 테이블 이름, 받은 행 수(결과가 없으면 null), 더 불러올 행이 있는지, 적용하지 않은 변경이 있는지 */
+export interface ResultTabInfo {
+  id: string;
+  no: number;
+  table: string;
+  rows: number | null;
+  more: boolean;
+  dirty: boolean;
 }
 
 // props 가 바뀌지 않으면 다시 그리지 않는다 (에디터 입력, 우측 패널 갱신 등 App 리렌더와 분리).
@@ -143,10 +162,20 @@ export const BottomPanel = React.memo(function BottomPanel({
   multiView = 'merged',
   onMultiViewChange = noop,
   resultSeq = 0,
+  results,
+  activeResultId,
+  onSelectResult = noop,
+  onCloseResult = noop,
+  resultLocked = false,
 }: BottomPanelProps) {
   const { t } = useI18n();
   const message = useMessage();
   const [activeTab, setActiveTab] = useState<'result' | 'console' | 'multi' | 'history'>('result');
+  // 보고 있는 결과 그리드 탭이 보이게 스크롤 (새 결과 그리드를 열거나 전환했을 때)
+  const resultTabsRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    resultTabsRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [activeResultId, results, activeTab]);
   const [filterText, setFilterText] = useState<string>('');
 
   const dirtyCount = pendingCount;
@@ -274,21 +303,70 @@ export const BottomPanel = React.memo(function BottomPanel({
     <div className="h-full bg-jb-bg border-t border-jb-border flex flex-col select-none text-xs">
       {/* 1. DataGrip 탭 헤더 */}
       <div className="h-8 bg-jb-header border-b border-jb-border flex items-center justify-between px-2 gap-2 whitespace-nowrap">
-        <div className="flex items-center space-x-1 h-full min-w-0 overflow-x-auto">
-          <button
-            onClick={() => setActiveTab('result')}
-            className={`flex items-center space-x-1.5 px-3 h-full font-medium text-xs border-r border-jb-border transition ${
-              activeTab === 'result' ? 'bg-jb-bg text-jb-accent border-b-2 border-b-jb-accent' : 'text-jb-muted hover:text-jb-text'
-            }`}
+        <div className="flex items-center space-x-1 h-full min-w-0">
+          {/* 결과 그리드 탭은 따로 가로 스크롤한다 (많아져도 Console/History 탭은 보인다) */}
+          <div
+            ref={resultTabsRef}
+            // 세로 휠로도 가로로 넘긴다
+            onWheel={(e) => {
+              if (e.deltaY !== 0 && e.currentTarget.scrollWidth > e.currentTarget.clientWidth) e.currentTarget.scrollLeft += e.deltaY;
+            }}
+            className="flex items-center h-full min-w-0 overflow-x-auto overflow-y-hidden"
           >
-            <Table2 className="w-3.5 h-3.5" />
-            <span>{t('bottom.result', { table: tableName })}</span>
-            {data && <span className="text-[10px] text-jb-muted font-mono">({data.total_rows}{hasMore ? '+' : ''})</span>}
-          </button>
+          {(results ?? [{ id: '', no: 1, table: tableName, rows: data ? data.total_rows : null, more: hasMore, dirty: false }]).map((r, _i, list) => {
+            const isActive = activeTab === 'result' && (!results || r.id === activeResultId);
+            const isShown = !results || r.id === activeResultId;
+            const closable = !!results && (list.length > 1 || r.rows !== null);
+            const select = () => {
+              if (!isShown && resultLocked) return;
+              if (!isShown) onSelectResult(r.id);
+              setActiveTab('result');
+            };
+            return (
+              <div
+                key={r.id || 'result'}
+                role="tab"
+                aria-selected={isActive}
+                tabIndex={0}
+                data-result-no={r.no}
+                onClick={select}
+                onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), select())}
+                // 가운데 버튼 클릭으로 닫기
+                onAuxClick={(e) => e.button === 1 && closable && !resultLocked && onCloseResult(r.id)}
+                title={!isShown && resultLocked ? t('result.locked') : undefined}
+                className={`group shrink-0 flex items-center space-x-1.5 pl-3 ${closable ? 'pr-1.5' : 'pr-3'} h-full font-medium text-xs border-r border-jb-border transition cursor-default focus-visible:outline focus-visible:outline-1 focus-visible:outline-jb-accent ${
+                  isActive ? 'bg-jb-bg text-jb-accent border-b-2 border-b-jb-accent' : 'text-jb-muted hover:text-jb-text'
+                } ${!isShown && resultLocked ? 'opacity-60' : ''}`}
+              >
+                <Table2 className="w-3.5 h-3.5" />
+                <span className="max-w-[160px] truncate" title={r.table || undefined}>
+                  {r.table ? t('bottom.result', { n: r.no, table: r.table }) : t('bottom.resultNoTable', { n: r.no })}
+                </span>
+                {r.rows !== null && <span className="text-[10px] text-jb-muted font-mono">({r.rows}{r.more ? '+' : ''})</span>}
+                {r.dirty && <span aria-label={t('result.dirty')} title={t('result.dirty')} className="text-jb-grid-edited">*</span>}
+                {closable && (
+                  <button
+                    type="button"
+                    aria-label={t('result.close', { n: r.no })}
+                    title={resultLocked ? t('result.locked') : t('result.close', { n: r.no })}
+                    disabled={resultLocked}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onCloseResult(r.id);
+                    }}
+                    className={`p-0.5 rounded text-jb-muted ${isActive ? '' : 'opacity-0'} group-hover:opacity-100 focus-visible:opacity-100 hover:bg-jb-hover hover:text-jb-text disabled:cursor-not-allowed disabled:hover:bg-transparent`}
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+          </div>
 
           <button
             onClick={() => setActiveTab('console')}
-            className={`flex items-center space-x-1.5 px-3 h-full font-medium text-xs border-r border-jb-border transition ${
+            className={`shrink-0 flex items-center space-x-1.5 px-3 h-full font-medium text-xs border-r border-jb-border transition ${
               activeTab === 'console' ? 'bg-jb-bg text-jb-accent border-b-2 border-b-jb-accent' : 'text-jb-muted hover:text-jb-text'
             }`}
           >
@@ -298,7 +376,7 @@ export const BottomPanel = React.memo(function BottomPanel({
 
           <button
             onClick={() => setActiveTab('history')}
-            className={`flex items-center space-x-1.5 px-3 h-full font-medium text-xs border-r border-jb-border transition ${
+            className={`shrink-0 flex items-center space-x-1.5 px-3 h-full font-medium text-xs border-r border-jb-border transition ${
               activeTab === 'history' ? 'bg-jb-bg text-jb-accent border-b-2 border-b-jb-accent' : 'text-jb-muted hover:text-jb-text'
             }`}
           >
@@ -309,7 +387,7 @@ export const BottomPanel = React.memo(function BottomPanel({
           {multiRun && (
             <button
               onClick={() => setActiveTab('multi')}
-              className={`flex items-center space-x-1.5 px-3 h-full font-medium text-xs border-r border-jb-border transition ${
+              className={`shrink-0 flex items-center space-x-1.5 px-3 h-full font-medium text-xs border-r border-jb-border transition ${
                 activeTab === 'multi' ? 'bg-jb-bg text-jb-accent border-b-2 border-b-jb-accent' : 'text-jb-muted hover:text-jb-text'
               }`}
             >

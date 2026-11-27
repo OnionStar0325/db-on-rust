@@ -1,4 +1,5 @@
 import type { DataSourceInput } from '../components/DataSourceModal';
+import { dropAllCursors } from '../tabs/resultSlots';
 import { envBadgeOf } from './helpers';
 import { multiSessionId, tabIdOfSession } from '../tabs/tabs';
 import type { ConnectionProfile, DatabaseKind } from '../types';
@@ -14,7 +15,7 @@ export function createConnectionActions(
 ) {
   const {
     t, message, tabsRef, setTabs, connections, setConnections, currentConnection, setCurrentConnection, setConnectionGroups,
-    log, setPoolTick, mergeMultiPending, dropSessionCursor, selectConnection, syncedTabs,
+    activeTabId, log, setPoolTick, mergeMultiPending, dropSessionCursor, selectConnection, syncedTabs,
   } = s;
 
   const handleSaveDataSource = async (input: DataSourceInput, id: string | null): Promise<ConnectionProfile | string> => {
@@ -169,7 +170,11 @@ export function createConnectionActions(
         }),
       );
     // 이 접속의 결과 커서도 닫혔으므로 더 불러오기를 끈다
-    if (currentConnection?.connection_url === conn.connection_url) dropSessionCursor();
+    if (currentConnection?.connection_url === conn.connection_url) dropSessionCursor(true);
+    // 같은 접속의 다른 탭 결과 그리드도 (활성 탭은 위에서)
+    setTabs((prev) =>
+      prev.map((x) => (x.id !== activeTabId && x.kind !== 'multi' && x.connectionId === conn.id ? dropAllCursors(x).tab : x)),
+    );
     log({ kind: 'query', sql: `-- ${t('conn.disconnected', { name: conn.name })}` });
     setPoolTick((n) => n + 1);
   };

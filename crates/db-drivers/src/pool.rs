@@ -29,6 +29,9 @@ pub struct PoolConfig {
     pub validate_after: Duration,
     /// 모든 연결이 사용 중일 때 기다리는 최대 시간
     pub acquire_timeout: Duration,
+    /// 임시 연결: 최대 개수와 상관없이 새로 연결하고, 다 쓰면(커서가 닫히면) 풀에 두지 않고 닫는다.
+    /// 가용 연결을 모두 쓰는 중에 사용자가 연결을 하나 더 열기로 한 실행에 쓴다
+    pub extra: bool,
 }
 
 impl Default for PoolConfig {
@@ -38,6 +41,7 @@ impl Default for PoolConfig {
             idle_timeout: Duration::from_secs(600),
             validate_after: Duration::from_secs(30),
             acquire_timeout: Duration::from_secs(30),
+            extra: false,
         }
     }
 }
@@ -64,6 +68,8 @@ struct Slot {
     in_use: usize,
     /// 열린 커서가 쥐고 있는 연결 수 (풀 자리는 차지하지 않음)
     fetching: usize,
+    /// 열려 있는 임시 연결 수 (in_use/fetching 에도 들어 있다)
+    extra: usize,
     /// 지금까지 새로 연 연결 수 (재사용 효과 확인용)
     opened: u64,
     /// 풀에서 꺼내 재사용한 횟수
@@ -79,6 +85,7 @@ impl Slot {
             idle_timeout: cfg.idle_timeout,
             in_use: 0,
             fetching: 0,
+            extra: 0,
             opened: 0,
             reused: 0,
         }
@@ -93,6 +100,8 @@ pub struct PoolStats {
     pub idle: usize,
     /// 열린 커서(가져오는 중인 결과)가 쥐고 있는 연결
     pub fetching: usize,
+    /// 최대 개수 밖에서 연 임시 연결 (in_use/fetching 에 포함)
+    pub extra: usize,
     pub opened: u64,
     pub reused: u64,
 }
@@ -114,6 +123,8 @@ pub struct PooledConnection {
     in_flight: bool,
     /// into_cursor 로 연결을 커서에 넘겼는지
     handed_over: bool,
+    /// 임시 연결 (풀 자리 없음, 다 쓰면 닫는다)
+    temporary: bool,
     /// 유휴 연결을 재사용했는지 (false 면 새로 연결)
     pub reused: bool,
     /// 연결을 얻는 데 걸린 시간 (대기 + 확인 + 새 연결)
@@ -162,13 +173,15 @@ impl PooledConnection {
         self.handed_over = true;
         let key = self.key.clone();
         let pool = Arc::clone(&self.pool);
+        let temporary = self.temporary;
         drop(self);
         Box::new(PooledCursor {
             cursor: Some(cursor),
             conn: Some(conn),
             key,
             pool,
-            keep,
+            keep: keep && !temporary,
+            temporary,
             finished: false,
             clean_if_partial,
         })
@@ -182,6 +195,8 @@ struct PooledCursor {
     key: String,
     pool: Arc<ConnectionPool>,
     keep: bool,
+    /// 임시 연결이면 닫힐 때 풀에 두지 않고 닫는다
+    temporary: bool,
     finished: bool,
     clean_if_partial: bool,
 }
@@ -226,6 +241,9 @@ impl Drop for PooledCursor {
             match slots.get_mut(&self.key) {
                 Some(slot) => {
                     slot.fetching = slot.fetching.saturating_sub(1);
+                    if self.temporary {
+                        slot.extra = slot.extra.saturating_sub(1);
+                    }
                     match conn {
                         // 유휴 연결은 최대 개수까지만 보관
                         Some(c) if keep && slot.idle.len() < slot.max => slot.idle.push(Idle::new(c)),
@@ -234,6 +252,9 @@ impl Drop for PooledCursor {
                 }
                 None => closing = conn,
             }
+        }
+        if self.temporary {
+            tracing::info!(target: "db_drivers::pool", "closed temporary connection {}", redact_url(&self.key));
         }
         drop(closing);
     }
@@ -250,8 +271,11 @@ impl Drop for PooledConnection {
             let mut slots = self.pool.slots.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(slot) = slots.get_mut(&self.key) {
                 slot.in_use = slot.in_use.saturating_sub(1);
+                if self.temporary {
+                    slot.extra = slot.extra.saturating_sub(1);
+                }
                 match conn {
-                    Some(c) if self.keep && !self.in_flight => slot.idle.push(Idle::new(c)),
+                    Some(c) if self.keep && !self.in_flight && !self.temporary => slot.idle.push(Idle::new(c)),
                     other => closing = other,
                 }
             } else {
@@ -281,6 +305,21 @@ impl ConnectionPool {
         cfg: &PoolConfig,
     ) -> Result<PooledConnection, DbError> {
         let start = Instant::now();
+        if cfg.extra {
+            // 임시 연결: 풀 자리를 기다리지 않고 새로 연다 (유휴 연결도 쓰지 않음)
+            let conn = factory.get_driver(kind)?.connect(url).await?;
+            {
+                let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+                let slot = slots.entry(url.to_string()).or_insert_with(|| Slot::new(cfg));
+                slot.in_use += 1;
+                slot.extra += 1;
+                slot.opened += 1;
+                tracing::info!(target: "db_drivers::pool", "opened temporary connection {} (in use {}, fetching {}, max {})", redact_url(url), slot.in_use, slot.fetching, slot.max);
+            }
+            let mut c = self.wrap(url, conn, None, false, start);
+            c.temporary = true;
+            return Ok(c);
+        }
         let sem = {
             let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
             let slot = slots.entry(url.to_string()).or_insert_with(|| Slot::new(cfg));
@@ -317,19 +356,19 @@ impl ConnectionPool {
                 continue; // 끊긴 연결은 버리고 다음 후보
             }
             self.mark(url, true);
-            return Ok(self.wrap(url, idle.conn, permit, true, start));
+            return Ok(self.wrap(url, idle.conn, Some(permit), true, start));
         }
 
         let conn = factory.get_driver(kind)?.connect(url).await?;
         self.mark(url, false);
-        Ok(self.wrap(url, conn, permit, false, start))
+        Ok(self.wrap(url, conn, Some(permit), false, start))
     }
 
     fn wrap(
         self: &Arc<Self>,
         url: &str,
         conn: Box<dyn DbConnection>,
-        permit: OwnedSemaphorePermit,
+        permit: Option<OwnedSemaphorePermit>,
         reused: bool,
         start: Instant,
     ) -> PooledConnection {
@@ -337,10 +376,11 @@ impl ConnectionPool {
             conn: Some(conn),
             key: url.to_string(),
             pool: Arc::clone(self),
-            _permit: Some(permit),
+            _permit: permit,
             keep: true,
             in_flight: false,
             handed_over: false,
+            temporary: false,
             reused,
             acquire_time: start.elapsed(),
         }
@@ -424,6 +464,7 @@ impl ConnectionPool {
             in_use: s.in_use,
             idle: s.idle.len(),
             fetching: s.fetching,
+            extra: s.extra,
             opened: s.opened,
             reused: s.reused,
         })
@@ -435,7 +476,7 @@ impl ConnectionPool {
         slots
             .iter()
             .map(|(k, s)| {
-                (k.clone(), PoolStats { max_size: s.max, in_use: s.in_use, idle: s.idle.len(), fetching: s.fetching, opened: s.opened, reused: s.reused })
+                (k.clone(), PoolStats { max_size: s.max, in_use: s.in_use, idle: s.idle.len(), fetching: s.fetching, extra: s.extra, opened: s.opened, reused: s.reused })
             })
             .collect()
     }
@@ -564,6 +605,34 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         drop(a);
         assert!(waiter.await.unwrap().unwrap(), "waiter gets the returned connection");
+    }
+
+    #[tokio::test]
+    async fn extra_connection_opens_beyond_max_and_closes_after_use() {
+        let pool = ConnectionPool::new();
+        let factory = DriverFactory::new();
+        let url = sqlite_url("extra");
+        let a = pool.acquire(&factory, DatabaseKind::Sqlite, &url, &cfg(1)).await.unwrap();
+        // 풀이 다 찼어도 임시 연결은 기다리지 않고 열린다
+        let extra = PoolConfig { extra: true, ..cfg(1) };
+        let t = pool.acquire(&factory, DatabaseKind::Sqlite, &url, &extra).await.unwrap();
+        let s = pool.stats(&url).unwrap();
+        assert_eq!((s.in_use, s.extra), (2, 1));
+        // 커서로 넘겨도 임시 연결로 센다
+        let cursor = t.into_cursor(Box::new(Rows(10, vec![])), true);
+        let s = pool.stats(&url).unwrap();
+        assert_eq!((s.in_use, s.fetching, s.extra), (1, 1, 1));
+        // 닫으면 풀에 두지 않는다
+        drop(cursor);
+        drop(a);
+        let s = pool.stats(&url).unwrap();
+        assert_eq!((s.in_use, s.fetching, s.extra, s.idle), (0, 0, 0, 1));
+        // 임시 연결 없이 바로 반납한 경우도 닫는다
+        let t = pool.acquire(&factory, DatabaseKind::Sqlite, &url, &extra).await.unwrap();
+        assert!(!t.reused, "temporary connection is always new");
+        drop(t);
+        let s = pool.stats(&url).unwrap();
+        assert_eq!((s.in_use, s.extra, s.idle), (0, 0, 1));
     }
 
     struct Rows(usize, Vec<ColumnMeta>);

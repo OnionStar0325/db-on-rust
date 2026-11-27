@@ -1005,11 +1005,14 @@ export const ResultGrid = React.memo(function ResultGrid({
   const rightPad = colOffsets[columns.length] - colOffsets[c1];
 
   // 새 결과(새 SQL 실행)를 받으면 스크롤을 맨 위/왼쪽으로 되돌린다. 화면을 그리기 전에 처리한다.
-  // 더 불러오기(같은 columns 객체에 기존 행 객체를 그대로 두고 행만 붙임)와 탭 전환(stateKey 변경)은 위치를 유지한다.
+  // 더 불러오기(같은 columns 객체에 기존 행 객체를 그대로 두고 행만 붙임)는 위치를 유지하고,
+  // 탭·결과 그리드 전환(stateKey 변경)은 그 그리드에서 마지막으로 보던 위치로 되돌린다 (처음 보는 그리드는 맨 위).
   // 같은 테이블을 다시 조회(컬럼 구성이 같음)했고 선택 셀이 새 결과에도 있으면 선택 셀과 스크롤 위치를 그대로 둔다.
   const scrollData = useRef(data);
   const scrollKey = useRef(stateKey);
   const scrollSignature = useRef(signature);
+  /** stateKey 별 마지막 스크롤 위치 (스크롤할 때마다 기록) */
+  const scrollPos = useRef(new Map<string | undefined, { top: number; left: number }>());
   useLayoutEffect(() => {
     const prev = scrollData.current;
     const sameTab = scrollKey.current === stateKey;
@@ -1017,6 +1020,17 @@ export const ResultGrid = React.memo(function ResultGrid({
     scrollData.current = data;
     scrollKey.current = stateKey;
     scrollSignature.current = signature;
+    if (!sameTab) {
+      const el = containerRef.current;
+      const pos = scrollPos.current.get(stateKey) ?? { top: 0, left: 0 };
+      if (el) {
+        el.scrollTop = pos.top;
+        el.scrollLeft = pos.left;
+      }
+      setFirstRow(blockOf(Math.floor(pos.top / rowHeight)));
+      setColBase(colBlockOf(pos.left));
+      return;
+    }
     if (!data || prev === data || !sameTab) return;
     const appended = !!prev && prev.columns === data.columns && (prev.rows.length === 0 || prev.rows[0] === data.rows[0]);
     if (appended) return;
@@ -1173,6 +1187,7 @@ export const ResultGrid = React.memo(function ResultGrid({
         style={{ scrollPaddingTop: headHeight }}
         onScroll={(e) => {
           const el = e.currentTarget;
+          scrollPos.current.set(stateKey, { top: el.scrollTop, left: el.scrollLeft });
           // 블록이 바뀔 때만 상태가 바뀌어 다시 그린다 (같은 값이면 React 가 렌더를 건너뜀)
           setFirstRow(blockOf(Math.floor(el.scrollTop / rowHeight)));
           setColBase(colBlockOf(el.scrollLeft));

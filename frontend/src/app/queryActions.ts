@@ -1,6 +1,7 @@
-import type { RunError, RunMark } from '../tabs/tabs';
+import type { RunError, RunMark, TabState } from '../tabs/tabs';
+import { dropStoredCursors, markSessionCursor, openNewSlot } from '../tabs/resultSlots';
 import { cancelRun, newRunId, throwIfCancelled } from '../utils/runCancel';
-import type { DatabaseKind, GridContext, QueryResult } from '../types';
+import type { DatabaseKind, GridContext, PoolStatus, QueryResult } from '../types';
 import { dbTimeOf } from '../types';
 import { postJson } from '../utils/api';
 import { dbKindFromUrl } from '../utils/dbKind';
@@ -14,17 +15,17 @@ import type { AppState } from './state';
 import type { TxActions } from './txActions';
 
 /** 에디터의 SQL 을 다루는 동작: 포맷, 변수 추출, 실행(문장/스크립트/Explain), 취소 */
-/** 탭별 마지막 그리드 문맥(PK) 요청 번호 */
+/** 결과 그리드별(탭 ID:결과 ID) 마지막 그리드 문맥(PK) 요청 번호 */
 const gridContextSeq = new Map<string, number>();
 
 export function createQueryActions(
-  s: AppState & Pick<CursorActions, 'closeCursor'> & Pick<TxActions, 'setTabTx'> & Pick<MultiDbActions, 'handleRunMultiDb'>,
+  s: AppState & Pick<CursorActions, 'closeCursor'> & Pick<TxActions, 'setTabTx' | 'dropSessionCursor'> & Pick<MultiDbActions, 'handleRunMultiDb'>,
 ) {
   const {
     t, message, settings, tabs, setTabs, tabsRef, activeTabId, activeTabIdRef, currentConnection, sqlRef, selectionRef, replaceSql, replaceSqlRange,
     pendingRun, lastRun, isRunning, startRun, endRun, abortOf, setResultSeq, log, setVariableModal, setCacheVersion, resetGridUndo,
     fetchInfo, setFetchInfo, setQueryResult, setGridContext, setSelectedCellData, setDirtyCells, setNewRows, setDeletedRows,
-    setApplySql, setApplyError, closeCursor, setTabTx, handleRunMultiDb,
+    setApplySql, setApplyError, closeCursor, setTabTx, handleRunMultiDb, tabActionsRef, gridActiveRef, dropSessionCursor,
   } = s;
 
   // SQL 포맷팅. 선택 영역이 있으면 그 영역만 포맷팅한다
@@ -81,7 +82,8 @@ export function createQueryActions(
   };
 
   // overrideText: 에디터 대신 이 SQL 을 실행한다 (실행 기록에서 다시 실행)
-  const handleRun = async (mode: RunMode = 'statement', overrideText?: string) => {
+  // newResult: 보고 있는 결과 그리드를 남기고 새 결과 그리드(Result N)에 결과를 받는다
+  const handleRun = async (mode: RunMode = 'statement', overrideText?: string, newResult = false) => {
     // 멀티 DB 탭은 대상 DB 들에 실행한다
     if (tabs.find((x) => x.id === activeTabId)?.kind === 'multi') {
       await handleRunMultiDb(mode);
@@ -104,7 +106,7 @@ export function createQueryActions(
       if (varRes.ok) {
         const varData = await varRes.json();
         if (varData.variables && varData.variables.length > 0) {
-          pendingRun.current = { mode, text };
+          pendingRun.current = { mode, text, newResult };
           setVariableModal({ isOpen: true, variables: varData.variables });
           return;
         }
@@ -113,7 +115,7 @@ export function createQueryActions(
       // 변수 검출 실패 시 그대로 실행
     }
 
-    await runResolved(mode, text, {});
+    await runResolved(mode, text, {}, newResult);
   };
 
   /** 실행한 텍스트의 문서 내 시작 오프셋: 선택 영역 > 커서가 있는 문장 > 처음 나오는 위치. 없으면 null */
@@ -130,7 +132,7 @@ export function createQueryActions(
   const leadingSpace = (s: string) => s.length - s.trimStart().length;
 
   // variables: 변수 바인딩 모달에서 입력한 값 (변수명 → 값)
-  const runResolved = async (mode: RunMode, text: string, variables: Record<string, string>) => {
+  const runResolved = async (mode: RunMode, text: string, variables: Record<string, string>, newResult = false) => {
     if (!currentConnection) return;
     const kind: DatabaseKind = dbKindFromUrl(currentConnection.connection_url);
 
@@ -176,6 +178,33 @@ export function createQueryActions(
     const runTabId = activeTabId;
     const runTab = tabs.find((x) => x.id === runTabId);
     const txSession = runTab && txModeOf(runTab, currentConnection) === 'manual' ? runTabId : undefined;
+
+    // 새 결과 그리드: 이전 결과의 커서는 열어 둔 채 연결을 하나 더 쓴다. 가용 연결(최대 연결 수)을 모두 쓰는 중이면
+    // 임시 연결을 더 열지 묻는다. 열기로 하면 그 실행만 임시 연결로 하고, 그 결과(커서)를 닫으면 임시 연결도 닫힌다
+    let extraConnection = false;
+    if (newResult && !txSession) {
+      const pool = await postJson('/api/pool/status', { connection_url: currentConnection.connection_url })
+        .then((r) => (r.ok ? (r.json() as Promise<PoolStatus>) : null))
+        .catch(() => null);
+      const used = pool ? pool.in_use + (pool.fetching ?? 0) : 0;
+      if (pool && used >= pool.max_size) {
+        const ok = await message.confirm({
+          title: t('result.extraConnTitle'),
+          message: t('result.extraConn', { used, max: pool.max_size, name: currentConnection.name }),
+          envs: [envBadgeOf(currentConnection)],
+          confirmLabel: t('result.extraConnConfirm'),
+        });
+        if (!ok) return;
+        extraConnection = true;
+      }
+    }
+
+    // 수동 커밋 세션은 결과 커서가 하나뿐이다: 세션에서 실행하면 서버가 이전 세션 결과의 커서를 닫으므로
+    // 그 결과 그리드(보고 있는 결과나 보관 중인 결과)는 더 불러오지 않는다 (자동 커밋으로 연 풀 커서는 그대로)
+    if (txSession) {
+      dropSessionCursor();
+      updateSlots(runTabId, (tab) => dropStoredCursors(tab, true));
+    }
 
     const controller = new AbortController();
     startRun(runTabId, controller);
@@ -225,6 +254,7 @@ export function createQueryActions(
           run_id: newRunId(controller),
           timeout_secs: settings.exec.queryTimeoutSec > 0 ? settings.exec.queryTimeoutSec : undefined,
           history: true,
+          extra_connection: extraConnection || undefined,
         }, controller.signal);
         // 사용자가 취소했으면 결과·오류를 보여 주지 않고 조용히 끝낸다 (서버가 DB 쪽에서 문장을 멈춘 뒤 응답)
         throwIfCancelled(controller);
@@ -243,6 +273,8 @@ export function createQueryActions(
             // 스크립트에서 이전 문장의 커서는 결과가 버려지므로 닫는다
             if (lastCursor && lastCursor !== first.cursor_id) closeCursor(lastCursor);
             lastCursor = first.cursor_id ?? null;
+            // 수동 커밋 세션의 커서: 다음 세션 실행/커밋/롤백에 서버가 닫는다
+            if (txSession && lastCursor) markSessionCursor(lastCursor);
             lastSql = statements[i];
             ranLast = { text: statements[i], variables };
             if (isLive()) lastRun.current = ranLast;
@@ -282,14 +314,18 @@ export function createQueryActions(
 
       if (last && !isLive()) {
         // 백그라운드 실행: 결과를 탭에 넣어 둔다 (이전 결과의 커서는 닫는다). 그리드 편집 상태는 새 결과로 비운다
+        // 새 결과 그리드에 받으면 이전 결과를 보관한다 (그 커서는 열어 둔다)
         const result = last;
         const prev = tabsRef.current?.find((x) => x.id === runTabId);
-        if (prev?.cursorId && prev.cursorId !== lastCursor) closeCursor(prev.cursorId);
+        const slot = newResult && prev ? openNewSlot(prev) : null;
+        slot?.closeCursors.forEach(closeCursor);
+        if (!slot && prev?.cursorId && prev.cursorId !== lastCursor) closeCursor(prev.cursorId);
         setTabs((list) =>
           list.map((x) =>
             x.id === runTabId
               ? {
                   ...x,
+                  ...(slot ? { resultId: slot.tab.resultId, resultNo: slot.tab.resultNo, resultSlots: slot.tab.resultSlots, gridActive: null } : {}),
                   result,
                   cursorId: lastCursor,
                   hasMore: !!lastCursor,
@@ -306,10 +342,23 @@ export function createQueryActions(
               : x,
           ),
         );
-        if (mode !== 'explain') loadGridContext(lastSql, runTabId);
+        if (mode !== 'explain') loadGridContext(lastSql, runTabId, slot?.tab.resultId);
       } else if (last) {
-        // 이전 결과의 커서는 더 이상 필요 없다
-        if (fetchInfo.cursorId && fetchInfo.cursorId !== lastCursor) closeCursor(fetchInfo.cursorId);
+        // 새 결과 그리드: 보고 있는 결과(실시간 state 의 최신 값)를 보관하고 새 결과를 보고 있는 결과로 둔다 (이전 커서는 열어 둔다)
+        const cur = tabsRef.current?.find((x) => x.id === runTabId);
+        const slot = newResult && cur && tabActionsRef.current ? openNewSlot(tabActionsRef.current.liveOf(cur)) : null;
+        if (slot) {
+          slot.closeCursors.forEach(closeCursor);
+          setTabs((list) =>
+            list.map((x) =>
+              x.id === runTabId ? { ...x, resultId: slot.tab.resultId, resultNo: slot.tab.resultNo, resultSlots: slot.tab.resultSlots } : x,
+            ),
+          );
+          gridActiveRef.current = null;
+        } else if (fetchInfo.cursorId && fetchInfo.cursorId !== lastCursor) {
+          // 이전 결과의 커서는 더 이상 필요 없다
+          closeCursor(fetchInfo.cursorId);
+        }
         setFetchInfo({ cursorId: lastCursor, hasMore: !!lastCursor, loading: false });
         setQueryResult(last);
         // 조회문(컬럼이 있는 결과)을 받으면 하단 패널을 결과 그리드로 전환한다 (콘솔을 보고 있어도)
@@ -323,7 +372,7 @@ export function createQueryActions(
         setApplySql(null);
         setApplyError(null);
         setGridContext(null);
-        if (mode !== 'explain') loadGridContext(lastSql, runTabId);
+        if (mode !== 'explain') loadGridContext(lastSql, runTabId, slot?.tab.resultId);
       }
     } catch (err) {
       // 사용자가 취소한 경우(AbortError)는 조용히 종료
@@ -342,6 +391,15 @@ export function createQueryActions(
   const setTabRunError = (id: string, runError: RunError[] | null) =>
     setTabs((prev) => prev.map((x) => (x.id === id && x.runError !== runError ? { ...x, runError } : x)));
 
+  /** 탭의 결과 그리드 목록을 바꾸고, 닫아야 할 커서를 닫는다 (보관 중인 결과만 바꾸는 동작에 쓴다) */
+  const updateSlots = (tabId: string, change: (tab: TabState) => { tab: TabState; closeCursors: string[] }) => {
+    const cur = tabsRef.current?.find((x) => x.id === tabId);
+    if (!cur) return;
+    const { tab, closeCursors } = change(cur);
+    closeCursors.forEach(closeCursor);
+    if (tab.resultSlots !== cur.resultSlots) setTabs((list) => list.map((x) => (x.id === tabId ? { ...x, resultSlots: tab.resultSlots } : x)));
+  };
+
   // 탭의 실행 표시 (null = 지움)
   const setTabRunMarks = (id: string, runMarks: RunMark[] | null) =>
     setTabs((prev) => prev.map((x) => (x.id === id && x.runMarks !== runMarks ? { ...x, runMarks } : x)));
@@ -351,14 +409,25 @@ export function createQueryActions(
 
   // 결과를 만든 SQL 이 단일 테이블 SELECT 인지, PK 는 무엇인지 서버에 문의.
   // 응답이 왔을 때 그 탭이 활성 탭이 아니면 탭 상태에 넣어 둔다
-  const loadGridContext = async (sqlText: string, tabId: string = activeTabId) => {
+  // slotId: 문맥을 넣을 결과 그리드 (없으면 그 탭이 지금 보고 있는 결과). 응답이 오기 전에 결과를 바꿨으면 원래 결과에 넣는다
+  const loadGridContext = async (sqlText: string, tabId: string = activeTabId, slotId?: string) => {
     if (!currentConnection) return;
-    // 같은 탭에서 연달아 실행하면 앞 실행의 응답이 늦게 와서 새 결과의 PK 정보를 덮어쓸 수 있다: 마지막 요청만 반영
-    const seq = (gridContextSeq.get(tabId) ?? 0) + 1;
-    gridContextSeq.set(tabId, seq);
+    const target = slotId ?? tabsRef.current?.find((x) => x.id === tabId)?.resultId;
+    // 같은 결과 그리드에서 연달아 실행하면 앞 실행의 응답이 늦게 와서 새 결과의 PK 정보를 덮어쓸 수 있다: 마지막 요청만 반영.
+    // 새 결과 그리드에 실행한 경우는 결과마다 따로 센다 (이전 결과의 응답도 그 결과에 들어간다)
+    const seqKey = `${tabId}:${target ?? ''}`;
+    const seq = (gridContextSeq.get(seqKey) ?? 0) + 1;
+    gridContextSeq.set(seqKey, seq);
     const put = (ctx: GridContext | null) => {
-      if (gridContextSeq.get(tabId) !== seq) return;
-      if (activeTabIdRef.current === tabId) setGridContext(ctx);
+      if (gridContextSeq.get(seqKey) !== seq) return;
+      const tab = tabsRef.current?.find((x) => x.id === tabId);
+      if (tab && target && tab.resultId !== target) {
+        setTabs((list) =>
+          list.map((x) =>
+            x.id === tabId ? { ...x, resultSlots: x.resultSlots.map((r) => (r.id === target ? { ...r, gridContext: ctx } : r)) } : x,
+          ),
+        );
+      } else if (activeTabIdRef.current === tabId) setGridContext(ctx);
       else setTabs((list) => list.map((x) => (x.id === tabId ? { ...x, gridContext: ctx } : x)));
     };
     try {

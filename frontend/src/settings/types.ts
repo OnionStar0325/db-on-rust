@@ -27,6 +27,7 @@ export interface ExecOptions {
 
 export type ActionId =
   | 'run'
+  | 'runNewResult'
   | 'runScript'
   | 'explain'
   | 'cancel'

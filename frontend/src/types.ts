@@ -73,6 +73,8 @@ export interface PoolStatus {
   idle: number;
   /** 열린 커서(가져오는 중인 결과)가 쥐고 있는 연결 */
   fetching?: number;
+  /** 최대 연결 수 밖에서 연 임시 연결 (in_use/fetching 에 포함. 이전 서버 응답에는 없음) */
+  extra?: number;
   opened: number;
   reused: number;
   idle_timeout_secs: number;

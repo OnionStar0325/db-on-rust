@@ -60,7 +60,7 @@ export interface AppState {
   gridActiveRef: RefObject<TabState['gridActive']>;
 
   // ---- 실행
-  pendingRun: RefObject<{ mode: RunMode; text: string } | null>;
+  pendingRun: RefObject<{ mode: RunMode; text: string; newResult?: boolean } | null>;
   lastRun: RefObject<{ text: string; variables: Record<string, string> } | null>;
   /** 활성 탭에서 실행 중인지 (다른 탭의 실행은 백그라운드로 계속된다) */
   isRunning: boolean;

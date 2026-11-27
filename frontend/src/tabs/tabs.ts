@@ -1,6 +1,8 @@
 import { DataValue, GridContext, MultiDbRun, MultiView, QueryResult, RecordField, SelectedCell, TxMode } from '../types';
 import { setStoredItem } from '../utils/clientState';
 import { PaneLayout, parseLayout } from '../app/paneLayout';
+import { newSlotId } from './resultSlots';
+import type { ResultSlot } from './resultSlots';
 
 /** 콘솔 탭 하나의 전체 작업 상태. 활성 탭의 실시간 값은 App 의 state 에 있고, 탭 전환 시 이 구조로 보관/복원한다. */
 export interface TabState {
@@ -24,6 +26,11 @@ export interface TabState {
   selection: { offset: number; selectedText: string; start?: number; end?: number };
   /** 결과 그리드의 선택 셀 (원본 행 인덱스, 컬럼 인덱스) */
   gridActive: { row: number; col: number } | null;
+  /** 보고 있는 결과 그리드의 ID 와 번호 (Result N). 위의 결과 필드가 이 결과의 값이다 */
+  resultId: string;
+  resultNo: number;
+  /** 보관 중인 다른 결과 그리드들 (보고 있는 결과 제외). 저장하지 않는다 */
+  resultSlots: ResultSlot[];
   /** 최근 사용 시각 (Ctrl+E 목록 정렬용) */
   lastUsed: number;
   /** 이 탭의 트랜잭션 모드 (null = 접속의 기본 모드) */
@@ -103,6 +110,9 @@ export const createTab = (name: string, sql: string, connectionId: string | null
   hasMore: false,
   selection: { offset: 0, selectedText: '' },
   gridActive: null,
+  resultId: newSlotId(),
+  resultNo: 1,
+  resultSlots: [],
   lastUsed: Date.now(),
   txMode: null,
   txPending: false,
