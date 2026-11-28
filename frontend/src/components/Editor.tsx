@@ -10,6 +10,7 @@ import { releaseConflictingMonacoKeys } from '../utils/monacoKeys';
 import { toMonacoSnippet } from '../settings/liveTemplate';
 import { registerSqlLanguage, SQL_LANGUAGE_ID } from './sqlLanguage';
 import { splitOptionsFor, statementAtOffset } from '../utils/sqlStatements';
+import { nameOccurrences, nextOccurrence } from '../utils/sqlOccurrences';
 import { postJson } from '../utils/api';
 import { limitSuggestWidth, SUGGEST_MAX_WIDTH_RATIO } from '../utils/suggestWidth';
 import { AliasDef, findAliases, nameAt, resolveAlias } from '../utils/sqlAliases';
@@ -361,8 +362,27 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
         quickDefinitionAt.current = editor.getPosition();
         editor.trigger('keymap', 'editor.action.showHover', { focus: false });
       },
-      // 다음 같은 단어/선택 영역을 선택에 추가 (멀티 커서)
-      selectNextOccurrence: () => editor.trigger('keymap', 'editor.action.addSelectionToNextFindMatch', null),
+      // 다음 같은 단어/선택 영역을 선택에 추가 (멀티 커서).
+      // 이름 하나 전체를 골랐으면 선택 하이라이트와 같은 기준(별칭은 같은 별칭, 컬럼명 등은 같은 이름, 커서의 문장 안)으로 찾고,
+      // 아무것도 고르지 않았거나 이름의 일부/여러 단어를 골랐으면 Monaco 기본 동작(문자 단위)
+      selectNextOccurrence: () => {
+        const model = editor.getModel();
+        const sels = editor.getSelections() ?? [];
+        const first = sels[0];
+        const all = model && first && !first.isEmpty() ? sameNamesOf(model, model.getOffsetAt(first.getStartPosition()), model.getOffsetAt(first.getEndPosition())) : null;
+        if (!all) {
+          editor.trigger('keymap', 'editor.action.addSelectionToNextFindMatch', null);
+          return;
+        }
+        const chosen = sels.map((s: any) => ({ start: model.getOffsetAt(s.getStartPosition()), end: model.getOffsetAt(s.getEndPosition()) }));
+        const next = nextOccurrence(all, chosen);
+        if (!next) return;
+        const a = model.getPositionAt(next.start);
+        const b = model.getPositionAt(next.end);
+        const sel = new monaco.Selection(a.lineNumber, a.column, b.lineNumber, b.column);
+        editor.setSelections([...sels, sel]);
+        editor.revealRange(sel);
+      },
       // 마지막으로 추가한 선택을 뺀다 (하나만 남으면 그대로)
       unselectOccurrence: () => {
         const sels = editor.getSelections() ?? [];
@@ -672,9 +692,64 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
     });
   };
 
+  /** 선택 범위가 이름 하나 전체이면 같은 기준의 이름 위치 (커서의 문장 안), 아니면 null (문자 단위로 처리) */
+  const sameNamesOf = (model: any, start: number, end: number) => {
+    const kind = connectionUrlRef.current ? dbKindFromUrl(connectionUrlRef.current) : 'custom';
+    return nameOccurrences(model.getValue(), start, end, splitOptionsFor(kind));
+  };
+
   const handleEditorDidMount: OnMount = (editor, monaco) => {
     editorRef.current = editor;
     monacoRef.current = monaco;
+
+    // ---- 같은 이름/선택 영역 하이라이트. Monaco 의 하이라이트(선택 문자열, 커서의 단어)는 끄고 여기서 그린다.
+    //  - 커서가 이름 안에 있거나 이름 하나 전체를 골랐으면 같은 기준(별칭은 같은 별칭만, 컬럼명 등은 같은 이름만, 커서의 문장 안)
+    //  - 그 밖의 선택(이름의 일부, 여러 단어)은 같은 문자열 (대소문자 무시, 한 줄 선택만)
+    const highlights = editor.createDecorationsCollection();
+    const toRange = (model: any, start: number, end: number) => {
+      const a = model.getPositionAt(start);
+      const b = model.getPositionAt(end);
+      return new monaco.Range(a.lineNumber, a.column, b.lineNumber, b.column);
+    };
+    const updateHighlights = () => {
+      const model = editor.getModel();
+      const sels = editor.getSelections() ?? [];
+      const first = sels[0];
+      if (!model || !first || first.startLineNumber !== first.endLineNumber) {
+        highlights.clear();
+        return;
+      }
+      let range: { start: number; end: number } | null = null;
+      if (first.isEmpty()) {
+        const at = nameAt(model.getValue(), model.getOffsetAt(first.getPosition()));
+        if (at) range = { start: at.start, end: at.end };
+      } else {
+        range = { start: model.getOffsetAt(first.getStartPosition()), end: model.getOffsetAt(first.getEndPosition()) };
+      }
+      const names = range ? sameNamesOf(model, range.start, range.end) : null;
+      if (names) {
+        highlights.set(names.map((o) => ({ range: toRange(model, o.start, o.end), options: { className: 'wordHighlightText' } })));
+        return;
+      }
+      const text = first.isEmpty() ? '' : model.getValueInRange(first);
+      if (!text.trim() || text.length > 200) {
+        highlights.clear();
+        return;
+      }
+      highlights.set(
+        model
+          .findMatches(text, false, false, false, null, false, 1000)
+          .filter((m: any) => !sels.some((s: any) => s.equalsRange(m.range)))
+          .map((m: any) => ({ range: m.range, options: { className: 'selectionHighlight' } })),
+      );
+    };
+    let highlightTimer: ReturnType<typeof setTimeout> | null = null;
+    editor.onDidChangeCursorSelection(() => {
+      if (highlightTimer) clearTimeout(highlightTimer);
+      highlightTimer = setTimeout(updateHighlights, 120);
+    });
+    // 입력 중에는 지운다 (다음 커서 이동에서 다시 그림)
+    editor.onDidChangeModelContent(() => highlights.clear());
 
     editor.onDidChangeModelContent(() => scheduleValidateRef.current());
 
@@ -752,6 +827,9 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
         onMount={handleEditorDidMount}
         options={{
           minimap: { enabled: false },
+          // 선택 영역/커서 단어 하이라이트는 직접 그린다 (이름 단위 기준, handleEditorDidMount)
+          selectionHighlight: false,
+          occurrencesHighlight: 'off',
           // 글꼴: 설정 > 에디터 (Ctrl+휠로 크기 조절)
           fontSize,
           fontFamily: settings.editor.fontFamily?.trim() || EDITOR_FONT_FAMILY,

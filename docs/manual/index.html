@@ -437,6 +437,12 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 </figure>
 <p><b>글꼴</b>: 설정 &gt; 에디터 &gt; 에디터 글꼴에서 글꼴·크기·줄 높이·굵기·합자를 바꿉니다 (미리보기 있음). 에디터에 포커스가 있을 때 <kbd>Ctrl</kbd>+마우스 휠을 위로 굴리면 글꼴이 커지고 아래로 굴리면 작아집니다 (8~40px, 바꾼 크기는 저장되고 모든 에디터 창에 적용). 이 기능은 같은 화면에서 끌 수 있습니다.</p>
 <p>편집 단축키: <kbd>Ctrl+D</kbd> 줄 복제, <kbd>Ctrl+Y</kbd> 줄 삭제, <kbd>Alt+J</kbd> 다음 같은 항목을 선택에 추가, <kbd>Alt+Shift+J</kbd> 마지막에 추가한 선택 빼기, <kbd>Ctrl+Shift+I</kbd> 컬럼(세로) 선택 모드. 앱 단축키와 겹치는 Monaco 기본 단축키는 해제되어 앱 동작만 실행됩니다 (다시 실행은 <kbd>Ctrl+Shift+Z</kbd>).</p>
+<p>같은 이름 하이라이트: 커서가 이름 안에 있거나 이름 하나 전체를 고르면, 커서가 있는 문장에서 같은 것을 가리키는 이름을 표시합니다. <kbd>Alt+J</kbd>도 같은 기준으로 다음 항목을 고릅니다.</p>
+<ul>
+  <li>별칭(<code>FROM EMP A</code> 의 <code>A</code>, <code>A.DEPT_ID</code> 의 <code>A</code>): 같은 이름의 별칭 정의와 <code>A.</code> 한정자만. 컬럼 별칭(<code>AS A</code>), 컬럼명, 문자열 속 <code>A</code> 는 표시하지 않습니다. 별칭이 없는 테이블은 테이블 이름이 별칭입니다.</li>
+  <li>컬럼명 등 그 밖의 이름: 한정자와 상관없이 이름 전체가 같은 것만 (<code>A.DEPT_ID</code>, <code>B.DEPT_ID</code>). <code>DEPT_ID2</code> 처럼 이름의 일부이거나 문자열·주석 안이면 제외합니다. 대소문자는 구분하지 않습니다.</li>
+  <li>이름의 일부나 여러 단어를 고르면 이전처럼 같은 문자열을 에디터 전체에서 표시합니다.</li>
+</ul>
 
 <h3 id="vars">변수 바인딩</h3>
 <p><code>:name</code>, <code>$name</code>, <code>$1</code>, <code>#{name}</code> 같은 변수가 있으면 실행할 때 값을 묻습니다. 문자열은 따옴표를 붙여 입력합니다. 값은 DB 별 바인딩으로 넘어가므로 SQL 에 그대로 붙지 않습니다. 도구 모음의 <b>변수 바인딩</b> 으로 미리 확인할 수 있습니다.</p>

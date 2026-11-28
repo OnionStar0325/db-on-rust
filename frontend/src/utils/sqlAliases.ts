@@ -109,7 +109,7 @@ const NOT_ALIAS = new Set([
   'END', 'MERGE', 'DEFAULT', 'NOLOCK', 'STRAIGHT_JOIN', 'USE', 'FORCE', 'IGNORE', 'INDEX',
 ]);
 
-const isName = (t: SqlToken | undefined) => !!t && (t.type === 'word' || t.type === 'quoted');
+export const isName = (t: SqlToken | undefined) => !!t && (t.type === 'word' || t.type === 'quoted');
 
 /** 괄호 짝: 여는 괄호 토큰 인덱스 → 닫는 괄호 토큰 인덱스 */
 const matchParens = (tokens: SqlToken[]): Map<number, number> => {
