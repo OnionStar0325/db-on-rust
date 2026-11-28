@@ -22,6 +22,8 @@ pub(crate) fn percent_decode(s: &str) -> String {
 }
 
 /// 문자열 값: `{...}` / `[...]` 모양이고 JSON 으로 읽히면 JSON 값, 아니면 텍스트.
+/// DB 고유 JSON 타입(Oracle JSON)에만 쓴다. 문자열 컬럼에 쓰면 줄바꿈·키 순서가 사라져 원문과 달라진다
+#[cfg_attr(not(feature = "oracle"), allow(dead_code))]
 pub(crate) fn text_or_json(s: String) -> DataValue {
     if (s.starts_with('{') && s.ends_with('}')) || (s.starts_with('[') && s.ends_with(']')) {
         if let Ok(j) = serde_json::from_str(&s) {

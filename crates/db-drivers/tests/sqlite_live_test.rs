@@ -55,16 +55,17 @@ async fn test_sqlite_live_database_lifecycle() {
     assert_eq!(result.columns[0].name, "id");
     assert_eq!(result.columns[3].name, "profile_json");
 
-    // JSON 데이터 자동 감지 검증
+    // JSON 문자열(TEXT)은 원문 그대로 온다 (줄바꿈·키 순서 유지. JSON View 는 문자열을 직접 푼다)
     let first_row = &result.rows[0];
     assert_eq!(first_row.values[0], DataValue::Int(1));
     assert_eq!(first_row.values[1], DataValue::Text("홍길동".to_string()));
     match &first_row.values[3] {
-        DataValue::Json(j) => {
+        DataValue::Text(s) => {
+            let j: serde_json::Value = serde_json::from_str(s).expect("profile_json is JSON text");
             assert_eq!(j["theme"], "dark");
             assert_eq!(j["roles"][0], "admin");
         }
-        other => panic!("Expected JSON DataValue, got: {:?}", other),
+        other => panic!("Expected the JSON text as is, got: {:?}", other),
     }
 
     // 5. UPDATE 및 affected rows 검증
@@ -98,4 +99,21 @@ async fn test_sqlite_live_database_lifecycle() {
         .await
         .expect("Count query failed");
     assert_eq!(count_res.rows[0].values[0], DataValue::Int(3));
+}
+
+/// JSON 모양 TEXT 의 줄바꿈(LF/CRLF), 들여쓰기, 키 순서가 그대로 와야 한다 (복사/편집 저장 시 원문 유지)
+#[tokio::test]
+async fn sqlite_json_text_keeps_the_original_text() {
+    let mut conn = SqliteDriver.connect("sqlite::memory:").await.unwrap();
+    let cancel = CancellationToken::new();
+    conn.execute_statement("CREATE TABLE m (id INTEGER PRIMARY KEY, payload TEXT)", &[], cancel.clone()).await.unwrap();
+    let lf = "{\n  \"seq\": 4,\n  \"type\": \"ALERT\",\n  \"msg\": \"a\nb\"\n}";
+    let crlf = lf.replace('\n', "\r\n");
+    for (i, v) in [lf.to_string(), crlf.clone()].iter().enumerate() {
+        let sql = format!("INSERT INTO m VALUES ({}, '{}')", i + 1, v.replace('\'', "''"));
+        conn.execute_statement(&sql, &[], cancel.clone()).await.unwrap();
+    }
+    let r = conn.execute_query("SELECT payload FROM m ORDER BY id", &[], cancel).await.unwrap();
+    assert_eq!(r.rows[0].values[0], DataValue::Text(lf.to_string()));
+    assert_eq!(r.rows[1].values[0], DataValue::Text(crlf));
 }

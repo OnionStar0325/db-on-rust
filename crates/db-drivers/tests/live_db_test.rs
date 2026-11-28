@@ -10,6 +10,15 @@ use db_core::{DataValue, DatabaseKind, DbConnection, DbDriver, RowData};
 use db_drivers::{DriverFactory, MssqlDriver, MysqlDriver, PostgresDriver};
 use tokio_util::sync::CancellationToken;
 
+/// JSON 컬럼 값: 고유 JSON 타입은 JSON 값, 문자열 컬럼(SQLite TEXT, NVARCHAR, CLOB 등)은 원문 문자열을 JSON 으로 읽은 값
+fn json_of(v: &DataValue) -> Option<serde_json::Value> {
+    match v {
+        DataValue::Json(j) => Some(j.clone()),
+        DataValue::Text(s) => serde_json::from_str(s).ok(),
+        _ => None,
+    }
+}
+
 fn tok() -> CancellationToken {
     CancellationToken::new()
 }
@@ -107,7 +116,8 @@ async fn live_database() {
             assert!(matches!(&v[4], DataValue::Json(j) if j["a"][1] == 2), "{:?}", v[4]);
             assert!(matches!(v[5], DataValue::Bool(true)), "{:?}", v[5]);
         }
-        _ => assert!(matches!(&v[4], DataValue::Json(j) if j["a"][1] == 2), "{:?}", v[4]),
+        // MySQL JSON 타입은 JSON 값, 문자열 컬럼은 원문 그대로
+        _ => assert!(json_of(&v[4]).is_some_and(|j| j["a"][1] == 2), "{:?}", v[4]),
     }
     println!("row conversion ok");
 
@@ -207,7 +217,7 @@ async fn live_database() {
         assert_eq!(exec(&mut conn, &sql).await, 1);
         let r = conn.execute_query(&format!("SELECT name, doc FROM {t} WHERE id = 1"), &[], tok()).await.unwrap();
         assert!(matches!(&r.rows[0].values[0], DataValue::Text(s) if *s == tricky), "{:?}", r.rows[0].values[0]);
-        assert!(matches!(&r.rows[0].values[1], DataValue::Json(j) if *j == doc), "{:?}", r.rows[0].values[1]);
+        assert!(json_of(&r.rows[0].values[1]).is_some_and(|j| j == doc), "{:?}", r.rows[0].values[1]);
         let r = conn.execute_query(&format!("SELECT COUNT(*) FROM {t} WHERE name = 'hacked'"), &[], tok()).await.unwrap();
         assert_eq!(first_int(&r.rows), 0, "no other row may be touched");
         // 같은 값을 WHERE 조건으로 써도 그 행을 찾아야 한다 (키가 없는 테이블은 원본 값으로 행을 찾는다)

@@ -10,6 +10,15 @@ use db_core::{DataValue, DbConnection, DbDriver, RowData};
 use db_drivers::OracleDriver;
 use tokio_util::sync::CancellationToken;
 
+/// JSON 컬럼 값: 고유 JSON 타입은 JSON 값, 문자열 컬럼(SQLite TEXT, NVARCHAR, CLOB 등)은 원문 문자열을 JSON 으로 읽은 값
+fn json_of(v: &DataValue) -> Option<serde_json::Value> {
+    match v {
+        DataValue::Json(j) => Some(j.clone()),
+        DataValue::Text(s) => serde_json::from_str(s).ok(),
+        _ => None,
+    }
+}
+
 fn url() -> Option<String> {
     std::env::var("ORACLE_TEST_URL").ok().filter(|s| !s.is_empty())
 }
@@ -88,7 +97,7 @@ async fn oracle_end_to_end() {
     assert!(matches!(&v[1], DataValue::Text(s) if s == "hong"));
     assert!(matches!(v[2], DataValue::Float(f) if (f - 12.34).abs() < 1e-9), "{:?}", v[2]);
     assert!(matches!(&v[3], DataValue::DateTime(s) if s.starts_with("2024-05-06")), "{:?}", v[3]);
-    assert!(matches!(&v[4], DataValue::Json(j) if j["a"][1] == 2), "{:?}", v[4]);
+    assert!(json_of(&v[4]).is_some_and(|j| j["a"][1] == 2), "{:?}", v[4]);
     assert!(matches!(&v[5], DataValue::Bytes(b) if b == &vec![0xDE, 0xAD, 0xBE, 0xEF]), "{:?}", v[5]);
     println!("row conversion ok");
 

@@ -1,4 +1,4 @@
-use crate::util::{percent_decode, text_or_json};
+use crate::util::percent_decode;
 use async_trait::async_trait;
 use db_core::{
     BoundValue, ColumnMeta, ColumnType, DataValue, DatabaseKind, DbConnection, DbDriver, DbError,
@@ -601,7 +601,8 @@ fn convert_cell(data: &ColumnData<'_>) -> DataValue {
         ColumnData::F32(Some(v)) => DataValue::Float(*v as f64),
         ColumnData::F64(Some(v)) => DataValue::Float(*v),
         ColumnData::Bit(Some(v)) => DataValue::Bool(*v),
-        ColumnData::String(Some(v)) => text_or_json(v.as_ref().to_string()),
+        // 문자열은 JSON 모양이어도 원문 그대로 (줄바꿈·키 순서 유지. JSON View 는 문자열을 직접 푼다)
+        ColumnData::String(Some(v)) => DataValue::Text(v.as_ref().to_string()),
         ColumnData::Binary(Some(v)) => DataValue::Bytes(v.as_ref().to_vec()),
         ColumnData::Guid(Some(v)) => DataValue::Text(v.to_string().to_uppercase()),
         ColumnData::Numeric(Some(n)) => numeric_value(n.value(), n.scale()),

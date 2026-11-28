@@ -547,7 +547,9 @@ mod native {
                 | OracleType::Timestamp(_)
                 | OracleType::TimestampTZ(_)
                 | OracleType::TimestampLTZ(_) => DataValue::DateTime(sv.get::<String>().map_err(qerr)?),
-                _ => text_or_json(sv.get::<String>().map_err(qerr)?),
+                // 고유 JSON 타입만 JSON 값으로. 문자열 컬럼은 JSON 모양이어도 원문 그대로 (줄바꿈·키 순서 유지)
+                OracleType::Json => text_or_json(sv.get::<String>().map_err(qerr)?),
+                _ => DataValue::Text(sv.get::<String>().map_err(qerr)?),
             };
             values.push(value);
         }

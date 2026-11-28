@@ -77,7 +77,8 @@ fn parse_sqlite_path(url: &str) -> String {
     }
 }
 
-/// rusqlite 행 → RowData (JSON 문자열은 JSON 값으로 변환)
+/// rusqlite 행 → RowData. 문자열은 JSON 모양이어도 원문 그대로 둔다
+/// (JSON 으로 풀면 줄바꿈·들여쓰기·키 순서가 사라져 복사/편집 저장 시 원문과 달라진다. JSON View 는 문자열을 직접 푼다)
 fn sqlite_row_to_data(row: &rusqlite::Row<'_>, ncols: usize) -> Result<RowData, DbError> {
     let mut values = Vec::with_capacity(ncols);
     for i in 0..ncols {
@@ -86,7 +87,7 @@ fn sqlite_row_to_data(row: &rusqlite::Row<'_>, ncols: usize) -> Result<RowData, 
             ValueRef::Null => DataValue::Null,
             ValueRef::Integer(v) => DataValue::Int(v),
             ValueRef::Real(v) => DataValue::Float(v),
-            ValueRef::Text(v) => crate::util::text_or_json(String::from_utf8_lossy(v).to_string()),
+            ValueRef::Text(v) => DataValue::Text(String::from_utf8_lossy(v).to_string()),
             ValueRef::Blob(v) => DataValue::Bytes(v.to_vec()),
         };
         values.push(data_val);
