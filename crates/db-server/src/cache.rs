@@ -441,6 +441,37 @@ pub fn schema_for_validation(state: &AppState, kind: DatabaseKind, url: &str) ->
                 }
             }
         }
+        // 시노님 (Oracle): 이름이 테이블과 달라도 테이블로 본다. 대상(시노님의 시노님이면 끝까지 따라감)이 캐시에 있으면
+        // 그 컬럼으로 검사하고, 없으면(캐시하지 않은 스키마, DB 링크 등) 컬럼은 검사하지 않는다(빈 목록)
+        let synonyms: Vec<&SynonymMeta> = conn.schemas.values().flat_map(|e| e.synonyms.iter().flatten()).collect();
+        let find_syn = |owner: &str, name: &str| synonyms.iter().find(|s| s.owner.eq_ignore_ascii_case(owner) && s.name.eq_ignore_ascii_case(name)).copied();
+        let find_table = |owner: &str, name: &str| {
+            conn.schemas
+                .iter()
+                .filter(|(s, _)| s.eq_ignore_ascii_case(owner))
+                .flat_map(|(_, e)| e.tables.iter())
+                .find(|t| t.name.eq_ignore_ascii_case(name))
+        };
+        for syn in &synonyms {
+            let mut target = (syn.target_owner.as_str(), syn.target_name.as_str());
+            for _ in 0..5 {
+                match find_syn(target.0, target.1) {
+                    Some(next) => target = (next.target_owner.as_str(), next.target_name.as_str()),
+                    None => break,
+                }
+            }
+            let key = syn.name.to_lowercase();
+            match find_table(target.0, target.1) {
+                Some(t) => {
+                    let cols = map.entry(key).or_default();
+                    cols.extend(t.columns.iter().map(|c| c.name.to_lowercase()));
+                }
+                // 대상을 모르면 컬럼을 검사하지 않는다 (같은 이름의 테이블이 이미 있으면 그대로 둔다)
+                None => {
+                    map.entry(key).or_default();
+                }
+            }
+        }
         (map, !conn.loading.is_empty())
     };
     if schema.is_empty() {
@@ -1261,6 +1292,39 @@ mod tests {
             manual_commit: false,
             warn_nolock: false,
         }
+    }
+
+    #[test]
+    fn synonyms_with_other_names_pass_validation() {
+        let dir = std::env::temp_dir().join(format!("dbtool-cache-syn-{}", std::process::id()));
+        let url = "oracle://u@h:1521/svc";
+        let st = state(&dir, vec![profile("p", url, None)]);
+        let syn = |owner: &str, name: &str, to: &str, tn: &str| db_core::SynonymMeta {
+            owner: owner.into(),
+            name: name.into(),
+            target_owner: to.into(),
+            target_name: tn.into(),
+        };
+        let mut hr = entry("EMP_T");
+        hr.tables[0].columns =
+            vec![CachedColumn { name: "ID".into(), type_name: "NUMBER".into(), is_pk: true, nullable: false }];
+        hr.synonyms = Some(vec![
+            syn("PUBLIC", "EMP_SYN", "HR", "EMP_T"),
+            // 시노님의 시노님
+            syn("PUBLIC", "EMP_SYN2", "PUBLIC", "EMP_SYN"),
+            // 대상이 캐시에 없는 시노님 (다른 스키마)
+            syn("PUBLIC", "FAR_SYN", "OTHER", "UNKNOWN_T"),
+        ]);
+        st.cache.lock().unwrap().entry(area_key(&st, url)).or_default().schemas.insert("HR".into(), hr);
+        let schema = schema_for_validation(&st, DatabaseKind::Oracle, url).expect("schema");
+        let check = |sql: &str| validate::validate(sql, DatabaseKind::Oracle, Some(&schema)).into_iter().map(|m| m.message).collect::<Vec<_>>();
+        assert!(check("SELECT ID FROM EMP_SYN").is_empty());
+        assert!(check("SELECT S.ID FROM EMP_SYN2 S").is_empty());
+        assert_eq!(check("SELECT NOPE FROM EMP_SYN"), vec!["Unknown column 'NOPE'".to_string()]);
+        // 대상을 모르면 테이블은 맞고 컬럼은 검사하지 않는다
+        assert!(check("SELECT ANY_COL FROM FAR_SYN").is_empty());
+        assert_eq!(check("SELECT ID FROM NO_SUCH_T"), vec!["Unknown table 'NO_SUCH_T'".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
