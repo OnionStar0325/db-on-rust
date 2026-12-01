@@ -54,6 +54,8 @@ export const DEFAULT_KEYMAP: Keymap = {
   closeTabAlt: 'Ctrl+Alt+W',
   // 커서 위치 오브젝트(테이블/뷰/프로시저/함수/시퀀스/시노님/별칭)의 정의 보기
   quickDefinition: 'Ctrl+Q',
+  // 다음 오류 위치로 이동 (반복해서 누르면 순환)
+  nextError: 'F2',
 };
 
 const tpl = (abbr: string, description: string, text: string): LiveTemplate => ({

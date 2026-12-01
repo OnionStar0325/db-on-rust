@@ -20,6 +20,7 @@ export const ACTION_IDS: ActionId[] = [
   'unselectOccurrence',
   'closeTabAlt',
   'quickDefinition',
+  'nextError',
 ];
 
 const NAMED: Record<string, string> = {

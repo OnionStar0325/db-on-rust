@@ -362,6 +362,22 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
         quickDefinitionAt.current = editor.getPosition();
         editor.trigger('keymap', 'editor.action.showHover', { focus: false });
       },
+      // 다음 오류(구문/스키마 검사의 빨간 구불선) 위치로 커서를 옮기고 설명을 띄운다. 마지막 오류 다음은 첫 오류로 돌아간다
+      nextError: () => {
+        const model = editor.getModel();
+        const pos = editor.getPosition();
+        if (!model || !pos) return;
+        const markers = monaco.editor
+          .getModelMarkers({ resource: model.uri, owner: 'sql-validator' })
+          .filter((m: any) => m.severity === monaco.MarkerSeverity.Error)
+          .sort((a: any, b: any) => a.startLineNumber - b.startLineNumber || a.startColumn - b.startColumn);
+        if (markers.length === 0) return;
+        const after = (m: any) => m.startLineNumber > pos.lineNumber || (m.startLineNumber === pos.lineNumber && m.startColumn > pos.column);
+        const next = markers.find(after) ?? markers[0];
+        editor.setSelection(new monaco.Selection(next.startLineNumber, next.startColumn, next.startLineNumber, next.startColumn));
+        editor.revealPositionInCenterIfOutsideViewport({ lineNumber: next.startLineNumber, column: next.startColumn });
+        editor.trigger('keymap', 'editor.action.showHover', { focus: false });
+      },
       // 다음 같은 단어/선택 영역을 선택에 추가 (멀티 커서).
       // 이름 하나 전체를 골랐으면 선택 하이라이트와 같은 기준(별칭은 같은 별칭, 컬럼명 등은 같은 이름, 커서의 문장 안)으로 찾고,
       // 아무것도 고르지 않았거나 이름의 일부/여러 단어를 골랐으면 Monaco 기본 동작(문자 단위)

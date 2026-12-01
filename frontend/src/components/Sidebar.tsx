@@ -34,6 +34,8 @@ import { dbKindFromUrl } from '../utils/dbKind';
 import { buildSections, flattenSections } from '../utils/groups';
 import { postJson } from '../utils/api';
 import { useSettings } from '../settings';
+import { useMessage } from './MessageDialog';
+import { envBadgeOf } from '../app/helpers';
 
 interface SidebarProps {
   connections: ConnectionProfile[];
@@ -53,7 +55,7 @@ interface SidebarProps {
   /** 현재 접속의 연결 상태 (인디케이터) */
   connState?: ConnState;
   /** 현재 접속의 커넥션 끊기 */
-  onDisconnect?: (conn: ConnectionProfile) => void;
+  onDisconnect?: (conn: ConnectionProfile) => void | Promise<void>;
   /** DB 연결이 열려 있는 접속 ID. 현재 접속과 함께 루트 노드 목록으로 보여 준다 */
   connectedIds?: string[];
   /** 루트 노드(접속) 클릭: 그 접속의 탭으로 에디터를 바꾼다 */
@@ -372,6 +374,58 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const tree = key ? trees[key] : undefined;
   // 루트 노드: 현재 접속과 DB 연결이 열려 있는 접속 (접속 목록 순서)
   const roots = connections.filter((c) => c.id === conn?.id || connectedIds.includes(c.id));
+
+  /* ---- 접속(루트 노드) 여러 개 선택: Ctrl/⌘+클릭 추가/제거, Shift+클릭 범위, 트리에 포커스가 있을 때 Ctrl+A 전체 */
+  const message = useMessage();
+  const [selConns, setSelConns] = useState<string[]>([]);
+  const connAnchor = useRef<string | null>(null);
+  // 목록에서 사라진 접속(끊김)은 선택에서 뺀다
+  const rootIds = roots.map((c) => c.id).join('|');
+  useEffect(() => {
+    const alive = rootIds.split('|');
+    setSelConns((prev) => {
+      const next = prev.filter((id) => alive.includes(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [rootIds]);
+  const multiSelected = selConns.length > 1;
+  /** 접속 노드 클릭의 선택 처리. 선택만 바꿨으면(Ctrl/Shift) true: 접속 전환·펼치기는 하지 않는다 */
+  const selectRoot = (e: React.MouseEvent, id: string): boolean => {
+    if (e.shiftKey && connAnchor.current) {
+      const ids = roots.map((c) => c.id);
+      const a = ids.indexOf(connAnchor.current);
+      const b = ids.indexOf(id);
+      if (a >= 0 && b >= 0) {
+        const [from, to] = a < b ? [a, b] : [b, a];
+        setSelConns(ids.slice(from, to + 1));
+        return true;
+      }
+    }
+    if (e.ctrlKey || e.metaKey) {
+      connAnchor.current = id;
+      setSelConns((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+      return true;
+    }
+    connAnchor.current = id;
+    setSelConns([id]);
+    return false;
+  };
+  /** 선택한 접속들의 커넥션을 끊는다 (한 번 묻고 접속마다 차례로. 커밋하지 않은 세션이 있는 접속은 그 접속에서 다시 묻는다) */
+  const disconnectSelected = async () => {
+    if (!onDisconnect) return;
+    const targets = roots.filter((c) => selConns.includes(c.id));
+    if (targets.length === 0) return;
+    const ok = await message.confirm({
+      title: t('conn.disconnectManyTitle'),
+      message: t('conn.confirmDisconnectMany', { n: targets.length, names: targets.map((c) => c.name).join(', ') }),
+      envs: targets.map(envBadgeOf),
+      danger: targets.some((c) => c.environment.require_confirmation_for_dml),
+      confirmLabel: t('conn.disconnect'),
+    });
+    if (!ok) return;
+    for (const c of targets) await onDisconnect(c);
+    setSelConns([]);
+  };
   const rootsKey = roots.map(cacheKeyOf).join('\n');
 
   const post = async <T,>(path: string, body: unknown): Promise<T> => {
@@ -467,9 +521,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   // 커넥션 끊기(현재 접속, 머리글 버튼): 열린 연결이 있을 때만
-  const canDisconnect = !!conn && !!onDisconnect && connState === 'connected';
+  const canDisconnect = (!!conn && !!onDisconnect && connState === 'connected') || (!!onDisconnect && multiSelected);
   const disconnect = () => {
-    if (conn && onDisconnect) onDisconnect(conn);
+    // 접속을 여러 개 골랐으면 고른 접속들을 끊는다
+    if (multiSelected) void disconnectSelected();
+    else if (conn && onDisconnect) void onDisconnect(conn);
   };
 
   // 검색 결과: 스키마별 일치 개수 (0 이면 그 스키마는 숨김)
@@ -967,14 +1023,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
           <div key={conn.id}>
             <div
-              onClick={() => {
+              data-conn-root={conn.id}
+              aria-selected={selConns.includes(conn.id)}
+              onClick={(e) => {
+                // Ctrl/⌘+클릭, Shift+클릭은 접속 여러 개 선택만 한다
+                if (selectRoot(e, conn.id)) return;
                 // 다른 접속을 누르면 그 접속의 탭으로 에디터를 바꾸고 펼친다. 현재 접속은 펼치기/접기
                 // (펼칠지는 접속이 바뀐 뒤 '선택 시 펼침' 설정에 따라 정한다)
                 if (!isCurrent && onOpenConnection) onOpenConnection(conn);
                 else toggle(rootId);
               }}
               onContextMenu={(e) =>
-                onDisconnect
+                onDisconnect && multiSelected && selConns.includes(conn.id)
+                  ? openMenu(e, t('conn.selectedCount', { n: selConns.length }), [
+                      { label: t('conn.disconnectSelected', { n: selConns.length }), icon: Unplug, onSelect: () => void disconnectSelected() },
+                      { label: t('conn.clearSelection'), onSelect: () => setSelConns([]) },
+                    ])
+                  : onDisconnect
                   ? openMenu(e, conn.name, [
                       { label: t('ctx.copyName'), icon: Copy, onSelect: () => copyText(conn.name) },
                       'separator',
@@ -985,7 +1050,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }
               aria-current={isCurrent ? 'true' : undefined}
               className={`group/root relative flex items-center space-x-1 pl-2.5 pr-1.5 py-1 rounded cursor-pointer text-jb-text font-semibold ${
-                isCurrent && roots.length > 1 ? 'bg-jb-accent/15 hover:bg-jb-accent/25' : 'hover:bg-jb-hover'
+                multiSelected && selConns.includes(conn.id)
+                  ? 'bg-jb-accent/30 hover:bg-jb-accent/40'
+                  : isCurrent && roots.length > 1
+                    ? 'bg-jb-accent/15 hover:bg-jb-accent/25'
+                    : 'hover:bg-jb-hover'
               }`}
             >
               {/* 접속 환경 색 막대 (운영·스테이징·개발·로컬). 환경 이름은 마우스를 올리면 */}
@@ -1151,7 +1220,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
           {onDisconnect && (
             <button
-              title={`${t('conn.disconnect')} — ${t('conn.disconnectTitle')}`}
+              title={multiSelected ? t('conn.disconnectSelected', { n: selConns.length }) : `${t('conn.disconnect')} — ${t('conn.disconnectTitle')}`}
               aria-label={t('conn.disconnect')}
               disabled={!canDisconnect}
               onClick={disconnect}
@@ -1248,7 +1317,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
       )}
 
       {/* 데이터베이스 객체 트리: 선택된 접속과 동기화 */}
-      <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5 font-mono text-[11px] text-jb-text">
+      <div
+        // 트리에 포커스가 있을 때: Ctrl+A 접속 전체 선택, Esc 선택 해제 (전역 단축키보다 먼저 처리)
+        tabIndex={0}
+        data-local-keys="Ctrl+A"
+        onKeyDown={(e) => {
+          if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'a') {
+            e.preventDefault();
+            setSelConns(roots.map((c) => c.id));
+            connAnchor.current = roots[0]?.id ?? null;
+          } else if (e.key === 'Escape' && selConns.length > 0) {
+            setSelConns([]);
+          }
+        }}
+        className="flex-1 overflow-y-auto p-1.5 space-y-0.5 font-mono text-[11px] text-jb-text outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-jb-accent"
+      >
         {roots.map((c) => renderTree(c, c.id === conn?.id ? connState : 'connected'))}
       </div>
 

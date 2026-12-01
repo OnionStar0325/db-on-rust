@@ -44,7 +44,8 @@ export type ActionId =
   | 'selectNextOccurrence'
   | 'unselectOccurrence'
   | 'closeTabAlt'
-  | 'quickDefinition';
+  | 'quickDefinition'
+  | 'nextError';
 
 export type Keymap = Record<ActionId, string>;
 
