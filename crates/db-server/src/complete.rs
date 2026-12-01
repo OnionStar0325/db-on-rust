@@ -183,6 +183,365 @@ fn extract_refs(sql: &str) -> Vec<TableRef> {
     refs
 }
 
+// ---------------------------------------------------------------- 절(clause) 문맥
+
+/// 커서가 있는 절
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Clause {
+    /// 문장(또는 서브쿼리) 맨 앞: 아직 절 키워드가 없음
+    Start,
+    Select,
+    From,
+    Join,
+    On,
+    Where,
+    GroupBy,
+    Having,
+    OrderBy,
+    Update,
+    Set,
+    Into,
+    Values,
+    /// 함수 호출/컬럼 목록 괄호 안, PL/SQL 블록 등 그 밖의 자리
+    Other,
+}
+
+#[derive(Debug)]
+struct ClauseInfo {
+    clause: Clause,
+    /// 값(컬럼/식/테이블)을 넣을 자리: 절 키워드·쉼표·연산자 바로 뒤.
+    /// false 면 식이 끝난 뒤라 다음 키워드(AND, WHERE, ORDER BY ...) 자리
+    expects_value: bool,
+    /// `AS` 바로 뒤 (별칭 이름을 짓는 자리: 제안하지 않음)
+    after_as: bool,
+    /// 바로 앞이 SELECT (DISTINCT 자리)
+    after_select: bool,
+    /// `IN (` 처럼 서브쿼리나 값 목록이 올 수 있는 괄호 안 맨 앞
+    subquery_or_list: bool,
+    /// 같은 괄호 단계(UNION 등으로 나뉜 같은 쿼리 안)에 이미 있는, 한 번만 쓰는 절 키워드 (소문자, `group by` 처럼)
+    seen: HashSet<&'static str>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Tok {
+    /// 이름/키워드 (소문자, 따옴표 이름은 따옴표를 벗김)
+    Word(String),
+    Punct(char),
+    /// 문자열/숫자 리터럴
+    Lit,
+}
+
+struct Lexed {
+    tok: Tok,
+    /// 시작 위치 (문자 단위)
+    start: usize,
+}
+
+fn lex(chars: &[char]) -> Vec<Lexed> {
+    let mut out = Vec::new();
+    let n = chars.len();
+    let mut i = 0;
+    while i < n {
+        let c = chars[i];
+        if c.is_whitespace() {
+            i += 1;
+        } else if c == '-' && chars.get(i + 1) == Some(&'-') {
+            while i < n && chars[i] != '\n' {
+                i += 1;
+            }
+        } else if c == '/' && chars.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i < n && !(chars[i] == '*' && chars.get(i + 1) == Some(&'/')) {
+                i += 1;
+            }
+            i = (i + 2).min(n);
+        } else if c == '\'' {
+            let start = i;
+            i += 1;
+            while i < n {
+                if chars[i] == '\'' {
+                    if chars.get(i + 1) == Some(&'\'') {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            out.push(Lexed { tok: Tok::Lit, start });
+        } else if matches!(c, '"' | '`' | '[') {
+            let close = if c == '[' { ']' } else { c };
+            let start = i;
+            i += 1;
+            let s = i;
+            while i < n && chars[i] != close {
+                i += 1;
+            }
+            let name: String = chars[s..i.min(n)].iter().collect();
+            i = (i + 1).min(n);
+            out.push(Lexed { tok: Tok::Word(name.to_lowercase()), start });
+        } else if c.is_ascii_digit() {
+            let start = i;
+            while i < n && (chars[i].is_ascii_alphanumeric() || chars[i] == '.') {
+                i += 1;
+            }
+            out.push(Lexed { tok: Tok::Lit, start });
+        } else if is_ident_char(c) {
+            let start = i;
+            while i < n && is_ident_char(chars[i]) {
+                i += 1;
+            }
+            let w: String = chars[start..i].iter().collect();
+            out.push(Lexed { tok: Tok::Word(w.to_lowercase()), start });
+        } else {
+            out.push(Lexed { tok: Tok::Punct(c), start: i });
+            i += 1;
+        }
+    }
+    out
+}
+
+/// 한 번만 쓰는 절 키워드 (같은 쿼리에 이미 있으면 다시 제안하지 않음)
+const ONCE: &[&str] = &["select", "from", "where", "group by", "having", "order by", "set", "values", "limit"];
+
+/// 그 자리 다음에 값(식)이 와야 하는 단어
+const VALUE_AFTER: &[&str] = &[
+    "select", "distinct", "from", "join", "on", "where", "and", "or", "not", "in", "like", "between", "is", "case", "when",
+    "then", "else", "by", "exists", "any", "all", "some", "escape", "having", "set", "values", "update", "into", "table",
+    "truncate", "return", "returning", "using",
+];
+
+/// sql 의 pos(입력 중인 단어의 시작, 문자 단위) 자리의 절 문맥
+fn analyze_clause(chars: &[char], pos: usize) -> ClauseInfo {
+    let toks = lex(chars);
+    // 커서를 감싸는 괄호 (닫히지 않은 가장 안쪽 `(`)
+    let mut stack: Vec<usize> = Vec::new();
+    for (i, t) in toks.iter().enumerate() {
+        if t.start >= pos {
+            break;
+        }
+        match t.tok {
+            Tok::Punct('(') => stack.push(i),
+            Tok::Punct(')') => {
+                stack.pop();
+            }
+            _ => {}
+        }
+    }
+    let open = stack.last().copied();
+    let group_start = open.map(|o| o + 1).unwrap_or(0);
+    // 같은 괄호 단계의 토큰 (중첩 괄호는 `(` `)` 만 남긴다)
+    let mut level: Vec<usize> = Vec::new();
+    let mut depth = 0usize;
+    for (i, t) in toks.iter().enumerate().skip(group_start) {
+        match t.tok {
+            Tok::Punct('(') => {
+                if depth == 0 {
+                    level.push(i);
+                }
+                depth += 1;
+            }
+            Tok::Punct(')') => {
+                if depth == 0 {
+                    break; // 이 괄호 단계의 끝
+                }
+                depth -= 1;
+                if depth == 0 {
+                    level.push(i);
+                }
+            }
+            _ if depth == 0 => level.push(i),
+            _ => {}
+        }
+    }
+    let word = |i: usize| match &toks[i].tok {
+        Tok::Word(w) => Some(w.as_str()),
+        _ => None,
+    };
+    // UNION/INTERSECT/EXCEPT/MINUS 로 나뉜 쿼리 중 커서가 있는 것
+    let is_set_op = |i: usize| matches!(word(i), Some("union" | "intersect" | "except" | "minus"));
+    let cur = level.iter().position(|&i| toks[i].start >= pos).unwrap_or(level.len());
+    let seg_start = level[..cur].iter().rposition(|&i| is_set_op(i)).map(|k| k + 1).unwrap_or(0);
+    let seg_end = level[cur..].iter().position(|&i| is_set_op(i)).map(|k| cur + k).unwrap_or(level.len());
+    let seg = &level[seg_start..seg_end];
+
+    // 절 키워드 (두 단어짜리 `group by` / `order by` 포함). 지금 입력 중인 단어(pos 에서 시작)는 빼고 본다
+    let clause_word = |k: usize| -> Option<&'static str> {
+        let i = seg[k];
+        let next = seg.get(k + 1).and_then(|&j| word(j));
+        Some(match word(i)? {
+            "select" => "select",
+            "from" => "from",
+            "where" => "where",
+            "having" => "having",
+            "set" => "set",
+            "values" => "values",
+            "limit" => "limit",
+            "group" if next == Some("by") => "group by",
+            "order" if next == Some("by") => "order by",
+            "join" => "join",
+            "on" => "on",
+            "into" => "into",
+            "update" => "update",
+            _ => return None,
+        })
+    };
+    let mut seen = HashSet::new();
+    for k in 0..seg.len() {
+        if toks[seg[k]].start == pos {
+            continue;
+        }
+        if let Some(w) = clause_word(k).filter(|w| ONCE.contains(w)) {
+            seen.insert(w);
+        }
+    }
+
+    // 커서 앞의 마지막 절 키워드와 마지막 토큰
+    let before: Vec<usize> = (0..seg.len()).filter(|&k| toks[seg[k]].start < pos).collect();
+    let last_clause = before.iter().rev().find_map(|&k| clause_word(k).map(|w| (k, w)));
+    let clause = match last_clause.map(|(_, w)| w) {
+        Some("select") => Clause::Select,
+        Some("from") => Clause::From,
+        Some("join") => Clause::Join,
+        Some("on") => Clause::On,
+        Some("where") => Clause::Where,
+        Some("group by") => Clause::GroupBy,
+        Some("having") => Clause::Having,
+        Some("order by") => Clause::OrderBy,
+        Some("update") => Clause::Update,
+        Some("set") => Clause::Set,
+        Some("into") => Clause::Into,
+        Some("values") => Clause::Values,
+        Some(_) => Clause::Other,
+        None => Clause::Start,
+    };
+    // 괄호 안 맨 앞: 괄호 앞 단어로 서브쿼리 자리인지 함수 호출/컬럼 목록인지 가른다
+    let opener = open.and_then(|o| o.checked_sub(1)).and_then(|p| word(p).map(String::from));
+    let paren_head = open.is_some() && before.is_empty();
+    let (clause, subquery_or_list) = if paren_head {
+        match opener.as_deref() {
+            // `EXISTS (` `FROM (` `JOIN (` `AS (`(CTE) `(` 만 있는 경우: 서브쿼리
+            Some("exists" | "from" | "join" | "as") | None => (Clause::Start, false),
+            Some("in") => (Clause::Other, true),
+            _ => (Clause::Other, false),
+        }
+    } else {
+        (clause, false)
+    };
+
+    let last = before.last().map(|&k| seg[k]);
+    let prev = before.len().checked_sub(2).map(|k| seg[before[k]]);
+    let (expects_value, after_as) = match last.map(|i| &toks[i].tok) {
+        None => (true, false),
+        Some(Tok::Word(w)) if w == "as" => (false, true),
+        Some(Tok::Word(w)) if w == "by" => (true, false),
+        Some(Tok::Word(w)) => (VALUE_AFTER.contains(&w.as_str()), false),
+        Some(Tok::Lit) => (false, false),
+        Some(Tok::Punct(')')) => (false, false),
+        // `SELECT *` / `a.*` / `, *` 의 * 는 컬럼 자리를 채운 것, 그 밖의 * 는 곱셈 연산자
+        Some(Tok::Punct('*')) => {
+            let star_column = match prev.map(|i| &toks[i].tok) {
+                Some(Tok::Word(w)) => w == "select" || w == "distinct",
+                Some(Tok::Punct(',' | '.')) | None => true,
+                _ => false,
+            };
+            (!star_column, false)
+        }
+        Some(Tok::Punct(_)) => (true, false),
+    };
+    let after_select = last.and_then(word) == Some("select");
+    ClauseInfo { clause, expects_value, after_as, after_select, subquery_or_list, seen }
+}
+
+/// 식이 끝난 뒤(다음 키워드 자리)에 올 수 있는 키워드 (나오는 순서대로)
+fn next_keywords(kind: DatabaseKind, clause: Clause) -> Vec<&'static str> {
+    let joins = ["JOIN", "LEFT JOIN", "RIGHT JOIN", "INNER JOIN", "FULL JOIN", "CROSS JOIN"];
+    let conditions = ["AND", "OR", "NOT", "IN", "LIKE", "BETWEEN", "IS NULL", "IS NOT NULL"];
+    let set_ops = ["UNION", "UNION ALL"];
+    let limit: &[&'static str] = match kind {
+        DatabaseKind::Postgres | DatabaseKind::Mysql | DatabaseKind::Sqlite => &["LIMIT", "OFFSET"],
+        DatabaseKind::Oracle => &["FETCH FIRST", "OFFSET"],
+        DatabaseKind::Mssql => &["OFFSET"],
+        _ => &["LIMIT"],
+    };
+    let mut v: Vec<&'static str> = Vec::new();
+    match clause {
+        Clause::Select => v.extend(["AS", "FROM"]),
+        Clause::From => {
+            v.extend(joins);
+            v.extend(["WHERE", "GROUP BY", "ORDER BY"]);
+            v.extend(set_ops);
+            v.extend(limit);
+        }
+        Clause::Join => {
+            v.extend(["ON", "USING"]);
+            v.extend(joins);
+            v.extend(["WHERE", "GROUP BY", "ORDER BY"]);
+        }
+        Clause::On => {
+            v.extend(conditions);
+            v.extend(joins);
+            v.extend(["WHERE", "GROUP BY", "ORDER BY"]);
+            v.extend(set_ops);
+            v.extend(limit);
+        }
+        Clause::Where => {
+            v.extend(conditions);
+            v.extend(["GROUP BY", "ORDER BY"]);
+            v.extend(set_ops);
+            v.extend(limit);
+        }
+        Clause::GroupBy => {
+            v.extend(["HAVING", "ORDER BY"]);
+            v.extend(set_ops);
+            v.extend(limit);
+        }
+        Clause::Having => {
+            v.extend(conditions);
+            v.extend(["ORDER BY"]);
+            v.extend(set_ops);
+            v.extend(limit);
+        }
+        Clause::OrderBy => {
+            v.extend(["ASC", "DESC", "NULLS FIRST", "NULLS LAST"]);
+            v.extend(limit);
+        }
+        Clause::Update => v.push("SET"),
+        Clause::Set => v.push("WHERE"),
+        Clause::Into => v.extend(["VALUES", "SELECT"]),
+        Clause::Values | Clause::Start | Clause::Other => {}
+    }
+    v
+}
+
+/// 문장(서브쿼리) 맨 앞에 오는 키워드
+const STATEMENT_KEYWORDS: &[&str] = &[
+    "SELECT", "INSERT INTO", "UPDATE", "DELETE FROM", "WITH", "MERGE INTO", "CREATE TABLE", "CREATE VIEW", "CREATE INDEX",
+    "ALTER TABLE", "DROP TABLE", "TRUNCATE TABLE", "COMMIT", "ROLLBACK",
+];
+
+/// 키워드 후보를 거른다: 같은 쿼리에 이미 있는 한 번만 쓰는 절, 그리고 이미 끝까지 친 단어와 똑같은 키워드는 빼고 접두사로 고른다
+fn keyword_suggestions(words: &[&'static str], prefix: &str, seen: &HashSet<&'static str>, rank: u8) -> Vec<Suggestion> {
+    words
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| !seen.contains(w.to_lowercase().as_str()))
+        .filter(|(_, w)| !eq(w, prefix))
+        .filter_map(|(idx, w)| {
+            // 키워드는 밑줄을 뺀 중간 일치(이름 검색용)는 쓰지 않는다
+            let m = matches_prefix(w, prefix).filter(|m| *m < 3)?;
+            Some(Suggestion {
+                label: (*w).to_string(),
+                kind: CompletionKind::Keyword,
+                detail: Some("SQL Keyword".to_string()),
+                insert_text: None,
+                sort: format!("{rank}{m}{idx:03}"),
+            })
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------- 후보 생성
 
 fn eq(a: &str, b: &str) -> bool {
@@ -222,6 +581,9 @@ fn matches_prefix(label: &str, prefix: &str) -> Option<u8> {
         Some(1)
     } else if p.len() >= 2 && l.contains(&p) {
         Some(2)
+    } else if squash(&p).chars().count() >= 2 && squash(&l).contains(&squash(&p)) {
+        // 밑줄을 빼고 중간부터 일치: `abch` 로 `TB_SOM_ABC_HISTORY` 를 찾는다
+        Some(3)
     } else {
         None
     }
@@ -415,6 +777,8 @@ impl<'a> Context<'a> {
 pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Suggestion> {
     let cur = analyze_cursor(sql, offset);
     let refs = extract_refs(sql);
+    let chars: Vec<char> = sql.chars().collect();
+    let info = analyze_clause(&chars, offset.min(chars.len()).saturating_sub(cur.prefix.chars().count()));
     let mut out: Vec<Suggestion> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     let mut push = |s: Suggestion, out: &mut Vec<Suggestion>| {
@@ -502,7 +866,10 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
             // 4) 참조되지 않은 테이블명을 직접 한정자로 쓴 경우
             columns_of(ctx.find_tables(None, q), 0, false, &mut out, &mut push);
         }
+    } else if info.after_as {
+        // `AS` 뒤: 별칭 이름을 짓는 자리
     } else if is_table_context(&cur.before_prefix) {
+        // 테이블 자리 (FROM / JOIN / UPDATE / INTO / TABLE 뒤): 테이블·뷰·시노님·스키마만 (키워드 없음)
         for (schema, entry) in ctx.schemas.iter() {
             for t in &entry.tables {
                 if let Some(m) = matches_prefix(&t.name, &cur.prefix) {
@@ -532,32 +899,50 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                 }
             }
         }
+    } else if !info.expects_value && !matches!(info.clause, Clause::Start | Clause::Other) {
+        // 식이 끝난 뒤: 그 절 다음에 올 키워드만. 스페이스만 친 자리에서는 띄우지 않는다 (글자를 칠 때 제안)
+        if !cur.prefix.is_empty() {
+            for s in keyword_suggestions(&next_keywords(ctx.kind, info.clause), &cur.prefix, &info.seen, 0) {
+                push(s, &mut out);
+            }
+        }
     } else {
-        // 컬럼 문맥: 참조된 테이블의 컬럼 → 테이블 → 키워드
+        // 값 자리: 절에 맞춰 컬럼 → 별칭 → 오브젝트 → 함수/키워드
+        let clause = info.clause;
+        let columns_here = !matches!(clause, Clause::Start | Clause::Values);
         let mut matched: Vec<(&str, &CachedTable)> = Vec::new();
         for r in &refs {
             matched.extend(ctx.find_tables(r.schema.as_deref(), &r.table));
         }
-        columns_of(matched, 0, true, &mut out, &mut push);
+        if columns_here {
+            columns_of(matched, 0, true, &mut out, &mut push);
+            // 참조한 테이블을 아직 모르면(FROM 전) 글자를 친 뒤 캐시된 모든 테이블의 컬럼에서 고른다
+            if refs.is_empty() && !cur.prefix.is_empty() {
+                let all: Vec<(&str, &CachedTable)> = ctx.schemas.iter().flat_map(|(s, e)| e.tables.iter().map(move |t| (s.as_str(), t))).collect();
+                columns_of(all, 1, true, &mut out, &mut push);
+            }
+        }
 
         // 별칭 (예: `e` → `e.`)
-        for r in &refs {
-            if let Some(a) = &r.alias {
-                if let Some(m) = matches_prefix(a, &cur.prefix) {
-                    push(
-                        Suggestion {
-                            label: a.clone(),
-                            kind: CompletionKind::Schema,
-                            detail: Some(format!("alias · {}", r.table)),
-                            insert_text: Some(format!("{a}.")),
-                            sort: format!("1{m}{}", a.to_lowercase()),
-                        },
-                        &mut out,
-                    );
+        if columns_here && clause != Clause::Set {
+            for r in &refs {
+                if let Some(a) = &r.alias {
+                    if let Some(m) = matches_prefix(a, &cur.prefix) {
+                        push(
+                            Suggestion {
+                                label: a.clone(),
+                                kind: CompletionKind::Schema,
+                                detail: Some(format!("alias · {}", r.table)),
+                                insert_text: Some(format!("{a}.")),
+                                sort: format!("1{m}{}", a.to_lowercase()),
+                            },
+                            &mut out,
+                        );
+                    }
                 }
             }
         }
-        if !cur.prefix.is_empty() {
+        if !cur.prefix.is_empty() && !matches!(clause, Clause::Set | Clause::GroupBy | Clause::OrderBy) {
             for (schema, entry) in ctx.schemas.iter() {
                 for t in &entry.tables {
                     if let Some(m) = matches_prefix(&t.name, &cur.prefix) {
@@ -585,23 +970,35 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                 push(s, &mut out);
             }
         }
-    }
 
-    // 키워드/함수 (한정자 뒤에서는 제외)
-    if cur.qualifier.is_none() {
-        for k in &ctx.keywords {
-            if let Some(m) = matches_prefix(&k.label, &cur.prefix) {
-                push(
-                    Suggestion {
-                        label: k.label.clone(),
-                        kind: k.kind,
-                        detail: k.detail.clone(),
-                        insert_text: k.insert_text.clone(),
-                        sort: format!("3{m}{}", k.label.to_lowercase()),
-                    },
-                    &mut out,
-                );
+        // 기본 함수 (문장 맨 앞 제외)
+        if clause != Clause::Start {
+            for k in ctx.keywords.iter().filter(|k| k.kind == CompletionKind::Function) {
+                if let Some(m) = matches_prefix(&k.label, &cur.prefix) {
+                    push(
+                        Suggestion {
+                            label: k.label.clone(),
+                            kind: k.kind,
+                            detail: k.detail.clone(),
+                            insert_text: k.insert_text.clone(),
+                            sort: format!("3{m}{}", k.label.to_lowercase()),
+                        },
+                        &mut out,
+                    );
+                }
             }
+        }
+        // 그 자리에 맞는 키워드
+        let words: Vec<&'static str> = match clause {
+            Clause::Start => STATEMENT_KEYWORDS.to_vec(),
+            Clause::Select if info.after_select => vec!["DISTINCT", "CASE"],
+            Clause::Select | Clause::GroupBy | Clause::OrderBy | Clause::Set | Clause::Values => vec!["CASE"],
+            Clause::Where | Clause::On | Clause::Having => vec!["NOT", "EXISTS", "CASE", "NULL"],
+            Clause::Other if info.subquery_or_list => vec!["SELECT"],
+            _ => vec![],
+        };
+        for s in keyword_suggestions(&words, &cur.prefix, &info.seen, 3) {
+            push(s, &mut out);
         }
     }
 
@@ -804,10 +1201,12 @@ mod tests {
     }
 
     fn kw() -> Vec<CompletionItem> {
-        ["SELECT", "FROM", "WHERE"]
+        let mut v: Vec<CompletionItem> = ["SELECT", "FROM", "WHERE"]
             .iter()
             .map(|k| CompletionItem { label: k.to_string(), kind: CompletionKind::Keyword, detail: None, insert_text: None })
-            .collect()
+            .collect();
+        v.push(CompletionItem { label: "COUNT".into(), kind: CompletionKind::Function, detail: None, insert_text: Some("COUNT($0)".into()) });
+        v
     }
 
     fn run(sql_with_cursor: &str) -> Vec<Suggestion> {
@@ -829,7 +1228,15 @@ mod tests {
         assert_eq!(matches_prefix("TB_ABC_DEF", "tba"), Some(1));
         assert_eq!(matches_prefix("TB_ABC_DEF", "TB_ABC"), Some(0));
         assert_eq!(matches_prefix("TB_ABC_DEF", "TBX"), None);
+        // 중간부터: 그대로 포함하면 2, 밑줄을 빼고 포함하면 3 (앞부분 일치보다 아래)
+        assert_eq!(matches_prefix("TB_SOM_ABC_HISTORY", "abc_h"), Some(2));
+        assert_eq!(matches_prefix("TB_SOM_ABC_HISTORY", "abch"), Some(3));
+        assert_eq!(matches_prefix("TB_SOM_ABC_HISTORY", "abcx"), None);
+        assert_eq!(matches_prefix("TB_SOM_ABC_HISTORY", "h"), None);
         assert_eq!(labels(&run("SELECT * FROM sampleemp|")), vec!["SAMPLE_EMP"]);
+        // 이름 중간부터, 밑줄을 건너뛰어도 테이블/컬럼을 찾는다
+        assert_eq!(labels(&run("SELECT * FROM leemp|")), vec!["SAMPLE_EMP"]);
+        assert_eq!(run("SELECT pname| FROM sample_emp")[0].label, "EMP_NAME");
     }
 
     #[test]
@@ -923,6 +1330,78 @@ mod tests {
         assert_eq!(staff.detail.as_deref(), Some("SYNONYM · HR.EMPLOYEES"));
         let r = run("SELECT s.| FROM staff s");
         assert_eq!(labels(&r), vec!["EMPLOYEE_ID"]);
+    }
+
+    fn has(r: &[Suggestion], label: &str) -> bool {
+        r.iter().any(|s| s.label == label)
+    }
+
+    #[test]
+    fn clause_keywords_follow_the_clause() {
+        // 절이 끝난 뒤 스페이스만 쳤으면 띄우지 않는다
+        assert!(run("SELECT * FROM sample_emp |").is_empty());
+        assert!(run("SELECT * FROM sample_emp WHERE emp_id = 1 |").is_empty());
+        // 글자를 치면 그 절 다음에 올 키워드
+        let r = run("SELECT * FROM sample_emp w|");
+        assert_eq!(r[0].label, "WHERE");
+        assert!(!has(&r, "FROM") && !has(&r, "SELECT"));
+        let r = run("SELECT * FROM sample_emp e JOIN sample_dept d o|");
+        assert_eq!(r[0].label, "ON");
+        let r = run("SELECT * FROM sample_emp WHERE emp_id = 1 o|");
+        assert_eq!(labels(&r), vec!["OR", "ORDER BY", "OFFSET"]);
+        let r = run("SELECT dept_id FROM sample_emp GROUP BY dept_id h|");
+        assert_eq!(labels(&r), vec!["HAVING"]);
+        let r = run("SELECT * FROM sample_emp ORDER BY emp_id d|");
+        assert_eq!(labels(&r), vec!["DESC"]);
+        let r = run("UPDATE sample_emp s|");
+        assert_eq!(labels(&r), vec!["SET"]);
+    }
+
+    #[test]
+    fn typed_or_existing_clause_keywords_are_not_offered_again() {
+        // 끝까지 친 키워드와 똑같은 제안은 없다
+        assert!(!has(&run("SELECT * from|"), "FROM"));
+        assert!(!has(&run("SELECT * FROM sample_emp where|"), "WHERE"));
+        // 같은 쿼리에 이미 있는 절 (커서 뒤에 있어도)
+        let r = run("SELECT * FROM sample_emp WHERE emp_id = 1 AND dept_id = 2 |ORDER BY 1");
+        assert!(r.is_empty());
+        let r = run("SELECT * FROM sample_emp WHERE emp_id = 1 or| ORDER BY 1");
+        assert!(!has(&r, "ORDER BY") && !has(&r, "OR"));
+        let r = run("SELECT * FROM sample_emp WHERE emp_id = 1 o| ORDER BY 1");
+        assert_eq!(labels(&r), vec!["OR", "OFFSET"]);
+        // 서브쿼리는 따로 센다
+        let r = run("SELECT * FROM sample_emp WHERE dept_id IN (SELECT dept_id FROM sample_dept w|)");
+        assert_eq!(r[0].label, "WHERE");
+        // UNION 뒤 쿼리도 따로
+        let r = run("SELECT emp_id FROM sample_emp UNION SELECT dept_id f|");
+        assert!(has(&r, "FROM"));
+    }
+
+    #[test]
+    fn value_slots_get_columns_functions_and_fitting_keywords() {
+        // SELECT 바로 뒤: 참조 테이블 컬럼, DISTINCT, 함수. FROM/WHERE 같은 절 키워드는 없다
+        let r = run("SELECT | FROM sample_emp WHERE emp_id = 1");
+        assert_eq!(r[0].label, "DEPT_ID");
+        assert!(has(&r, "DISTINCT") && has(&r, "COUNT"));
+        assert!(!has(&r, "FROM") && !has(&r, "WHERE") && !has(&r, "SELECT"));
+        // 조건 자리: 컬럼 + NOT/EXISTS
+        let r = run("SELECT * FROM sample_emp WHERE emp_id = 1 AND |");
+        assert_eq!(r[0].label, "DEPT_ID");
+        assert!(has(&r, "EXISTS") && !has(&r, "WHERE"));
+        // UPDATE ... SET: 그 테이블의 컬럼
+        let r = run("UPDATE sample_emp SET |");
+        assert_eq!(labels(&r)[..3], ["DEPT_ID", "EMP_ID", "EMP_NAME"]);
+        // FROM 앞이라 참조 테이블을 모르면 글자를 친 뒤 캐시된 컬럼에서
+        let r = run("SELECT emp_n|");
+        assert!(r.iter().any(|s| s.label == "EMP_NAME" && s.kind == CompletionKind::Column));
+        assert!(!run("SELECT |").iter().any(|s| s.kind == CompletionKind::Column));
+        // 테이블 자리에는 키워드가 없다
+        assert!(run("SELECT * FROM |").iter().all(|s| s.kind != CompletionKind::Keyword));
+        // AS 뒤(별칭 이름)는 제안하지 않는다
+        assert!(run("SELECT emp_id AS |").is_empty());
+        // 문장 맨 앞과 서브쿼리 맨 앞
+        assert!(has(&run("sel|"), "SELECT"));
+        assert!(has(&run("SELECT * FROM sample_emp WHERE EXISTS (|"), "SELECT"));
     }
 
     #[test]

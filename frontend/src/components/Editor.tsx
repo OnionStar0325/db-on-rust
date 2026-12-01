@@ -486,7 +486,9 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
         const kindNow = connectionUrlRef.current ? dbKindFromUrl(connectionUrlRef.current) : 'custom';
         const stmt = statementAtOffset(full, cursor, splitOptionsFor(kindNow));
         const inside = stmt && cursor >= stmt.start && cursor <= stmt.end + 1;
-        const sql = inside ? stmt!.text : full;
+        // 문장 텍스트는 끝 공백이 잘려 있다: 커서까지 친 공백을 붙여 보낸다
+        // (`FROM ` 에서 공백이 빠지면 서버가 `FROM` 을 입력 중인 단어로 보고 FROM 을 다시 제안한다)
+        const sql = inside ? full.slice(stmt!.start, Math.max(stmt!.end, cursor)) : full;
         const relative = inside ? cursor - stmt!.start : cursor;
         // 서버는 유니코드 문자 단위 오프셋을 쓴다 (UTF-16 코드 유닛 → 문자 수)
         const offset = Array.from(sql.slice(0, relative)).length;
@@ -505,10 +507,10 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
           const items: { label: string; kind: string; detail?: string; insert_text?: string; sort: string }[] = await res.json();
 
           return {
-            // 서버가 상한에서 잘랐으면 목록이 불완전하다. Monaco 는 완전한 목록이면 이어서 친 글자로
-            // 받아 둔 목록만 거르므로(`FROM ` 에서 받은 앞쪽 300개 중 `t` 와 비슷한 프로시저만 남는 버그),
-            // 잘렸을 때는 글자를 칠 때마다 서버에 다시 묻게 한다
-            incomplete: items.length >= COMPLETION_LIMIT,
+            // 글자를 칠 때마다 서버에 다시 묻는다. Monaco 는 완전한 목록이면 이어서 친 글자로 받아 둔 목록만 거르므로
+            // (1) 상한에서 잘린 목록이면 `FROM ` 에서 받은 앞쪽 300개 중 `t` 와 비슷한 것만 남고
+            // (2) 서버가 문맥으로 거른 결과(끝까지 친 `from` 과 똑같은 FROM, 이미 있는 절 키워드는 빼기)가 반영되지 않는다
+            incomplete: true,
             suggestions: items.map((item) => {
               // 함수/프로시저는 파라미터 자리(`${1:P_ID}`)가 있는 스니펫
               const isFunction = item.kind === 'Function' || item.kind === 'Procedure';

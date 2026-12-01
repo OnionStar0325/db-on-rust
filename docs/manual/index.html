@@ -418,7 +418,16 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
   <figcaption>그림 7. 스키마 캐시 기반 자동 완성 (별칭 <code>o.</code> 뒤 컬럼)</figcaption>
 </figure>
 <ul>
-  <li>입력 중이나 <kbd>Ctrl+Space</kbd> 로 테이블·뷰·컬럼·스키마·함수·시퀀스·키워드를 추천합니다. 밑줄을 빼고 쳐도 찾습니다 (<code>tbabc</code> → <code>TB_ABC_DEF</code>).</li>
+  <li>입력 중이나 <kbd>Ctrl+Space</kbd> 로 테이블·뷰·컬럼·스키마·함수·시퀀스·키워드를 추천합니다. 밑줄을 빼고 쳐도, 이름 중간부터 쳐도 찾습니다 (<code>tbabc</code> → <code>TB_ABC_DEF</code>, <code>abch</code> → <code>TB_SOM_ABC_HISTORY</code>). 앞부분이 맞는 이름이 먼저 나옵니다.</li>
+  <li><b>절에 맞춘 추천</b>: 커서가 있는 절에 맞는 것만 추천합니다.
+    <ul>
+      <li><code>SELECT</code> 뒤: 참조한 테이블의 컬럼, 별칭, 함수, <code>DISTINCT</code>·<code>CASE</code>. 아직 <code>FROM</code> 이 없으면 글자를 친 뒤 캐시된 모든 테이블의 컬럼에서 고릅니다.</li>
+      <li><code>FROM</code>·<code>JOIN</code>·<code>UPDATE</code>·<code>INTO</code> 뒤: 테이블·뷰·시노님·스키마만.</li>
+      <li><code>WHERE</code>·<code>ON</code>·<code>HAVING</code>·<code>AND</code>·<code>OR</code> 뒤: 컬럼, 별칭, 함수와 <code>NOT</code>·<code>EXISTS</code> 등. <code>GROUP BY</code>·<code>ORDER BY</code>·<code>SET</code> 뒤: 컬럼.</li>
+      <li>식이나 테이블 이름을 다 쓴 뒤에는 스페이스만으로는 창을 띄우지 않고, 글자를 치면 그 절 다음에 올 키워드(<code>WHERE</code>, <code>JOIN</code>, <code>AND</code>, <code>ORDER BY</code>, <code>ASC</code> 등)를 추천합니다.</li>
+      <li>같은 쿼리에 이미 있는 <code>FROM</code>·<code>WHERE</code>·<code>GROUP BY</code>·<code>HAVING</code>·<code>ORDER BY</code> 와, 끝까지 친 키워드와 똑같은 키워드는 추천하지 않습니다. 서브쿼리와 <code>UNION</code> 뒤 쿼리는 따로 봅니다.</li>
+    </ul>
+  </li>
   <li><b>자주 고른 항목 우선</b>: 자동 완성에서 고른 항목은 접속마다 가중치(고른 횟수, 30일마다 절반으로 감소)가 쌓여 다음 추천에서 같은 종류 안의 위쪽에 나옵니다. 문맥 순서(컬럼 → 테이블 → 키워드)는 바뀌지 않습니다. 가중치는 스키마 캐시와 함께 저장되고 캐시를 삭제하면 함께 지워집니다.</li>
   <li>추천 창은 긴 컬럼명과 타입이 보이도록 에디터 폭의 50% 까지 넓어집니다. 창 가장자리를 끌어 바꾼 크기는 그대로 유지됩니다.</li>
   <li><b>시퀀스</b>: 컬럼 자리(SELECT 목록, VALUES 등)에서 시퀀스 이름을 추천하고 증가값을 함께 보여 줍니다. <code>FROM</code> 뒤에서는 추천하지 않습니다. Oracle 은 <code>시퀀스.</code> 뒤에 <code>NEXTVAL</code> / <code>CURRVAL</code> 을 추천합니다.</li>
