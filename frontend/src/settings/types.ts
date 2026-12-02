@@ -45,7 +45,11 @@ export type ActionId =
   | 'unselectOccurrence'
   | 'closeTabAlt'
   | 'quickDefinition'
-  | 'nextError';
+  | 'nextError'
+  | 'expandSelection'
+  | 'shrinkSelection'
+  | 'expandSelectionAlt'
+  | 'shrinkSelectionAlt';
 
 export type Keymap = Record<ActionId, string>;
 

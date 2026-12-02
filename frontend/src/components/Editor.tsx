@@ -11,6 +11,7 @@ import { toMonacoSnippet } from '../settings/liveTemplate';
 import { registerSqlLanguage, SQL_LANGUAGE_ID } from './sqlLanguage';
 import { splitOptionsFor, statementAtOffset } from '../utils/sqlStatements';
 import { nameOccurrences, nextOccurrence } from '../utils/sqlOccurrences';
+import { expandSelection } from '../utils/sqlExpandSelection';
 import { postJson } from '../utils/api';
 import { limitSuggestWidth, SUGGEST_MAX_WIDTH_RATIO } from '../utils/suggestWidth';
 import { AliasDef, findAliases, nameAt, resolveAlias } from '../utils/sqlAliases';
@@ -125,6 +126,8 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
   onChangeRef.current = onChange;
   // Ctrl+Q 로 정의 hover 를 연 위치 (hover 제공자가 이 위치의 요청만 정의 보기로 처리한다)
   const quickDefinitionAt = useRef<{ lineNumber: number; column: number } | null>(null);
+  /** 선택 영역 넓히기 단계 (좁히기에서 되돌린다) */
+  const expandStack = useRef<{ start: number; end: number }[]>([]);
   // 바깥 교체(doc.rev)를 반영하는 중에는 onChange 를 상위로 올리지 않는다
   const applyingExternal = useRef(false);
 
@@ -353,6 +356,42 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
     // 앱 단축키와 겹치는 Monaco 기본 단축키는 해제한다 (앱 동작만 실행되도록)
     releaseConflictingMonacoKeys(monaco, editor, settings.keymap);
 
+    // 넓혀 온 선택 단계 (문서 오프셋). 맨 위가 지금 선택과 다르면(다른 곳을 선택함) 새로 시작한다
+    const toRange = (s: any) => {
+      const model = editor.getModel();
+      return { start: model.getOffsetAt(s.getStartPosition()), end: model.getOffsetAt(s.getEndPosition()) };
+    };
+    const applyRange = (r: { start: number; end: number }) => {
+      const model = editor.getModel();
+      const a = model.getPositionAt(r.start);
+      const b = model.getPositionAt(r.end);
+      const sel = new monaco.Selection(a.lineNumber, a.column, b.lineNumber, b.column);
+      editor.setSelection(sel);
+      editor.revealRangeInCenterIfOutsideViewport(sel);
+    };
+    const sameRange = (x?: { start: number; end: number }, y?: { start: number; end: number }) => !!x && !!y && x.start === y.start && x.end === y.end;
+    const growSelection = () => {
+      const model = editor.getModel();
+      const sel = editor.getSelection();
+      if (!model || !sel) return;
+      const cur = toRange(sel);
+      const stack = expandStack.current;
+      if (!sameRange(stack[stack.length - 1], cur)) expandStack.current = [cur];
+      const kind = connectionUrlRef.current ? dbKindFromUrl(connectionUrlRef.current) : 'custom';
+      const next = expandSelection(model.getValue(), cur, splitOptionsFor(kind));
+      if (!next) return;
+      expandStack.current.push(next);
+      applyRange(next);
+    };
+    const shrinkSelection = () => {
+      const sel = editor.getSelection();
+      if (!sel) return;
+      const stack = expandStack.current;
+      if (stack.length < 2 || !sameRange(stack[stack.length - 1], toRange(sel))) return;
+      stack.pop();
+      applyRange(stack[stack.length - 1]);
+    };
+
     const builtin: Partial<Record<ActionId, () => void>> = {
       duplicateLine: () => editor.trigger('keymap', 'editor.action.copyLinesDownAction', null),
       deleteLine: () => editor.trigger('keymap', 'editor.action.deleteLines', null),
@@ -362,6 +401,11 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
         quickDefinitionAt.current = editor.getPosition();
         editor.trigger('keymap', 'editor.action.showHover', { focus: false });
       },
+      // 선택 영역 넓히기/좁히기 (SQL 구조 단위). 좁히기는 넓혀 온 단계를 되돌린다
+      expandSelection: () => growSelection(),
+      expandSelectionAlt: () => growSelection(),
+      shrinkSelection: () => shrinkSelection(),
+      shrinkSelectionAlt: () => shrinkSelection(),
       // 다음 오류(구문/스키마 검사의 빨간 구불선) 위치로 커서를 옮기고 설명을 띄운다. 마지막 오류 다음은 첫 오류로 돌아간다
       nextError: () => {
         const model = editor.getModel();

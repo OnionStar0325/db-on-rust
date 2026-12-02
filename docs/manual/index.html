@@ -446,7 +446,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
   <figcaption>그림 9. 시퀀스 추천. 테이블·뷰와 함께 나오고 증가값을 보여 줍니다.</figcaption>
 </figure>
 <p><b>글꼴</b>: 설정 &gt; 에디터 &gt; 에디터 글꼴에서 글꼴·크기·줄 높이·굵기·합자를 바꿉니다 (미리보기 있음). 에디터에 포커스가 있을 때 <kbd>Ctrl</kbd>+마우스 휠을 위로 굴리면 글꼴이 커지고 아래로 굴리면 작아집니다 (8~40px, 바꾼 크기는 저장되고 모든 에디터 창에 적용). 이 기능은 같은 화면에서 끌 수 있습니다.</p>
-<p>편집 단축키: <kbd>Ctrl+D</kbd> 줄 복제, <kbd>Ctrl+Y</kbd> 줄 삭제, <kbd>Alt+J</kbd> 다음 같은 항목을 선택에 추가, <kbd>Alt+Shift+J</kbd> 마지막에 추가한 선택 빼기, <kbd>Ctrl+Shift+I</kbd> 컬럼(세로) 선택 모드. <kbd>F2</kbd> 는 커서 다음의 오류(빨간 구불선) 위치로 옮기고 설명을 띄웁니다. 계속 누르면 다음 오류로, 마지막 다음은 처음 오류로 돌아갑니다. 앱 단축키와 겹치는 Monaco 기본 단축키는 해제되어 앱 동작만 실행됩니다 (다시 실행은 <kbd>Ctrl+Shift+Z</kbd>).</p>
+<p>편집 단축키: <kbd>Ctrl+D</kbd> 줄 복제, <kbd>Ctrl+Y</kbd> 줄 삭제, <kbd>Alt+J</kbd> 다음 같은 항목을 선택에 추가, <kbd>Alt+Shift+J</kbd> 마지막에 추가한 선택 빼기, <kbd>Ctrl+Shift+I</kbd> 컬럼(세로) 선택 모드. <kbd>F2</kbd> 는 커서 다음의 오류(빨간 구불선) 위치로 옮기고 설명을 띄웁니다. 계속 누르면 다음 오류로, 마지막 다음은 처음 오류로 돌아갑니다. <kbd>Ctrl+W</kbd> 는 선택 영역을 SQL 구조 단위로 넓힙니다: 단어(문자열은 따옴표 안 → 따옴표 포함) → 한정 이름(<code>A.COL</code>) → 목록 항목·조건(<code>b + c AS x</code>, <code>x = 1</code>) → 괄호 안 → 괄호 포함 → 절(<code>WHERE …</code>) → 문장 → 문서 전체. <kbd>Ctrl+Shift+W</kbd> 는 넓힌 단계를 하나씩 되돌립니다. 웹 빌드에서는 브라우저가 <kbd>Ctrl+W</kbd> 를 탭 닫기로 먼저 처리하므로 <kbd>Alt+Shift+↑</kbd> / <kbd>Alt+Shift+↓</kbd> 를 씁니다 (두 키 모두 동작). 앱 단축키와 겹치는 Monaco 기본 단축키는 해제되어 앱 동작만 실행됩니다 (다시 실행은 <kbd>Ctrl+Shift+Z</kbd>).</p>
 <p>같은 이름 하이라이트: 커서가 이름 안에 있거나 이름 하나 전체를 고르면, 커서가 있는 문장에서 같은 것을 가리키는 이름을 표시합니다. <kbd>Alt+J</kbd>도 같은 기준으로 다음 항목을 고릅니다.</p>
 <ul>
   <li>별칭(<code>FROM EMP A</code> 의 <code>A</code>, <code>A.DEPT_ID</code> 의 <code>A</code>): 같은 이름의 별칭 정의와 <code>A.</code> 한정자만. 컬럼 별칭(<code>AS A</code>), 컬럼명, 문자열 속 <code>A</code> 는 표시하지 않습니다. 별칭이 없는 테이블은 테이블 이름이 별칭입니다.</li>
@@ -743,6 +743,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 <!-- ============================================================ 12 -->
 <h2 id="keys">12. 단축키</h2>
 <p>아래는 기본값입니다. 설정 &gt; 키맵에서 바꿀 수 있는 동작은 ⚙ 로 표시했습니다.</p>
+<p>앱 화면에서는 브라우저 단축키(<kbd>Ctrl+P</kbd> 인쇄, <kbd>Ctrl+S</kbd> 저장, <kbd>Ctrl+O</kbd>, <kbd>Ctrl+F</kbd> 찾기, <kbd>Ctrl+H</kbd>, <kbd>Ctrl+J</kbd>, <kbd>F3</kbd>, <kbd>F7</kbd> 등)가 동작하지 않습니다. 입력란과 에디터 밖에서는 <kbd>Ctrl+A</kbd> 가 페이지 전체를 선택하지 않습니다. 새로고침(<kbd>F5</kbd>), 개발자 도구(<kbd>F12</kbd>), 화면 확대/축소(<kbd>Ctrl</kbd> + <kbd>+</kbd>/<kbd>-</kbd>/<kbd>0</kbd>)는 그대로입니다.</p>
 <div class="table-wrap"><table>
   <thead><tr><th>동작</th><th>키</th><th></th></tr></thead>
   <tbody>
@@ -753,6 +754,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
     <tr><td>줄 복제 / 줄 삭제</td><td><kbd>Ctrl+D</kbd> / <kbd>Ctrl+Y</kbd></td><td>⚙</td></tr>
     <tr><td>다음 항목 선택 추가 / 마지막 선택 빼기</td><td><kbd>Alt+J</kbd> / <kbd>Alt+Shift+J</kbd></td><td>⚙</td></tr>
     <tr><td>다음 오류 위치로 이동 (반복하면 순환)</td><td><kbd>F2</kbd></td><td>⚙</td></tr>
+    <tr><td>선택 영역 넓히기 / 좁히기</td><td><kbd>Ctrl+W</kbd> / <kbd>Ctrl+Shift+W</kbd> (웹: <kbd>Alt+Shift+↑</kbd> / <kbd>Alt+Shift+↓</kbd>)</td><td>⚙</td></tr>
     <tr><td>컬럼 선택 모드</td><td><kbd>Ctrl+Shift+I</kbd></td><td>⚙</td></tr>
     <tr><td>설정</td><td><kbd>Ctrl+Alt+S</kbd></td><td>⚙</td></tr>
     <tr><td>탭 전환 / 접속 전환 / 실행 기록</td><td><kbd>Ctrl+E</kbd> / <kbd>Ctrl+Shift+E</kbd> / <kbd>Ctrl+Alt+H</kbd></td><td>⚙</td></tr>

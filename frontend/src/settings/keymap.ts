@@ -21,6 +21,10 @@ export const ACTION_IDS: ActionId[] = [
   'closeTabAlt',
   'quickDefinition',
   'nextError',
+  'expandSelection',
+  'shrinkSelection',
+  'expandSelectionAlt',
+  'shrinkSelectionAlt',
 ];
 
 const NAMED: Record<string, string> = {

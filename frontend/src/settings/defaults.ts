@@ -56,6 +56,12 @@ export const DEFAULT_KEYMAP: Keymap = {
   quickDefinition: 'Ctrl+Q',
   // 다음 오류 위치로 이동 (반복해서 누르면 순환)
   nextError: 'F2',
+  // 선택 영역 넓히기/좁히기 (단어 → 한정 이름 → 항목/조건 → 괄호 → 절 → 문장 → 전체).
+  // 웹 빌드는 Ctrl+W 를 브라우저가 탭 닫기로 먼저 처리하므로 보조 키를 함께 둔다
+  expandSelection: 'Ctrl+W',
+  shrinkSelection: 'Ctrl+Shift+W',
+  expandSelectionAlt: 'Alt+Shift+Up',
+  shrinkSelectionAlt: 'Alt+Shift+Down',
 };
 
 const tpl = (abbr: string, description: string, text: string): LiveTemplate => ({
