@@ -26,6 +26,7 @@ import { TabState, loadInitialTabs } from './tabs/tabs';
 import { useStableCallback } from './utils/useStableCallback';
 import { onBeforeFlush } from './utils/clientState';
 import { useBlockBrowserContextMenu } from './components/ContextMenu';
+import { blockBrowserKeys } from './utils/browserKeys';
 import { postJson } from './utils/api';
 import { dbKindFromUrl } from './utils/dbKind';
 import { DEFAULT_SQL, NO_KEYS, RunMode, firstLine, txModeOf } from './app/helpers';
@@ -49,6 +50,8 @@ import { PaneLayout, PaneLeaf, reconcileLayout, resizeSplit, singlePaneLayout } 
 export default function App() {
   const { t } = useI18n();
   useBlockBrowserContextMenu();
+  // 브라우저 기본 단축키(Ctrl+P 인쇄, Ctrl+S 저장, 화면 밖 Ctrl+A 전체 선택 등)가 앱 화면에 끼어들지 않게 한다
+  useEffect(() => blockBrowserKeys(), []);
   const { settings, setExec } = useSettings();
   const message = useMessage();
   const initialTabs = useRef(loadInitialTabs(DEFAULT_SQL)).current;
