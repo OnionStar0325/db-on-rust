@@ -449,25 +449,29 @@ export const ResultGrid = React.memo(function ResultGrid({
   useLayoutEffect(() => {
     if (revealPending.current && revealActiveCell()) revealPending.current = false;
   });
+  // 선택 셀이 바뀌면 컬럼·행 위치를 계산해 스크롤한다 (scrollIntoView 를 쓰지 않는다: 가상 스크롤로 다시 그려지는 동안
+  // 브라우저가 잰 셀 위치에 기대면, 방향키를 누르고 있을 때 마지막 셀이 화면 밖에 남는 경우가 있다).
+  //  - 화면의 마지막 컬럼에서 오른쪽으로 가면 새 컬럼 전체가 보이게 오른쪽 끝에 맞춘다
+  //  - 화면의 첫 컬럼에서 왼쪽으로 가면 새 컬럼 전체가 보이게 왼쪽 끝에 맞춘다 (첫 컬럼이면 행 번호까지)
+  //  - 컬럼이 화면보다 넓으면 컬럼의 왼쪽 끝을 맞춘다
   useEffect(() => {
     const el = containerRef.current;
     revealPending.current = false;
     if (!active || !el) return;
-    if (revealActiveCell()) return;
     const pos = view.indexOf(active.row);
     if (pos >= 0) {
-      revealPending.current = true;
       // 행 영역은 고정 헤더 바로 아래부터 시작하므로 행 위치 = pos * rowHeight (scrollTop 기준)
       const top = pos * rowHeight;
       const bodyHeight = el.clientHeight - (headRef.current?.offsetHeight ?? 0);
       if (top < el.scrollTop) el.scrollTop = top;
       else if (top + rowHeight > el.scrollTop + bodyHeight) el.scrollTop = top + rowHeight - bodyHeight;
     }
-    let left = ROWNUM_WIDTH;
-    for (let i = 0; i < active.col; i++) left += widthOf(i);
-    const right = left + widthOf(active.col);
-    if (left < el.scrollLeft) el.scrollLeft = left;
-    else if (right > el.scrollLeft + el.clientWidth) el.scrollLeft = Math.min(left, right - el.clientWidth);
+    if (active.col < colOffsets.length - 1) {
+      const left = active.col === 0 ? 0 : colOffsets[active.col];
+      const right = colOffsets[active.col + 1];
+      if (left < el.scrollLeft) el.scrollLeft = left;
+      else if (right > el.scrollLeft + el.clientWidth) el.scrollLeft = Math.min(left, right - el.clientWidth);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
 
