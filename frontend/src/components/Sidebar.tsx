@@ -35,7 +35,6 @@ import { buildSections, flattenSections } from '../utils/groups';
 import { postJson } from '../utils/api';
 import { useSettings } from '../settings';
 import { useMessage } from './MessageDialog';
-import { envBadgeOf } from '../app/helpers';
 
 interface SidebarProps {
   connections: ConnectionProfile[];
@@ -417,8 +416,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (targets.length === 0) return;
     const ok = await message.confirm({
       title: t('conn.disconnectManyTitle'),
-      message: t('conn.confirmDisconnectMany', { n: targets.length, names: targets.map((c) => c.name).join(', ') }),
-      envs: targets.map(envBadgeOf),
+      // 접속 이름·환경 배지 없이 수량만 (여러 개를 고르면 목록이 길어진다). 확인이 필요한 환경이 섞여 있으면 위험 표시
+      message: t('conn.confirmDisconnectMany', { n: targets.length }),
       danger: targets.some((c) => c.environment.require_confirmation_for_dml),
       confirmLabel: t('conn.disconnect'),
     });

@@ -134,7 +134,7 @@ export const ko = {
   'conn.disconnect': '커넥션 끊기',
   'conn.disconnectSelected': '선택한 커넥션 끊기 ({n}개)',
   'conn.disconnectManyTitle': '커넥션 끊기',
-  'conn.confirmDisconnectMany': '선택한 {n}개 접속의 연결을 끊을까요?\n{names}\n커밋하지 않은 변경이 있는 접속은 따로 묻습니다.',
+  'conn.confirmDisconnectMany': '선택한 {n}개 접속의 연결을 끊을까요?\n커밋하지 않은 변경이 있는 접속은 따로 묻습니다.',
   'conn.selectedCount': '접속 {n}개 선택',
   'conn.clearSelection': '선택 해제',
   'conn.disconnectTitle': '이 접속의 풀 연결, 수동 커밋 세션, 결과 커서를 닫습니다',

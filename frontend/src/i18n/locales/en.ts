@@ -125,7 +125,7 @@ export const en: Record<MessageKey, string> = {
   'conn.disconnect': 'Disconnect',
   'conn.disconnectSelected': 'Disconnect selected ({n})',
   'conn.disconnectManyTitle': 'Disconnect',
-  'conn.confirmDisconnectMany': 'Disconnect {n} selected connections?\n{names}\nConnections with uncommitted changes ask again.',
+  'conn.confirmDisconnectMany': 'Disconnect {n} selected connections?\nConnections with uncommitted changes ask again.',
   'conn.selectedCount': '{n} connections selected',
   'conn.clearSelection': 'Clear selection',
   'conn.disconnectTitle': 'Close the pooled connections, manual-commit sessions and result cursors of this connection',
