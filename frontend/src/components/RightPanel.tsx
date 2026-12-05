@@ -128,7 +128,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   };
 
   return (
-    <aside className="w-full bg-jb-panel border-l border-jb-border flex flex-col h-full select-none text-xs">
+    <aside data-find-scope className="w-full bg-jb-panel border-l border-jb-border flex flex-col h-full select-none text-xs">
       {/* 상단 탭 헤더 */}
       <div className="h-9 px-2 flex items-center justify-between border-b border-jb-border bg-jb-header font-medium">
         <div className="flex items-center space-x-1">
@@ -170,6 +170,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
           <div className="p-2 border-b border-jb-border bg-jb-panel flex items-center space-x-1.5">
             <Search className="w-3.5 h-3.5 text-jb-muted" />
             <input
+              data-find-input
               type="text"
               placeholder={t('right.jsonSearch')}
               value={searchPath}

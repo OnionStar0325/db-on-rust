@@ -1184,7 +1184,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   return (
-    <aside className="w-full bg-jb-panel border-r border-jb-border flex flex-col h-full select-none text-xs">
+    <aside data-find-scope className="w-full bg-jb-panel border-r border-jb-border flex flex-col h-full select-none text-xs">
       {/* 사이드바 헤더 (Database Explorer) */}
       <div className="h-9 px-3 flex items-center justify-between border-b border-jb-border bg-jb-header font-medium text-jb-text">
         <div className="flex items-center space-x-1.5">
@@ -1251,6 +1251,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="relative flex items-center">
             <Search className="absolute left-1.5 w-3.5 h-3.5 shrink-0 text-jb-muted pointer-events-none" />
             <input
+              data-find-input
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
               onKeyDown={(e) => {

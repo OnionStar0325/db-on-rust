@@ -44,11 +44,41 @@ export const shouldBlockBrowserKey = (
   return BLOCKED_CTRL.has(key);
 };
 
+/**
+ * Ctrl+F: 포커스가 있는 영역(사이드바, 결과 그리드 패널, 오른쪽 패널 — `data-find-scope`)의 검색 필드(`data-find-input`)로
+ * 포커스를 옮기고 입력한 글자를 선택한다. 에디터 안은 에디터의 찾기를 쓰고, 영역에 검색 필드가 없으면 아무것도 하지 않는다.
+ * 옮겼으면 true
+ */
+export const focusFindInput = (e: { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }, target: Element | null): boolean => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'f') return false;
+  if (!target || target.closest('.monaco-editor')) return false;
+  const scope = target.closest('[data-find-scope]');
+  const input = scope?.querySelector<HTMLInputElement>('input[data-find-input]');
+  if (!input || input === target) return false;
+  input.focus();
+  input.select();
+  return true;
+};
+
 export const blockBrowserKeys = (): (() => void) => {
+  // 포커스를 받지 않는 곳(JSON View 내용 등)을 클릭하면 포커스가 body 에 남는다: 마지막으로 누른 위치로 영역을 정한다
+  let lastPointer: Element | null = null;
+  const onPointer = (e: PointerEvent) => {
+    lastPointer = e.target as Element | null;
+  };
   const onKey = (e: KeyboardEvent) => {
     if (e.defaultPrevented) return;
+    const target = e.target === document.body && lastPointer?.isConnected ? lastPointer : (e.target as Element | null);
+    if (focusFindInput(e, target)) {
+      e.preventDefault();
+      return;
+    }
     if (shouldBlockBrowserKey(e, e.target as Element | null)) e.preventDefault();
   };
+  window.addEventListener('pointerdown', onPointer, true);
   window.addEventListener('keydown', onKey);
-  return () => window.removeEventListener('keydown', onKey);
+  return () => {
+    window.removeEventListener('pointerdown', onPointer, true);
+    window.removeEventListener('keydown', onKey);
+  };
 };

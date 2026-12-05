@@ -300,7 +300,7 @@ export const BottomPanel = React.memo(function BottomPanel({
   };
 
   return (
-    <div className="h-full bg-jb-bg border-t border-jb-border flex flex-col select-none text-xs">
+    <div data-find-scope className="h-full bg-jb-bg border-t border-jb-border flex flex-col select-none text-xs">
       {/* 1. DataGrip 탭 헤더 */}
       <div className="h-8 bg-jb-header border-b border-jb-border flex items-center justify-between px-2 gap-2 whitespace-nowrap">
         <div className="flex items-center space-x-1 h-full min-w-0">
@@ -511,6 +511,7 @@ export const BottomPanel = React.memo(function BottomPanel({
           <div className="flex items-center space-x-1 bg-jb-bg border border-jb-border rounded px-1.5 py-0.5">
             <Filter className="w-3 h-3 text-jb-muted" />
             <input
+              data-find-input
               type="text"
               placeholder={t('bottom.filterPlaceholder')}
               value={filterText}
