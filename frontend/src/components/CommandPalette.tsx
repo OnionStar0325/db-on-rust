@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
 import type { ActionId, Keymap } from '../settings';
+import { formatKey } from '../utils/keyLabel';
 
 /** 명령 팔레트에 보일 앱 동작 (에디터 안에서만 쓰는 편집 동작은 빼고) */
 export const PALETTE_ACTIONS: ActionId[] = [
@@ -41,7 +42,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, keymap, 
       PALETTE_ACTIONS.map((id) => ({
         id,
         label: id === 'compareQueries' ? t('palette.compareEmpty') : t(`keymap.action.${id}` as any),
-        key: keymap[id] ?? '',
+        key: formatKey(keymap[id] ?? ''),
       })),
     [keymap, t],
   );

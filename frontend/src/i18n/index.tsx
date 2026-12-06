@@ -2,6 +2,10 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { setStoredItem } from '../utils/clientState';
 import { ko, MessageKey } from './locales/ko';
 import { en } from './locales/en';
+import { formatKeysInText, isMac } from '../utils/keyLabel';
+
+/** 단축키 표기를 Mac 기호로 바꿀지 (한 번만 판단) */
+const MAC = isMac();
 
 /**
  * 경량 i18n. 언어 추가 방법:
@@ -61,8 +65,9 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const t = useCallback<TFunction>(
     (key, params) => {
       const template = LOCALES[lang].messages[key] ?? ko[key] ?? key;
-      if (!params) return template;
-      return template.replace(/\{(\w+)\}/g, (m, name) => (name in params ? String(params[name]) : m));
+      const text = params ? template.replace(/\{(\w+)\}/g, (m, name) => (name in params ? String(params[name]) : m)) : template;
+      // macOS: 문구 안의 단축키(Ctrl+Enter 등)를 Mac 기호(⌘↩)로 보여 준다
+      return MAC ? formatKeysInText(text, true) : text;
     },
     [lang],
   );

@@ -252,19 +252,19 @@
 </table></div>
 
 <h3 id="download">내려받기</h3>
-<p>빌드된 실행 파일은 <a id="releases-link" href="https://github.com/OnionStar0325/db-on-rust/releases/latest">GitHub 저장소의 Releases</a>에서 내려받습니다. 플랫폼마다 압축 파일 하나에 웹 서버(<code>db-server</code>)와 데스크톱 앱(<code>db-on-rust</code>)이 들어 있습니다.</p>
+<p>빌드된 실행 파일은 <a id="releases-link" href="https://github.com/OnionStar0325/db-on-rust/releases/latest">GitHub 저장소의 Releases</a>에서 내려받습니다. Windows·Linux는 압축 파일 하나에 웹 서버(<code>db-server</code>)와 데스크톱 앱(<code>db-on-rust</code>)이 들어 있습니다. macOS는 데스크톱 앱이 <code>.dmg</code>로, 웹 서버가 <code>.tar.gz</code>로 따로 올라갑니다. <code>.dmg</code>를 열고 <code>db-on-rust.app</code>을 응용 프로그램 폴더로 끌어다 놓으면 터미널 창 없이 실행됩니다.</p>
 <div class="table-wrap"><table>
   <thead><tr><th>플랫폼</th><th>파일</th></tr></thead>
   <tbody>
     <tr><td>Windows (x64)</td><td><code>db-on-rust-&lt;버전&gt;-x86_64-pc-windows-msvc.zip</code></td></tr>
-    <tr><td>macOS (Apple Silicon)</td><td><code>db-on-rust-&lt;버전&gt;-aarch64-apple-darwin.tar.gz</code></td></tr>
-    <tr><td>macOS (Intel)</td><td><code>db-on-rust-&lt;버전&gt;-x86_64-apple-darwin.tar.gz</code></td></tr>
+    <tr><td>macOS (Apple Silicon)</td><td>앱: <code>db-on-rust-&lt;버전&gt;-aarch64-apple-darwin.dmg</code><br>웹 서버: <code>db-on-rust-&lt;버전&gt;-aarch64-apple-darwin.tar.gz</code></td></tr>
+    <tr><td>macOS (Intel)</td><td>앱: <code>db-on-rust-&lt;버전&gt;-x86_64-apple-darwin.dmg</code><br>웹 서버: <code>db-on-rust-&lt;버전&gt;-x86_64-apple-darwin.tar.gz</code></td></tr>
     <tr><td>Linux (x64)</td><td><code>db-on-rust-&lt;버전&gt;-x86_64-unknown-linux-gnu.tar.gz</code></td></tr>
   </tbody>
 </table></div>
 <ul>
   <li><code>SHA256SUMS.txt</code>로 받은 파일을 확인할 수 있습니다 (예: <code>sha256sum -c SHA256SUMS.txt --ignore-missing</code>).</li>
-  <li>실행 파일은 코드 서명하지 않았습니다. Windows는 SmartScreen에서 '추가 정보 → 실행'을 누르고, macOS는 <code>xattr -d com.apple.quarantine db-on-rust db-server</code>로 격리 표시를 지운 뒤 실행합니다.</li>
+  <li>실행 파일은 코드 서명하지 않았습니다. Windows는 SmartScreen에서 '추가 정보 → 실행'을 누르고, macOS는 앱을 처음 열 때 Finder에서 <code>db-on-rust.app</code>을 우클릭해 '열기'를 고르거나, <code>xattr -dr com.apple.quarantine /Applications/db-on-rust.app</code>(웹 서버는 <code>xattr -d com.apple.quarantine db-server</code>)로 격리 표시를 지운 뒤 실행합니다.</li>
   <li>버전 이름에 <code>-rc</code> 같은 꼬리가 붙은 릴리스는 시험판입니다.</li>
 </ul>
 <p>직접 빌드하려면 아래 웹 빌드·데스크톱 앱의 빌드 스크립트를 씁니다.</p>
@@ -794,6 +794,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 <!-- ============================================================ 12 -->
 <h2 id="keys">12. 단축키</h2>
 <p>아래는 기본값입니다. 설정 &gt; 키맵에서 바꿀 수 있는 동작은 ⚙로 표시했습니다.</p>
+<p><b>macOS</b>: 표의 <kbd>Ctrl</kbd>은 <kbd>⌘</kbd>(Command), <kbd>Alt</kbd>는 <kbd>⌥</kbd>(Option)로 누릅니다. 앱 화면의 단축키 표시도 <kbd>⌘↩</kbd>, <kbd>⇧⌘P</kbd>처럼 Mac 기호로 나옵니다.</p>
 <p>앱 화면에서는 브라우저 단축키(<kbd>Ctrl+P</kbd> 인쇄, <kbd>Ctrl+S</kbd> 저장, <kbd>Ctrl+O</kbd>, <kbd>Ctrl+F</kbd> 찾기, <kbd>Ctrl+H</kbd>, <kbd>Ctrl+J</kbd>, <kbd>F3</kbd>, <kbd>F7</kbd> 등)가 동작하지 않습니다. 입력란과 에디터 밖에서는 <kbd>Ctrl+A</kbd>가 페이지 전체를 선택하지 않습니다. 새로고침(<kbd>F5</kbd>), 개발자 도구(<kbd>F12</kbd>, 에디터 밖에서), 화면 확대/축소(<kbd>Ctrl</kbd> + <kbd>+</kbd>/<kbd>-</kbd>/<kbd>0</kbd>)는 그대로입니다.</p>
 <p><kbd>Ctrl+F</kbd>: 왼쪽 사이드바에서는 오브젝트 검색, 결과 그리드 패널에서는 클라이언트 필터, 오른쪽 패널에서는 JSON 검색 입력란으로 포커스를 옮기고 기존에 입력된 검색어를 전체 선택합니다. 에디터에서는 에디터의 찾기를 엽니다.</p>
 <div class="table-wrap"><table>

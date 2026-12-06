@@ -783,7 +783,8 @@ export const ResultGrid = React.memo(function ResultGrid({
     }
 
     // Ctrl+Alt+N: 선택 셀에 NULL 입력. 전역 단축키(새 콘솔 탭)보다 먼저 처리하고 전달을 막는다
-    if (e.ctrlKey && e.altKey && !e.shiftKey && e.code === 'KeyN') {
+    // macOS 는 ⌘⌥N (다른 앱 단축키처럼 Ctrl 자리에 Cmd)
+    if ((e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && e.code === 'KeyN') {
       e.preventDefault();
       e.stopPropagation();
       setSelectionNull();

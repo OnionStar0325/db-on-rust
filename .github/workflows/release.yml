@@ -4,6 +4,7 @@
 #   2. git tag v0.2.0 && git push origin v0.2.0
 #
 # - 결과물: 플랫폼마다 압축 파일 하나 (웹 서버 db-server + 데스크톱 앱 db-on-rust), SHA256SUMS.txt
+#   macOS 는 데스크톱 앱을 db-on-rust.app 번들로 .dmg 에 따로 담고, 압축 파일에는 웹 서버만 넣는다
 # - 태그에 '-' 가 있으면(v0.2.0-rc.1) 시험판(prerelease)으로 올린다
 # - Actions 탭의 "Run workflow"(workflow_dispatch)는 빌드만 하고 릴리스는 만들지 않는다 (결과물은 실행 기록의 Artifacts)
 # - 실행 파일은 코드 서명하지 않는다: Windows SmartScreen, macOS Gatekeeper 경고가 날 수 있다
@@ -124,20 +125,68 @@ jobs:
         run: |
           ext=""
           [ "${RUNNER_OS}" = "Windows" ] && ext=".exe"
-          mkdir -p "dist/${NAME}"
-          cp "target/${{ matrix.target }}/release/db-server${ext}" "dist/${NAME}/"
-          cp "target/${{ matrix.target }}/release/db-on-rust${ext}" "dist/${NAME}/"
+          bin="target/${{ matrix.target }}/release"
+          mkdir -p "dist/${NAME}" dist/upload
+          cp "${bin}/db-server${ext}" "dist/${NAME}/"
+          # macOS: 데스크톱 앱은 .app 번들로 .dmg 에 따로 담는다 (실행 파일만 두면 Finder 가 터미널로 연다)
+          if [ "${RUNNER_OS}" != "macOS" ]; then cp "${bin}/db-on-rust${ext}" "dist/${NAME}/"; fi
           cp README.md "dist/${NAME}/"
           cd dist
           if [ "${{ matrix.archive }}" = "zip" ]; then
-            7z a -tzip "${NAME}.zip" "${NAME}" > /dev/null
+            7z a -tzip "upload/${NAME}.zip" "${NAME}" > /dev/null
           else
-            tar -czf "${NAME}.tar.gz" "${NAME}"
+            tar -czf "upload/${NAME}.tar.gz" "${NAME}"
           fi
+      # macOS 데스크톱 앱: db-on-rust.app 번들(Info.plist, 아이콘, 임시 서명)을 만들어 .dmg 로 묶는다.
+      # Apple 인증서 서명·공증은 하지 않으므로 처음 실행할 때 Gatekeeper 경고가 난다
+      - name: Package macOS app (.dmg)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          app="dist/app/db-on-rust.app"
+          mkdir -p "${app}/Contents/MacOS" "${app}/Contents/Resources"
+          cp "target/${{ matrix.target }}/release/db-on-rust" "${app}/Contents/MacOS/db-on-rust"
+          # 아이콘: 256px PNG 에서 크기별 이미지를 만들어 .icns 로
+          iconset="dist/AppIcon.iconset"
+          mkdir -p "${iconset}"
+          for s in 16 32 128 256; do
+            sips -z $s $s crates/db-desktop/assets/app-icon.png --out "${iconset}/icon_${s}x${s}.png" > /dev/null
+          done
+          sips -z 32 32 crates/db-desktop/assets/app-icon.png --out "${iconset}/icon_16x16@2x.png" > /dev/null
+          sips -z 64 64 crates/db-desktop/assets/app-icon.png --out "${iconset}/icon_32x32@2x.png" > /dev/null
+          sips -z 256 256 crates/db-desktop/assets/app-icon.png --out "${iconset}/icon_128x128@2x.png" > /dev/null
+          iconutil -c icns "${iconset}" -o "${app}/Contents/Resources/AppIcon.icns"
+          cat > "${app}/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>db-on-rust</string>
+            <key>CFBundleDisplayName</key><string>db-on-rust</string>
+            <key>CFBundleIdentifier</key><string>io.github.onionstar0325.db-on-rust</string>
+            <key>CFBundleExecutable</key><string>db-on-rust</string>
+            <key>CFBundleIconFile</key><string>AppIcon</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+            <key>CFBundleVersion</key><string>${VERSION}</string>
+            <key>LSMinimumSystemVersion</key><string>10.15</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+          plutil -lint "${app}/Contents/Info.plist"
+          # 임시(ad-hoc) 서명: 번들 구조가 바뀐 실행 파일도 Apple Silicon 에서 실행되게 한다
+          codesign --force --deep --sign - "${app}"
+          codesign --verify --verbose "${app}"
+          # .dmg: 앱과 응용 프로그램 폴더 바로 가기 (끌어다 놓아 설치)
+          ln -s /Applications dist/app/Applications
+          hdiutil create -volname "db-on-rust ${VERSION}" -srcfolder dist/app -ov -format UDZO "dist/upload/db-on-rust-${VERSION}-${{ matrix.target }}.dmg"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.NAME }}
-          path: dist/${{ env.NAME }}.${{ matrix.archive }}
+          path: dist/upload/*
           if-no-files-found: error
 
   release:
@@ -169,11 +218,11 @@ jobs:
           | 플랫폼 | 파일 |
           |---|---|
           | Windows (x64) | \`db-on-rust-${VERSION}-x86_64-pc-windows-msvc.zip\` |
-          | macOS (Apple Silicon) | \`db-on-rust-${VERSION}-aarch64-apple-darwin.tar.gz\` |
-          | macOS (Intel) | \`db-on-rust-${VERSION}-x86_64-apple-darwin.tar.gz\` |
+          | macOS (Apple Silicon) | 앱: \`db-on-rust-${VERSION}-aarch64-apple-darwin.dmg\` · 웹 서버: \`db-on-rust-${VERSION}-aarch64-apple-darwin.tar.gz\` |
+          | macOS (Intel) | 앱: \`db-on-rust-${VERSION}-x86_64-apple-darwin.dmg\` · 웹 서버: \`db-on-rust-${VERSION}-x86_64-apple-darwin.tar.gz\` |
           | Linux (x64) | \`db-on-rust-${VERSION}-x86_64-unknown-linux-gnu.tar.gz\` |
 
-          압축 파일마다 웹 서버(\`db-server\`)와 데스크톱 앱(\`db-on-rust\`)이 들어 있습니다. 실행 파일은 코드 서명하지 않아 Windows SmartScreen / macOS Gatekeeper 경고가 날 수 있습니다. 내려받은 파일은 \`SHA256SUMS.txt\` 로 확인합니다.
+          Windows·Linux 압축 파일에는 웹 서버(\`db-server\`)와 데스크톱 앱(\`db-on-rust\`)이 들어 있습니다. macOS는 \`.dmg\`를 열고 \`db-on-rust.app\`을 응용 프로그램 폴더로 끌어다 놓으며, 웹 서버는 \`.tar.gz\`에 있습니다. 실행 파일은 코드 서명하지 않아 Windows SmartScreen / macOS Gatekeeper 경고가 날 수 있습니다. 내려받은 파일은 \`SHA256SUMS.txt\` 로 확인합니다.
           EOF
           cat notes.md
       - uses: softprops/action-gh-release@v2

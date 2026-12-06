@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { X, Play } from 'lucide-react';
+import { formatKey } from '../utils/keyLabel';
 import { useI18n } from '../i18n';
 
 interface VariableModalProps {
@@ -116,7 +117,7 @@ export const VariableModal: React.FC<VariableModalProps> = ({ isOpen, onClose, v
           >
             <Play className="w-3.5 h-3.5 fill-current" />
             <span>{t('variable.run')}</span>
-            <span className="opacity-70">Ctrl+Enter</span>
+            <span className="opacity-70">{formatKey('Ctrl+Enter')}</span>
           </button>
         </div>
       </div>

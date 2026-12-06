@@ -4,6 +4,7 @@ import { X, Plus, Trash2, RotateCcw } from 'lucide-react';
 import { useI18n, MessageKey } from '../i18n';
 import { ActionId, LiveTemplate, useSettings } from '../settings';
 import { ACTION_IDS, comboFromEvent } from '../settings/keymap';
+import { formatKey } from '../utils/keyLabel';
 import { EDITOR_FONT_FAMILY, EDITOR_FONT_MAX, EDITOR_FONT_MIN, EDITOR_FONT_SIZE } from '../settings/defaults';
 import { StorageTab } from './StorageTab';
 
@@ -339,7 +340,7 @@ const KeymapTab: React.FC = () => {
             <span>{t(`keymap.action.${id}` as MessageKey)}</span>
             <input
               readOnly
-              value={recording === id ? t('keymap.press') : keymap[id] || t('keymap.none')}
+              value={recording === id ? t('keymap.press') : formatKey(keymap[id]) || t('keymap.none')}
               onFocus={() => setRecording(id)}
               onBlur={() => setRecording(null)}
               onKeyDown={(e) => onKeyDown(id, e)}
