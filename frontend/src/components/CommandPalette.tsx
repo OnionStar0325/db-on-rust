@@ -75,6 +75,26 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, keymap, 
     if (id) onRun(id);
   };
 
+  /** PageUp/PageDown 한 번에 움직일 항목 수: 목록에 한 번에 보이는 항목 수 (최소 1) */
+  const pageSize = (): number => {
+    const list = listRef.current;
+    const row = list?.querySelector<HTMLElement>('[data-idx]');
+    if (!list || !row || row.offsetHeight === 0) return 1;
+    return Math.max(1, Math.floor(list.clientHeight / row.offsetHeight) - 1);
+  };
+
+  /** 목록에서 끝까지 다 보이는 마지막 항목 번호 (없으면 -1) */
+  const lastVisibleIdx = (): number => {
+    const list = listRef.current;
+    if (!list) return -1;
+    const bottom = list.getBoundingClientRect().bottom + 1;
+    let idx = -1;
+    list.querySelectorAll<HTMLElement>('[data-idx]').forEach((row) => {
+      if (row.getBoundingClientRect().bottom <= bottom) idx = Number(row.dataset.idx);
+    });
+    return idx;
+  };
+
   const onKeyDown = (e: React.KeyboardEvent) => {
     e.stopPropagation();
     switch (e.key) {
@@ -89,6 +109,22 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, keymap, 
       case 'ArrowUp':
         e.preventDefault();
         setCursor((c) => Math.max(0, c - 1));
+        break;
+      case 'PageDown': {
+        // 보이는 페이지의 마지막에서 두 번째 항목으로. 이미 그 자리(또는 아래)면 한 페이지 아래의 같은 자리로
+        e.preventDefault();
+        if (matches.length === 0) break;
+        const last = matches.length - 1;
+        const secondLast = lastVisibleIdx() - 1;
+        const target = Math.min(last, secondLast > cursor ? secondLast : cursor + Math.max(1, pageSize() - 1));
+        setCursor(target);
+        // 고른 항목 다음 항목까지 보이게 스크롤해 고른 항목이 페이지의 마지막에서 두 번째에 오게 한다
+        requestAnimationFrame(() => listRef.current?.querySelector(`[data-idx="${Math.min(last, target + 1)}"]`)?.scrollIntoView({ block: 'nearest' }));
+        break;
+      }
+      case 'PageUp':
+        e.preventDefault();
+        setCursor((c) => Math.max(0, c - pageSize()));
         break;
       case 'Enter':
         e.preventDefault();
