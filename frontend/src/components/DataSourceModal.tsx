@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useMessage } from './MessageDialog';
 import { FileBrowser } from './FileBrowser';
-import { X, Plus, Trash2, Copy, Link2, PlugZap, CheckCircle2, AlertCircle, Eye, EyeOff, Database, Folder, FolderPlus, FolderOpen, ChevronDown, ChevronRight, Pencil } from 'lucide-react';
+import { X, Plus, Trash2, Copy, Link2, PlugZap, CheckCircle2, AlertCircle, Eye, EyeOff, Database, Folder, FolderPlus, FolderOpen, ChevronDown, ChevronRight, Pencil, Search } from 'lucide-react';
 import { ConnectionProfile } from '../types';
 import {
   Section, addGroup, buildSections, deleteGroup, moveConnection, moveGroup, renameGroup, toLayout, LayoutItem,
@@ -248,6 +248,32 @@ export const DataSourceModal: React.FC<Props> = ({
   const { t } = useI18n();
   const confirmDialog = useMessage();
   const sections = React.useMemo(() => buildSections(connections, groups), [connections, groups]);
+  // 저장된 접속 검색: 이름·DB 종류·접속 URL(비밀번호 제외)·환경·그룹 이름에서 찾는다 (공백으로 나눈 단어가 모두 들어 있어야 일치)
+  const [query, setQuery] = useState('');
+  const searchWords = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const visibleSections = React.useMemo(() => {
+    if (searchWords.length === 0) return sections;
+    const levelText = (c: ConnectionProfile) => {
+      const lv = c.environment.level;
+      return typeof lv === 'string' ? lv : lv.custom;
+    };
+    return sections
+      .map((s) => {
+        const groupHit = s.name !== null && searchWords.every((w) => s.name!.toLowerCase().includes(w));
+        const items = groupHit
+          ? s.items
+          : s.items.filter((c) => {
+              const dbt = DB_TYPES.find((x) => x.kind === detectType(c.connection_url));
+              const hay = [c.name, dbt?.label ?? '', c.connection_url, levelText(c), s.name ?? ''].join(' ').toLowerCase();
+              return searchWords.every((w) => hay.includes(w));
+            });
+        return { ...s, items };
+      })
+      .filter((s) => s.items.length > 0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sections, query]);
+  const searching = searchWords.length > 0;
+  const matchCount = visibleSections.reduce((n, s) => n + s.items.length, 0);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [drag, setDrag] = useState<{ type: 'conn'; id: string } | { type: 'group'; name: string } | null>(null);
   const [hover, setHover] = useState<string | null>(null); // 드롭 위치 표시용 키
@@ -405,7 +431,7 @@ export const DataSourceModal: React.FC<Props> = ({
 
         <div className="flex-1 flex min-h-0">
           {/* 좌측: 저장된 접속 목록 */}
-          <div className="w-60 shrink-0 border-r border-jb-border flex flex-col bg-jb-bg">
+          <div data-find-scope className="w-60 shrink-0 border-r border-jb-border flex flex-col bg-jb-bg">
             <div className="p-2 border-b border-jb-border">
               <button
                 onClick={() => select(null)}
@@ -414,6 +440,44 @@ export const DataSourceModal: React.FC<Props> = ({
                 <Plus className="w-3.5 h-3.5" />
                 <span>{t('ds.new')}</span>
               </button>
+            </div>
+            {/* 저장된 접속 검색 (Saved Connections 라벨 위). Enter: 첫 번째 결과 선택, Esc: 검색어 지우기 */}
+            <div className="p-2 border-b border-jb-border">
+              <div className="relative flex items-center">
+                <Search className="absolute left-1.5 w-3.5 h-3.5 shrink-0 text-jb-muted pointer-events-none" />
+                <input
+                  data-find-input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape' && query) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setQuery('');
+                    } else if (e.key === 'Enter') {
+                      const first = visibleSections[0]?.items[0];
+                      if (first) {
+                        e.preventDefault();
+                        select(first);
+                      }
+                    }
+                  }}
+                  placeholder={t('ds.searchPlaceholder')}
+                  aria-label={t('ds.searchPlaceholder')}
+                  spellCheck={false}
+                  className="w-full bg-jb-panel border border-jb-border text-jb-text text-[11px] rounded pl-6 pr-6 py-1 focus:outline-none focus:border-jb-accent"
+                />
+                {query && (
+                  <button title={t('tree.searchClear')} onClick={() => setQuery('')} className="absolute right-1 p-0.5 text-jb-muted hover:text-jb-text rounded">
+                    <X className="w-3 h-3 shrink-0" />
+                  </button>
+                )}
+              </div>
+              {searching && (
+                <div className="mt-1 text-[10px] text-jb-muted" aria-live="polite">
+                  {matchCount > 0 ? t('ds.searchMatches', { n: matchCount }) : t('ds.searchNone')}
+                </div>
+              )}
             </div>
             <div className="flex-1 overflow-y-auto p-1 space-y-0.5" onDragEnd={() => { setDrag(null); setHover(null); }}>
               <div className="flex items-center justify-between px-2 py-1">
@@ -424,15 +488,16 @@ export const DataSourceModal: React.FC<Props> = ({
                 </button>
               </div>
 
-              {sections.map((section) => {
+              {visibleSections.map((section) => {
                 const key = section.name ?? '__ungrouped__';
-                const isOpen = !collapsed[key];
+                // 검색 중에는 결과가 있는 그룹을 모두 펼친다
+                const isOpen = searching || !collapsed[key];
                 const showHeader = section.name !== null || sections.length > 1;
                 return (
                   <div key={key}>
                     {showHeader && (
                       <div
-                        draggable={section.name !== null}
+                        draggable={section.name !== null && !searching}
                         onDragStart={(e) => {
                           if (section.name === null) return;
                           e.dataTransfer.effectAllowed = 'move';
@@ -486,7 +551,7 @@ export const DataSourceModal: React.FC<Props> = ({
                           return (
                             <div
                               key={c.id}
-                              draggable
+                              draggable={!searching}
                               onDragStart={(e) => {
                                 e.dataTransfer.effectAllowed = 'move';
                                 e.dataTransfer.setData('text/plain', c.id);
@@ -541,6 +606,8 @@ export const DataSourceModal: React.FC<Props> = ({
                   </div>
                 );
               })}
+
+              {searching && matchCount === 0 && <div className="px-2 py-2 text-[11px] text-jb-muted">{t('ds.searchNone')}</div>}
 
               {/* 그룹이 있을 때: 여기로 놓으면 그룹에서 빼냄 */}
               {sections.length > 1 && drag?.type === 'conn' && (
