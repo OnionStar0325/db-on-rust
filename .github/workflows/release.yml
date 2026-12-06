@@ -87,11 +87,11 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             archive: zip
-          - os: macos-14
+          - os: macos-15
             target: aarch64-apple-darwin
             archive: tar.gz
           # Intel Mac: Apple Silicon 러너에서 교차 컴파일
-          - os: macos-14
+          - os: macos-15
             target: x86_64-apple-darwin
             archive: tar.gz
           # 오래된 glibc 에서도 돌도록 22.04 에서 빌드
