@@ -136,3 +136,12 @@ body {
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   font-size: 12px;
 }
+
+/* 쿼리 비교 창 (QueryCompare.tsx): Monaco 기본 차이 색은 테마에서 투명으로 두고 여기서 칠한다.
+   코드가 다른 곳은 강조 색(color.accent), 주석·공백만 다른 곳은 회색(color.text-muted) */
+.cmp-line { background-color: rgba(51, 111, 230, 0.12); }
+.cmp-chg { background-color: rgba(51, 111, 230, 0.38); border-radius: 2px; }
+.cmp-line-cmt { background-color: rgba(155, 160, 168, 0.08); }
+.cmp-chg-cmt { background-color: rgba(155, 160, 168, 0.28); border-radius: 2px; }
+.cmp-gutter { border-left: 3px solid #336fe6; margin-left: 2px; }
+.cmp-gutter-cmt { border-left: 3px solid #9ba0a8; margin-left: 2px; }

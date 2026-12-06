@@ -21,6 +21,9 @@ import { TabBar, TabItem } from './components/TabBar';
 import { TabSwitcher } from './components/TabSwitcher';
 import { ConnectionSwitcher } from './components/ConnectionSwitcher';
 import { HistoryPalette } from './components/HistoryPalette';
+import { CommandPalette } from './components/CommandPalette';
+import { CompareInput, QueryCompare } from './components/QueryCompare';
+import { splitOptionsFor, statementAtOffset } from './utils/sqlStatements';
 import { SchemaCacheModal } from './components/SchemaCacheModal';
 import { TabState, loadInitialTabs } from './tabs/tabs';
 import { useStableCallback } from './utils/useStableCallback';
@@ -72,6 +75,9 @@ export default function App() {
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [connSwitcherOpen, setConnSwitcherOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  // 쿼리 비교 창. source: 에디터에서 열었으면 왼쪽 내용의 원래 범위 ('에디터에 적용' 대상)
+  const [compare, setCompare] = useState<(CompareInput & { source: { tabId: string; start: number; end: number; text: string } | null }) | null>(null);
   // 스키마 캐시 관리 창 / 캐시 변경 알림 (사이드바 트리 갱신용)
   const [cacheModalOpen, setCacheModalOpen] = useState(false);
   const [cacheVersion, setCacheVersion] = useState(0);
@@ -378,9 +384,54 @@ export default function App() {
       case 'closeTab':
       case 'closeTabAlt': closeTab(activeTabId); break;
       case 'toggleColumnMode': setColumnMode((c) => !c); break;
+      case 'commandPalette': setPaletteOpen(true); break;
+      case 'compareQueries': void openCompare(true); break;
       default: break; // duplicateLine / deleteLine 은 에디터가 직접 처리
     }
   };
+  // 쿼리 비교 창 열기. fromEditor: 왼쪽 = 에디터의 선택 영역(없으면 커서의 문장), 오른쪽 = 클립보드 (읽을 수 없으면 빈 칸).
+  // 명령 팔레트에서는 빈 창
+  const openCompare = async (fromEditor: boolean) => {
+    if (!fromEditor) {
+      setCompare({ key: Date.now(), left: '', right: '', source: null });
+      return;
+    }
+    const { selectedText, start, end, offset } = selectionRef.current;
+    const sql = sqlRef.current;
+    let left = '';
+    let source: { tabId: string; start: number; end: number; text: string } | null = null;
+    if (selectedText.trim()) {
+      left = selectedText;
+      if (start !== undefined && end !== undefined && sql.slice(start, end) === selectedText) source = { tabId: activeTabId, start, end, text: selectedText };
+    } else {
+      const kind = currentConnection ? dbKindFromUrl(currentConnection.connection_url) : null;
+      const st = statementAtOffset(sql, offset, splitOptionsFor(kind));
+      if (st) {
+        left = sql.slice(st.start, st.end);
+        source = { tabId: activeTabId, start: st.start, end: st.end, text: left };
+      }
+    }
+    let right = '';
+    try {
+      right = (await navigator.clipboard?.readText?.()) ?? '';
+    } catch {
+      // 권한이 없거나 텍스트가 아니면 빈 칸
+    }
+    setCompare({ key: Date.now(), left, right, source });
+  };
+  // 비교 창의 왼쪽 내용으로 에디터의 원래 범위를 바꾼다. 그 사이 탭이나 원래 범위가 바뀌었으면 적용하지 않는다
+  const applyCompare = (text: string): boolean => {
+    const s = compare?.source;
+    if (!s) return false;
+    if (s.tabId !== activeTabId || sqlRef.current.slice(s.start, s.end) !== s.text) {
+      message.warning(t('qcompare.applyStale'));
+      return false;
+    }
+    replaceSqlRange(s.start, s.end, text);
+    setCompare(null);
+    return true;
+  };
+
   // 에디터의 커서 위치(선택 영역이면 그 자리)에 SQL 을 넣는다 (실행 기록에서). 앞 글자가 줄바꿈이 아니면 줄을 바꿔 넣는다
   const insertSql = (text: string) => {
     const { start, end, offset } = selectionRef.current;
@@ -785,6 +836,15 @@ export default function App() {
         onInsert={insertSql}
         onDismiss={() => setHistoryOpen(false)}
       />
+
+      <CommandPalette
+        isOpen={paletteOpen}
+        keymap={settings.keymap}
+        onRun={(id) => (id === 'compareQueries' ? void openCompare(false) : handleAction(id))}
+        onDismiss={() => setPaletteOpen(false)}
+      />
+
+      <QueryCompare input={compare} canApply={!!compare?.source} onApply={applyCompare} onClose={() => setCompare(null)} />
 
       <ConnectionSwitcher
         isOpen={connSwitcherOpen}

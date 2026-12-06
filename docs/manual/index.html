@@ -177,6 +177,7 @@
         <li><a href="#tabs">탭</a></li>
         <li><a href="#split">에디터 분할</a></li>
         <li><a href="#palettes">전환 팔레트</a></li>
+        <li><a href="#query-compare">명령 팔레트와 쿼리 비교</a></li>
       </ol>
     </li>
     <li><a href="#grid">6. 결과 그리드</a>
@@ -554,6 +555,19 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
   <li>탭 목록에서 <kbd>Delete</kbd>는 탭 닫기, <kbd>Shift+Delete</kbd>는 그 탭의 창 닫기입니다.</li>
 </ul>
 
+<h3 id="query-compare">명령 팔레트와 쿼리 비교</h3>
+<p><b>명령 팔레트</b>(<kbd>Ctrl+Shift+P</kbd>): 실행, 포맷팅, 탭·접속 전환, 설정 같은 앱 동작을 이름으로 찾아 실행합니다. 각 항목 옆에 지금 설정된 단축키가 보입니다. 입력으로 거르고 방향키와 <kbd>Enter</kbd>로 실행하며, <kbd>Esc</kbd>로 닫습니다.</p>
+<p><b>쿼리 비교</b>는 두 SQL을 나란히 놓고 다른 곳을 표시합니다.</p>
+<ul>
+  <li>에디터에서 <kbd>Ctrl+Alt+D</kbd>: 왼쪽에 선택 영역(선택이 없으면 커서가 있는 문장), 오른쪽에 클립보드의 텍스트를 넣어 엽니다. 클립보드가 비었거나 읽을 수 없으면 오른쪽은 빈 칸입니다. 웹 빌드는 처음 한 번 브라우저가 클립보드 읽기 권한을 물을 수 있습니다.</li>
+  <li>명령 팔레트의 <b>쿼리 비교 (빈 창 열기)</b>: 빈 비교 창을 엽니다. 두 쪽에 직접 붙여넣거나 입력합니다.</li>
+  <li>두 쪽 모두 편집할 수 있고, 고치면 차이를 바로 다시 계산합니다. 코드가 다른 곳은 파란색, 주석(또는 공백)만 다른 곳은 회색으로 칠합니다. 바뀐 줄은 옅게, 바뀐 글자는 진하게 칠합니다. 한 줄에 코드와 주석이 함께 바뀌면 줄은 파란색이고 글자는 각각 칠합니다. 주석 기호(<code>--</code>, <code>/* */</code>)를 지워 코드를 살리거나 코드를 주석으로 막은 차이는 코드 차이입니다. 문자열(<code>'...'</code>, Oracle <code>q'[...]'</code>, PostgreSQL <code>$$...$$</code>)과 따옴표 이름 안의 <code>--</code>, <code>/*</code>는 주석으로 보지 않습니다.</li>
+  <li><kbd>F7</kbd> 다음 차이 / <kbd>F8</kbd> 이전 차이 (끝에서 처음으로 돌아갑니다). 제목 줄의 ˄ ˅ 버튼도 같습니다. 제목 줄에 지금 위치와 차이 개수가 보입니다.</li>
+  <li><kbd>Alt+→</kbd>: 커서가 있는 차이를 왼쪽 내용으로 오른쪽에 덮어씁니다. <kbd>Alt+←</kbd>는 반대 방향입니다. 버튼(→ / ←)도 같습니다. 바뀐 쪽 에디터에서 <kbd>Ctrl+Z</kbd>로 되돌립니다.</li>
+  <li><b>에디터에 적용</b>: 왼쪽 내용으로 에디터의 원래 범위(비교를 연 선택 영역 또는 문장)를 바꾸고 창을 닫습니다. 그 사이 탭을 바꿨거나 원래 범위를 고쳤으면 적용하지 않고 알립니다. 빈 창으로 연 비교는 적용할 수 없습니다. 적용하지 않고 닫으면 에디터는 그대로입니다.</li>
+  <li>창은 모달이 아니어서 열어 둔 채 에디터를 쓸 수 있습니다. 제목 줄을 끌어 옮기고, 오른쪽·아래 가장자리나 오른쪽 아래 모서리를 끌어 크기를 바꿉니다. 제목 줄을 더블클릭하면 가운데 기본 크기로 돌아갑니다. <kbd>Esc</kbd> 또는 ✕로 닫습니다.</li>
+</ul>
+
 <!-- ============================================================ 6 -->
 <h2 id="grid">6. 결과 그리드</h2>
 <h3 id="grid-basic">보기·정렬·필터</h3>
@@ -766,6 +780,8 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
     <tr><td>컬럼 선택 모드 (에디터 세로 편집)</td><td><kbd>Ctrl+Shift+I</kbd></td><td>⚙</td></tr>
     <tr><td>설정</td><td><kbd>Ctrl+Alt+S</kbd></td><td>⚙</td></tr>
     <tr><td>탭 전환 / 접속 전환 / 실행 기록</td><td><kbd>Ctrl+E</kbd> / <kbd>Ctrl+Shift+E</kbd> / <kbd>Ctrl+Alt+H</kbd></td><td>⚙</td></tr>
+    <tr><td>명령 팔레트</td><td><kbd>Ctrl+Shift+P</kbd></td><td>⚙</td></tr>
+    <tr><td>쿼리 비교 (선택 영역 ↔ 클립보드)</td><td><kbd>Ctrl+Alt+D</kbd></td><td>⚙</td></tr>
     <tr><td>새 콘솔 탭 / 탭 닫기</td><td><kbd>Ctrl+Alt+N</kbd> / <kbd>Ctrl+F4</kbd> (보조 키 <kbd>Ctrl+Alt+W</kbd>)</td><td>⚙</td></tr>
     <tr><td>정의 보기 (커서 위치의 테이블·뷰·프로시저·함수·시퀀스·시노님·별칭)</td><td><kbd>Ctrl+Q</kbd></td><td>⚙</td></tr>
     <tr><td>별칭·CTE 정의로 이동 (에디터 안: FROM 절의 테이블 이름 / 인라인 뷰)</td><td><kbd>Ctrl</kbd>+클릭 · <kbd>F12</kbd></td><td></td></tr>
@@ -778,6 +794,9 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
     <tr><td>되돌리기 / 다시 실행</td><td><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Shift+Z</kbd></td><td></td></tr>
     <tr><td>행 전체 / 컬럼 전체 선택 / 모두 선택</td><td><kbd>Shift+Space</kbd> / <kbd>Ctrl+Shift+I</kbd> / <kbd>Ctrl+A</kbd></td><td></td></tr>
     <tr><td>선택한 행 비교 / 컬럼 이동</td><td><kbd>Ctrl+Shift+D</kbd> / <kbd>Ctrl+O</kbd></td><td></td></tr>
+    <tr><td colspan="3"><b>쿼리 비교 창</b></td></tr>
+    <tr><td>다음 차이 / 이전 차이</td><td><kbd>F7</kbd> / <kbd>F8</kbd></td><td></td></tr>
+    <tr><td>현재 차이를 오른쪽으로 / 왼쪽으로 복사</td><td><kbd>Alt+→</kbd> / <kbd>Alt+←</kbd></td><td></td></tr>
     <tr><td colspan="3"><b>팔레트</b></td></tr>
     <tr><td>오른쪽 새 창에 열기</td><td><kbd>Shift+Enter</kbd> / Shift+클릭</td><td></td></tr>
     <tr><td>탭 닫기 / 창 닫기 (Ctrl+E 목록)</td><td><kbd>Delete</kbd> / <kbd>Shift+Delete</kbd></td><td></td></tr>

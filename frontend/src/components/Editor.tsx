@@ -750,6 +750,15 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
         'editor.selectionBackground': '#214283',
         // NOLOCK 경고 구불선: 경고 색 토큰 (DESIGN.md color.warning)
         'editorWarning.foreground': '#f78a2e',
+        // 쿼리 비교 창(QueryCompare): 기본 차이 색은 끄고 코드/주석 차이를 직접 칠한다
+        'diffEditor.insertedTextBackground': '#00000000',
+        'diffEditor.removedTextBackground': '#00000000',
+        'diffEditor.insertedLineBackground': '#00000000',
+        'diffEditor.removedLineBackground': '#00000000',
+        'diffEditorGutter.insertedLineBackground': '#00000000',
+        'diffEditorGutter.removedLineBackground': '#00000000',
+        'diffEditorOverview.insertedForeground': '#00000000',
+        'diffEditorOverview.removedForeground': '#00000000',
       },
     });
   };

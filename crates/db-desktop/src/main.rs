@@ -148,6 +148,8 @@ fn main() {
     let webview = WebViewBuilder::new_with_web_context(&mut web_context)
         .with_url(format!("http://127.0.0.1:{port}/"))
         .with_devtools(cfg!(debug_assertions))
+        // 클립보드 읽기(navigator.clipboard.readText) 권한을 묻지 않고 허용한다 (쿼리 비교 창이 클립보드 내용을 넣는다)
+        .with_clipboard(true)
         // 페이지가 종료 전 저장을 마치면 "flushed" 를 보낸다
         .with_ipc_handler(move |req| {
             if req.body() == "flushed" {

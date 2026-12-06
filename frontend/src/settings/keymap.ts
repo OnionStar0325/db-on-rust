@@ -25,6 +25,8 @@ export const ACTION_IDS: ActionId[] = [
   'shrinkSelection',
   'expandSelectionAlt',
   'shrinkSelectionAlt',
+  'commandPalette',
+  'compareQueries',
 ];
 
 const NAMED: Record<string, string> = {

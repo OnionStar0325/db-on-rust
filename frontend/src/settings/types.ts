@@ -49,7 +49,9 @@ export type ActionId =
   | 'expandSelection'
   | 'shrinkSelection'
   | 'expandSelectionAlt'
-  | 'shrinkSelectionAlt';
+  | 'shrinkSelectionAlt'
+  | 'commandPalette'
+  | 'compareQueries';
 
 export type Keymap = Record<ActionId, string>;
 

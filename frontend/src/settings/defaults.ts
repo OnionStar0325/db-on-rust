@@ -62,6 +62,10 @@ export const DEFAULT_KEYMAP: Keymap = {
   shrinkSelection: 'Ctrl+Shift+W',
   expandSelectionAlt: 'Alt+Shift+Up',
   shrinkSelectionAlt: 'Alt+Shift+Down',
+  // 명령 팔레트: 앱 동작을 이름으로 찾아 실행
+  commandPalette: 'Ctrl+Shift+P',
+  // 쿼리 비교: 에디터의 선택 영역(없으면 커서의 문장)과 클립보드를 비교 창에 연다
+  compareQueries: 'Ctrl+Alt+D',
 };
 
 const tpl = (abbr: string, description: string, text: string): LiveTemplate => ({
