@@ -1,0 +1,186 @@
+# 릴리스: 버전 태그(v0.2.0, v0.2.0-rc.1 …)를 푸시하면 플랫폼별 실행 파일을 빌드해 GitHub Release 에 올린다.
+#
+#   1. Cargo.toml 의 [workspace.package] version 을 올리고 커밋한다 (태그와 같아야 한다)
+#   2. git tag v0.2.0 && git push origin v0.2.0
+#
+# - 결과물: 플랫폼마다 압축 파일 하나 (웹 서버 db-server + 데스크톱 앱 db-on-rust), SHA256SUMS.txt
+# - 태그에 '-' 가 있으면(v0.2.0-rc.1) 시험판(prerelease)으로 올린다
+# - Actions 탭의 "Run workflow"(workflow_dispatch)는 빌드만 하고 릴리스는 만들지 않는다 (결과물은 실행 기록의 Artifacts)
+# - 실행 파일은 코드 서명하지 않는다: Windows SmartScreen, macOS Gatekeeper 경고가 날 수 있다
+# - 빌드 전에 CI 와 같은 검사(프런트엔드 tsc·lint·테스트, Rust 테스트)를 통과해야 한다
+# - 릴리스 노트 맨 위에 사용 설명서(GitHub Pages: master 브랜치 docs/ 폴더의 manual/)와 내려받을 파일 안내를 넣고, 그 아래에 커밋/PR 목록을 자동 생성한다
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # 태그와 Cargo 버전이 같은지 확인하고, 프런트엔드를 한 번 빌드해 모든 플랫폼이 같은 UI 를 내장하게 한다
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read version
+        id: version
+        shell: bash
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p}' Cargo.toml)
+          if [ -z "$version" ]; then echo "::error::Cannot read [workspace.package] version from Cargo.toml"; exit 1; fi
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${version} (expected v${version})"
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npx tsc
+          npm run lint
+          npm test
+          npx vite build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+          retention-days: 1
+
+  # CI 와 같은 Rust 테스트 (라이브 DB 테스트는 환경변수가 없으면 건너뛴다)
+  test:
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --workspace --locked
+
+  build:
+    needs: [prepare, test]
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+          - os: macos-14
+            target: aarch64-apple-darwin
+            archive: tar.gz
+          # Intel Mac: Apple Silicon 러너에서 교차 컴파일
+          - os: macos-14
+            target: x86_64-apple-darwin
+            archive: tar.gz
+          # 오래된 glibc 에서도 돌도록 22.04 에서 빌드
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+    env:
+      NAME: db-on-rust-${{ needs.prepare.outputs.version }}-${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+      - name: Install Linux packages (WebView, Secret Service)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }} -p db-server -p db-desktop
+      - name: Package
+        shell: bash
+        run: |
+          ext=""
+          [ "${RUNNER_OS}" = "Windows" ] && ext=".exe"
+          mkdir -p "dist/${NAME}"
+          cp "target/${{ matrix.target }}/release/db-server${ext}" "dist/${NAME}/"
+          cp "target/${{ matrix.target }}/release/db-on-rust${ext}" "dist/${NAME}/"
+          cp README.md "dist/${NAME}/"
+          cd dist
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            7z a -tzip "${NAME}.zip" "${NAME}" > /dev/null
+          else
+            tar -czf "${NAME}.tar.gz" "${NAME}"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: dist/${{ env.NAME }}.${{ matrix.archive }}
+          if-no-files-found: error
+
+  release:
+    needs: [prepare, build]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: db-on-rust-*
+          path: assets
+          merge-multiple: true
+      - name: Checksums
+        working-directory: assets
+        run: sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      # 릴리스 노트 머리말: 사용 설명서(GitHub Pages) 링크와 플랫폼별 파일 안내
+      - name: Release notes header
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          repo="${GITHUB_REPOSITORY#*/}"
+          cat > notes.md <<EOF
+          📖 **사용 설명서**: https://${owner}.github.io/${repo}/manual/
+
+          | 플랫폼 | 파일 |
+          |---|---|
+          | Windows (x64) | \`db-on-rust-${VERSION}-x86_64-pc-windows-msvc.zip\` |
+          | macOS (Apple Silicon) | \`db-on-rust-${VERSION}-aarch64-apple-darwin.tar.gz\` |
+          | macOS (Intel) | \`db-on-rust-${VERSION}-x86_64-apple-darwin.tar.gz\` |
+          | Linux (x64) | \`db-on-rust-${VERSION}-x86_64-unknown-linux-gnu.tar.gz\` |
+
+          압축 파일마다 웹 서버(\`db-server\`)와 데스크톱 앱(\`db-on-rust\`)이 들어 있습니다. 실행 파일은 코드 서명하지 않아 Windows SmartScreen / macOS Gatekeeper 경고가 날 수 있습니다. 내려받은 파일은 \`SHA256SUMS.txt\` 로 확인합니다.
+          EOF
+          cat notes.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: db-on-rust ${{ needs.prepare.outputs.version }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          body_path: notes.md
+          generate_release_notes: true
+          files: assets/*
+          fail_on_unmatched_files: true

@@ -5,6 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>db-on-rust 사용 설명서</title>
 <meta name="description" content="db-on-rust 멀티 DBMS 클라이언트의 설치, 실행, 설정과 기능별 사용 방법">
+<meta name="theme-color" content="#1e1f22">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:title" content="db-on-rust 사용 설명서">
+<meta property="og:description" content="Oracle, SQL Server, MySQL/MariaDB, PostgreSQL, SQLite를 지원하는 Rust 멀티 DBMS 클라이언트의 사용 설명서">
+<meta property="og:image" content="img/01-overview.png">
 <style>
   /* 색은 앱의 디자인 토큰(DESIGN.md, frontend/tailwind.config.js 의 jb.*)과 같다. 다크 테마만 쓴다 */
   :root {
@@ -149,6 +155,7 @@
     <li><a href="#intro">1. 소개와 화면 구성</a></li>
     <li><a href="#install">2. 설치와 실행</a>
       <ol>
+        <li><a href="#download">내려받기</a></li>
         <li><a href="#req">요구 사항</a></li>
         <li><a href="#web">웹 빌드</a></li>
         <li><a href="#desktop">데스크톱 앱</a></li>
@@ -244,11 +251,29 @@
   </tbody>
 </table></div>
 
+<h3 id="download">내려받기</h3>
+<p>빌드된 실행 파일은 <a id="releases-link" href="https://github.com/OnionStar0325/db-on-rust/releases/latest">GitHub 저장소의 Releases</a>에서 내려받습니다. 플랫폼마다 압축 파일 하나에 웹 서버(<code>db-server</code>)와 데스크톱 앱(<code>db-on-rust</code>)이 들어 있습니다.</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>플랫폼</th><th>파일</th></tr></thead>
+  <tbody>
+    <tr><td>Windows (x64)</td><td><code>db-on-rust-&lt;버전&gt;-x86_64-pc-windows-msvc.zip</code></td></tr>
+    <tr><td>macOS (Apple Silicon)</td><td><code>db-on-rust-&lt;버전&gt;-aarch64-apple-darwin.tar.gz</code></td></tr>
+    <tr><td>macOS (Intel)</td><td><code>db-on-rust-&lt;버전&gt;-x86_64-apple-darwin.tar.gz</code></td></tr>
+    <tr><td>Linux (x64)</td><td><code>db-on-rust-&lt;버전&gt;-x86_64-unknown-linux-gnu.tar.gz</code></td></tr>
+  </tbody>
+</table></div>
+<ul>
+  <li><code>SHA256SUMS.txt</code>로 받은 파일을 확인할 수 있습니다 (예: <code>sha256sum -c SHA256SUMS.txt --ignore-missing</code>).</li>
+  <li>실행 파일은 코드 서명하지 않았습니다. Windows는 SmartScreen에서 '추가 정보 → 실행'을 누르고, macOS는 <code>xattr -d com.apple.quarantine db-on-rust db-server</code>로 격리 표시를 지운 뒤 실행합니다.</li>
+  <li>버전 이름에 <code>-rc</code> 같은 꼬리가 붙은 릴리스는 시험판입니다.</li>
+</ul>
+<p>직접 빌드하려면 아래 웹 빌드·데스크톱 앱의 빌드 스크립트를 씁니다.</p>
+
 <h3 id="req">요구 사항</h3>
 <ul>
   <li><b>빌드</b>: Rust stable, Node.js 22 (프론트엔드 빌드)</li>
-  <li><b>데스크톱 앱</b>: Windows는 WebView2 런타임(Windows 11 기본 포함), Linux는 webkit2gtk</li>
-  <li><b>Oracle</b>: Oracle Instant Client. <code>instantclient*</code> 폴더를 실행 파일 옆에 두면 자동으로 PATH에 추가됩니다. 소스에서 빌드할 때는 <code>--features oracle</code>이 필요합니다.</li>
+  <li><b>데스크톱 앱</b>: Windows는 WebView2 런타임(Windows 11 기본 포함), Linux는 WebKitGTK 4.1 (<code>libwebkit2gtk-4.1-0</code>)</li>
+  <li><b>Oracle</b>: Oracle Instant Client. <code>instantclient*</code> 폴더를 실행 파일 옆에 두면 자동으로 PATH에 추가됩니다. Oracle 지원은 실행 파일에 들어 있고, 실행할 때 Instant Client만 있으면 됩니다.</li>
 </ul>
 
 <h3 id="web">웹 빌드</h3>
@@ -850,6 +875,17 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
     img.addEventListener('keydown', (e) => { if (e.key === 'Enter') open(); });
   });
   zoom.addEventListener('click', () => zoom.close());
+  // GitHub Pages(https://<owner>.github.io/<repo>/)에서 열었으면 Releases 링크를 그 저장소의 최신 릴리스로 맞춘다.
+  // 파일로 열었거나 다른 곳에 올렸으면 링크는 이 절을 가리킨 채로 둔다
+  (() => {
+    const host = location.hostname;
+    if (!host.endsWith('.github.io')) return;
+    const owner = host.slice(0, -'.github.io'.length);
+    // 사용자 사이트(<owner>.github.io 저장소)는 경로에 저장소 이름이 없다
+    const first = location.pathname.split('/').filter(Boolean)[0];
+    const repo = first && !first.includes('.') ? first : host;
+    document.getElementById('releases-link').href = `https://github.com/${owner}/${repo}/releases/latest`;
+  })();
 </script>
 </body>
 </html>
