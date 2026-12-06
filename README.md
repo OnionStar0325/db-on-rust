@@ -4,7 +4,13 @@ Rust 기반 고성능 멀티 DBMS 클라이언트.
 
 Rust와 비동기 런타임(Tokio)으로 구동되는 크로스플랫폼 멀티 데이터베이스 관리 도구입니다.
 
-- 📖 **사용 설명서**: https://onionstar0325.github.io/db-on-rust/manual/ (원본: [`docs/manual/index.html`](docs/manual/index.html))
+> [!WARNING]
+> **AI로 작성된 코드입니다.** 이 프로젝트의 코드와 문서는 대부분 AI 코딩 도구로 작성되었습니다. 검증되지 않은 동작이나 결함이 있을 수 있으므로 사용에 주의하세요.
+> - 운영(Production) DB에 연결하기 전에 개발·테스트 환경에서 충분히 확인하세요.
+> - 데이터를 바꾸는 작업(그리드 편집 Apply, UPDATE/DELETE/DDL 실행) 전에는 백업을 권장합니다.
+> - 이 소프트웨어는 있는 그대로(AS IS) 제공되며, 사용으로 인한 데이터 손실이나 장애에 대해 책임지지 않습니다.
+
+- 📖 **사용 설명서**: [https://onionstar0325.github.io/db-on-rust/manual/](https://onionstar0325.github.io/db-on-rust/manual/)
 - ⬇️ **내려받기**: [Releases](https://github.com/OnionStar0325/db-on-rust/releases/latest) (Windows, macOS, Linux)
 
 ---
