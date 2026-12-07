@@ -45,3 +45,8 @@ chrono = { version = "0.4", features = ["serde"] }
 db-core = { path = "crates/db-core" }
 db-drivers = { path = "crates/db-drivers" }
 db-formatter = { path = "crates/db-formatter" }
+
+# SQLite: 암호화 DB(SQLite3 Multiple Ciphers)를 열 수 있도록 rusqlite 의 libsqlite3-sys 를 패치한 사본으로 바꾼다.
+# 번들 SQLite 소스만 sqlite3mc 로 바뀌었고, 키가 없으면 일반 SQLite 와 똑같이 동작한다 (vendor/libsqlite3-sys/PATCHED.md)
+[patch.crates-io]
+libsqlite3-sys = { path = "vendor/libsqlite3-sys" }

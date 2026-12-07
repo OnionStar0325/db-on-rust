@@ -19,10 +19,44 @@ const FORMAT_VERSION: u32 = 1;
 
 // ---------------------------------------------------------------- 비밀번호 분리/결합
 
+/// 암호화 SQLite URL(`sqlite://경로?cipher=...`)이면 (물음표까지, 물음표 뒤) 를 돌려준다
+fn sqlite_cipher_query(url: &str) -> Option<(&str, &str)> {
+    if !url.trim_start().starts_with("sqlite:") {
+        return None;
+    }
+    let (head, query) = url.rsplit_once('?')?;
+    query.split('&').any(|p| p.split('=').next().is_some_and(|k| k.eq_ignore_ascii_case("cipher"))).then_some((head, query))
+}
+
+/// 암호화 SQLite URL 의 키(`key=`)를 비밀번호처럼 분리한다. 키는 URL 에 적힌 그대로(퍼센트 인코딩 포함). 암호화 SQLite URL 이 아니면 None
+fn split_sqlite_key(url: &str) -> Option<(String, Option<String>)> {
+    let (head, query) = sqlite_cipher_query(url)?;
+    let mut secret = None;
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|p| {
+            if p.split('=').next().is_some_and(|k| k.eq_ignore_ascii_case("key")) {
+                let v = p.split_once('=').map(|(_, v)| v).unwrap_or("");
+                if !v.is_empty() {
+                    secret = Some(v.to_string());
+                }
+                false
+            } else {
+                true
+            }
+        })
+        .collect();
+    Some((format!("{head}?{}", kept.join("&")), secret))
+}
+
 /// 접속 URL 에서 비밀번호를 분리한다. 반환: (비밀번호를 뺀 URL, 비밀번호). 비밀번호는 URL 에 적힌 그대로(퍼센트 인코딩 포함).
 ///  - `scheme://user:password@host/db` → `scheme://user@host/db`
 ///  - ADO 형식 `...;Password=xxx;...` → `...;...`
+///  - 암호화 SQLite `sqlite://경로?cipher=chacha20&key=xxx` → `sqlite://경로?cipher=chacha20` (키를 비밀번호처럼 다룬다)
 pub fn split_secret(url: &str) -> (String, Option<String>) {
+    if let Some(r) = split_sqlite_key(url) {
+        return r;
+    }
     if let Some((scheme, rest)) = url.split_once("://") {
         let auth_end = rest.find(['/', '?']).unwrap_or(rest.len());
         let authority = &rest[..auth_end];
@@ -60,6 +94,10 @@ pub fn split_secret(url: &str) -> (String, Option<String>) {
 
 /// `split_secret` 의 반대: 비밀번호가 없는 URL 에 비밀번호를 다시 넣는다.
 pub fn join_secret(url: &str, password: &str) -> String {
+    if let Some((_, query)) = sqlite_cipher_query(url) {
+        let sep = if query.is_empty() || query.ends_with('&') { "" } else { "&" };
+        return format!("{url}{sep}key={password}");
+    }
     if let Some((scheme, rest)) = url.split_once("://") {
         let auth_end = rest.find(['/', '?']).unwrap_or(rest.len());
         let authority = &rest[..auth_end];
@@ -595,6 +633,22 @@ mod tests {
         let (u, p) = split_secret("oracle://scott:ti@ger@host:1521/XE");
         assert_eq!((u.as_str(), p.as_deref()), ("oracle://scott@host:1521/XE", Some("ti@ger")));
         assert_eq!(join_secret(&u, "ti@ger"), "oracle://scott:ti@ger@host:1521/XE");
+    }
+
+    #[test]
+    fn sqlite_cipher_key_is_a_secret() {
+        let url = "sqlite://C:/data/a.db?cipher=sqlcipher&legacy=3&key=p%40ss";
+        let (u, p) = split_secret(url);
+        assert_eq!((u.as_str(), p.as_deref()), ("sqlite://C:/data/a.db?cipher=sqlcipher&legacy=3", Some("p%40ss")));
+        assert_eq!(join_secret(&u, "p%40ss"), url);
+        // 키가 가운데 있어도 분리하고, 다시 붙이면 끝에 온다
+        let (u, p) = split_secret("sqlite://a.db?key=k&cipher=chacha20");
+        assert_eq!((u.as_str(), p.as_deref()), ("sqlite://a.db?cipher=chacha20", Some("k")));
+        assert_eq!(join_secret(&u, "k"), "sqlite://a.db?cipher=chacha20&key=k");
+        // 키가 없는 암호화 URL 과 일반 SQLite URL
+        assert_eq!(split_secret("sqlite://a.db?cipher=chacha20"), ("sqlite://a.db?cipher=chacha20".to_string(), None));
+        assert_eq!(split_secret("sqlite://a?b.db"), ("sqlite://a?b.db".to_string(), None));
+        assert_eq!(join_secret("sqlite://a.db", "k"), "sqlite://a.db");
     }
 
     #[test]

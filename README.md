@@ -19,6 +19,7 @@ Rust와 비동기 런타임(Tokio)으로 구동되는 크로스플랫폼 멀티 
 
 1. **Multi-Database 지원 & 유연한 확장성**
    - Oracle, Microsoft SQL Server, MySQL / MariaDB, PostgreSQL, SQLite 기본 지원.
+   - 암호화 SQLite DB 열기 (SQLite3 Multiple Ciphers: SQLCipher, ChaCha20, AES, RC4, Ascon, AEGIS).
    - `DbConnection`, `SchemaProvider`, `DbDriver` 트레이트(Trait) 기반의 확장 가능한(플러그인형) 아키텍처.
 2. **동적 변수 바인딩 (Variable Binding)**
    - 콜론(`:var`), 달러(`$var`, `$1`) 기본 지원.

@@ -24,20 +24,10 @@ impl DbDriver for SqliteDriver {
     }
 
     async fn connect(&self, connection_url: &str) -> Result<Box<dyn DbConnection>, DbError> {
-        let path = parse_sqlite_path(connection_url);
-        let conn = task::spawn_blocking(move || {
-            if path == ":memory:" {
-                Connection::open_in_memory()
-            } else {
-                if let Some(parent) = Path::new(&path).parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                Connection::open(&path)
-            }
-        })
-        .await
-        .map_err(|e| DbError::ConnectionError(e.to_string()))?
-        .map_err(|e| DbError::ConnectionError(e.to_string()))?;
+        let target = parse_sqlite_url(connection_url)?;
+        let conn = task::spawn_blocking(move || open_sqlite(&target, true))
+            .await
+            .map_err(|e| DbError::ConnectionError(e.to_string()))??;
 
         let cancel = Arc::new(SqliteCancel(conn.get_interrupt_handle()));
         Ok(Box::new(SqliteConnection {
@@ -48,17 +38,10 @@ impl DbDriver for SqliteDriver {
     }
 
     async fn schema_provider(&self, connection_url: &str) -> Result<Box<dyn SchemaProvider>, DbError> {
-        let path = parse_sqlite_path(connection_url);
-        let conn = task::spawn_blocking(move || {
-            if path == ":memory:" {
-                Connection::open_in_memory()
-            } else {
-                Connection::open(&path)
-            }
-        })
-        .await
-        .map_err(|e| DbError::ConnectionError(e.to_string()))?
-        .map_err(|e| DbError::ConnectionError(e.to_string()))?;
+        let target = parse_sqlite_url(connection_url)?;
+        let conn = task::spawn_blocking(move || open_sqlite(&target, false))
+            .await
+            .map_err(|e| DbError::ConnectionError(e.to_string()))??;
 
         Ok(Box::new(SqliteSchemaProvider {
             conn: Arc::new(Mutex::new(conn)),
@@ -75,6 +58,177 @@ fn parse_sqlite_path(url: &str) -> String {
     } else {
         clean.to_string()
     }
+}
+
+// ---------------------------------------------------------------- 암호화 DB (SQLite3 Multiple Ciphers)
+//
+// 접속 URL: `sqlite://<경로>?cipher=<암호 방식>[&<매개변수>=<값>...][&key=<키>]`
+//  - cipher: sqlite3mc 암호 방식 (chacha20, sqlcipher, aes128cbc, aes256cbc, rc4, ascon128, aegis)
+//  - 매개변수: 그 암호 방식의 설정 (예: SQLCipher 4 이전 파일은 legacy=3, kdf_iter=64000). PRAGMA <이름> = <값> 으로 적용한다
+//  - key: 퍼센트 인코딩한 키. `x'0123…'` 형식이면 16진수 원시 키(PRAGMA hexkey), 그 밖에는 암호문(PRAGMA key)
+// 물음표 뒤에 `cipher=` 가 없으면 경로의 일부로 보고 예전처럼 그대로 연다 (암호화하지 않은 DB 는 동작이 바뀌지 않는다).
+
+/// sqlite3mc 가 지원하는 암호 방식 이름
+pub const SQLITE_CIPHERS: [&str; 7] = ["chacha20", "sqlcipher", "aes128cbc", "aes256cbc", "rc4", "ascon128", "aegis"];
+
+/// SQLite 접속 대상
+#[derive(Debug, Clone, PartialEq)]
+pub struct SqliteTarget {
+    pub path: String,
+    pub cipher: Option<SqliteCipher>,
+}
+
+/// 암호화 DB 를 여는 설정
+#[derive(Debug, Clone, PartialEq)]
+pub struct SqliteCipher {
+    pub name: String,
+    /// 암호 방식 매개변수 (이름, 값). URL 에 적힌 순서대로 적용한다
+    pub params: Vec<(String, String)>,
+    /// 키 (퍼센트 디코딩한 값). 없으면 열 수 없다 (자격 증명 저장소에서 키를 찾지 못한 경우 등)
+    pub key: Option<String>,
+}
+
+fn percent_decode(s: &str) -> Result<String, DbError> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok());
+                match hex {
+                    Some(b) => {
+                        out.push(b);
+                        i += 3;
+                    }
+                    None => return Err(DbError::ConnectionError("invalid percent encoding in the SQLite URL".to_string())),
+                }
+            }
+            b'%' => return Err(DbError::ConnectionError("invalid percent encoding in the SQLite URL".to_string())),
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).map_err(|_| DbError::ConnectionError("the SQLite URL is not valid UTF-8 after decoding".to_string()))
+}
+
+fn is_param_name(s: &str) -> bool {
+    !s.is_empty() && s.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn is_param_value(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+/// `sqlite://경로[?cipher=...]` 해석. 암호화 매개변수가 잘못되었으면 오류
+pub fn parse_sqlite_url(url: &str) -> Result<SqliteTarget, DbError> {
+    let full = parse_sqlite_path(url);
+    let Some((path, query)) = full.rsplit_once('?') else {
+        return Ok(SqliteTarget { path: full, cipher: None });
+    };
+    let pairs: Vec<(&str, &str)> = query.split('&').filter(|p| !p.is_empty()).map(|p| p.split_once('=').unwrap_or((p, ""))).collect();
+    if !pairs.iter().any(|(k, _)| k.eq_ignore_ascii_case("cipher")) {
+        return Ok(SqliteTarget { path: full, cipher: None });
+    }
+    let mut name = String::new();
+    let mut params = Vec::new();
+    let mut key = None;
+    for (k, v) in pairs {
+        let lower = k.to_ascii_lowercase();
+        match lower.as_str() {
+            "cipher" => {
+                let v = percent_decode(v)?.to_ascii_lowercase();
+                if !SQLITE_CIPHERS.contains(&v.as_str()) {
+                    return Err(DbError::ConnectionError(format!(
+                        "unknown SQLite cipher '{v}' (supported: {})",
+                        SQLITE_CIPHERS.join(", ")
+                    )));
+                }
+                name = v;
+            }
+            "key" => {
+                let v = percent_decode(v)?;
+                if !v.is_empty() {
+                    key = Some(v);
+                }
+            }
+            _ => {
+                let v = percent_decode(v)?;
+                if !is_param_name(k) || !is_param_value(&v) {
+                    return Err(DbError::ConnectionError(format!("invalid SQLite cipher parameter '{k}={v}'")));
+                }
+                params.push((lower, v));
+            }
+        }
+    }
+    Ok(SqliteTarget {
+        path: path.to_string(),
+        cipher: Some(SqliteCipher { name, params, key }),
+    })
+}
+
+/// 결과 행이 있을 수 있는 PRAGMA 실행 (sqlite3mc 의 PRAGMA cipher 는 값을 돌려준다)
+fn run_pragma(conn: &Connection, sql: &str) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare(sql)?;
+    let mut rows = stmt.query([])?;
+    while rows.next()?.is_some() {}
+    Ok(())
+}
+
+/// `x'0123ABCD'` 형식이면 16진수 문자열
+fn hex_key(key: &str) -> Option<&str> {
+    let inner = key.strip_prefix("x'").or_else(|| key.strip_prefix("X'"))?.strip_suffix('\'')?;
+    (!inner.is_empty() && inner.len() % 2 == 0 && inner.chars().all(|c| c.is_ascii_hexdigit())).then_some(inner)
+}
+
+/// 접속 대상 열기. 암호화 설정이 있으면 키를 적용하고 실제로 읽을 수 있는지 확인한다.
+/// create_parent: 일반 DB 를 처음 만들 때 상위 폴더를 만든다 (암호화 DB 는 있는 파일만 연다)
+pub fn open_sqlite(target: &SqliteTarget, create_parent: bool) -> Result<Connection, DbError> {
+    let conn_err = |e: rusqlite::Error| DbError::ConnectionError(e.to_string());
+    let Some(cipher) = &target.cipher else {
+        // 암호화하지 않은 DB: 예전과 같은 방식
+        if target.path == ":memory:" {
+            return Connection::open_in_memory().map_err(conn_err);
+        }
+        if create_parent {
+            if let Some(parent) = Path::new(&target.path).parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+        }
+        return Connection::open(&target.path).map_err(conn_err);
+    };
+    // 암호화 DB 는 기존 파일만 연다 (경로를 잘못 적어 빈 암호화 DB 가 새로 생기지 않게)
+    if !Path::new(&target.path).is_file() {
+        return Err(DbError::ConnectionError(format!("encrypted SQLite database file not found: {}", target.path)));
+    }
+    let Some(key) = &cipher.key else {
+        return Err(DbError::ConnectionError("the encryption key for this SQLite database is missing".to_string()));
+    };
+    let conn = Connection::open(&target.path).map_err(conn_err)?;
+    let setup = || -> rusqlite::Result<()> {
+        run_pragma(&conn, &format!("PRAGMA cipher = '{}'", cipher.name))?;
+        for (name, value) in &cipher.params {
+            run_pragma(&conn, &format!("PRAGMA {name} = {value}"))?;
+        }
+        match hex_key(key) {
+            Some(hex) => run_pragma(&conn, &format!("PRAGMA hexkey = '{hex}'")),
+            None => run_pragma(&conn, &format!("PRAGMA key = '{}'", key.replace('\'', "''"))),
+        }
+    };
+    setup().map_err(|e| DbError::ConnectionError(format!("cannot apply the SQLite cipher settings: {e}")))?;
+    // 키나 암호 방식이 틀리면 첫 읽기에서 "file is not a database" 가 난다
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)).map_err(|e| {
+        DbError::ConnectionError(format!(
+            "cannot open the encrypted SQLite database: wrong key or cipher settings ({e})"
+        ))
+    })?;
+    Ok(conn)
 }
 
 /// rusqlite 행 → RowData. 문자열은 JSON 모양이어도 원문 그대로 둔다

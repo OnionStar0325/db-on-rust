@@ -90,6 +90,10 @@ interface FormState {
   /** tnsnames.ora 파일 경로 또는 그 파일이 있는 디렉터리 */
   tnsAdmin: string;
   tnsName: string;
+  /** SQLite 암호화 방식 (SQLite3 Multiple Ciphers). 빈 문자열 = 암호화하지 않은 DB. 키는 password 칸을 쓴다 */
+  sqliteCipher: string;
+  /** SQLite 암호화 추가 매개변수 (예: legacy=3 kdf_iter=64000) */
+  sqliteParams: string;
 }
 
 const emptyForm = (type: DbType = 'postgres'): FormState => ({
@@ -120,7 +124,26 @@ const emptyForm = (type: DbType = 'postgres'): FormState => ({
   oracleMethod: 'connstr',
   tnsAdmin: '',
   tnsName: '',
+  sqliteCipher: '',
+  sqliteParams: '',
 });
+
+/** SQLite3 Multiple Ciphers 암호 방식 (서버 SQLITE_CIPHERS 와 같은 이름) */
+export const SQLITE_CIPHERS: { value: string; label: string }[] = [
+  { value: 'chacha20', label: 'ChaCha20-Poly1305 (sqleet)' },
+  { value: 'sqlcipher', label: 'SQLCipher (AES-256)' },
+  { value: 'aes256cbc', label: 'AES-256 CBC (wxSQLite3)' },
+  { value: 'aes128cbc', label: 'AES-128 CBC (wxSQLite3)' },
+  { value: 'rc4', label: 'RC4 (System.Data.SQLite)' },
+  { value: 'ascon128', label: 'Ascon-128' },
+  { value: 'aegis', label: 'AEGIS' },
+];
+
+/** 추가 매개변수 입력(공백·쉼표·& 구분 "이름=값")을 URL 조각 목록으로. 형식이 틀린 항목이 있으면 null */
+export const cipherParamList = (text: string): string[] | null => {
+  const items = text.split(/[\s,&]+/).filter(Boolean);
+  return items.every((x) => /^[A-Za-z_]\w*=[\w.-]+$/.test(x)) ? items : null;
+};
 
 const isTnsAlias = (s: string) => /^[A-Za-z][\w.-]*$/.test(s);
 
@@ -129,7 +152,14 @@ export const detectType = (url: string): DbType =>
 
 export const buildUrl = (f: FormState): string => {
   if (f.mode === 'url') return f.url.trim();
-  if (f.type === 'sqlite') return `sqlite://${f.filePath.trim()}`;
+  if (f.type === 'sqlite') {
+    const path = `sqlite://${f.filePath.trim()}`;
+    if (!f.sqliteCipher) return path;
+    // 암호화 DB: ?cipher=…&매개변수…&key=… (키는 서버가 비밀번호처럼 분리해 자격 증명 저장소에 둔다)
+    const parts = [`cipher=${f.sqliteCipher}`, ...(cipherParamList(f.sqliteParams) ?? [])];
+    if (f.password) parts.push(`key=${encodeURIComponent(f.password)}`);
+    return `${path}?${parts.join('&')}`;
+  }
   const auth = f.user ? `${encodeURIComponent(f.user)}${f.password ? ':' + encodeURIComponent(f.password) : ''}@` : '';
   if (f.type === 'oracle' && f.oracleMethod === 'tns') {
     const loc = f.tnsAdmin.trim();
@@ -156,7 +186,32 @@ export const buildUrl = (f: FormState): string => {
 /** 저장된 URL을 필드로 역파싱 (실패 시 URL 모드로 폴백) */
 const parseUrl = (url: string): Partial<FormState> => {
   const type = detectType(url);
-  if (type === 'sqlite') return { type, filePath: url.replace(/^sqlite:(\/\/)?/, '') };
+  if (type === 'sqlite') {
+    const full = url.replace(/^sqlite:(\/\/)?/, '');
+    const q = full.lastIndexOf('?');
+    const pairs = q >= 0 ? full.slice(q + 1).split('&').filter(Boolean).map((x) => [x.split('=')[0], x.slice(x.indexOf('=') + 1)]) : [];
+    // 물음표 뒤에 cipher= 가 없으면 경로의 일부 (예전 URL)
+    const cipher = pairs.find(([k]) => k.toLowerCase() === 'cipher');
+    if (!cipher) return { type, filePath: full };
+    const dec = (v: string) => {
+      try {
+        return decodeURIComponent(v.replace(/\+/g, ' '));
+      } catch {
+        return v;
+      }
+    };
+    const key = pairs.find(([k]) => k.toLowerCase() === 'key');
+    return {
+      type,
+      filePath: full.slice(0, q),
+      sqliteCipher: cipher[1].toLowerCase(),
+      sqliteParams: pairs
+        .filter(([k]) => !['cipher', 'key'].includes(k.toLowerCase()))
+        .map(([k, v]) => `${k}=${dec(v)}`)
+        .join(' '),
+      password: key ? dec(key[1]) : '',
+    };
+  }
   const m = url.match(/^[a-z]+:\/\/(?:([^:@/]*)(?::([^@/]*))?@)?([^:/?]+)(?::(\d+))?(?:\/([^?]*))?(\?.*)?$/i);
   if (!m) return { type, mode: 'url', url };
   if (type === 'oracle' && !m[5]) {
@@ -355,7 +410,15 @@ export const DataSourceModal: React.FC<Props> = ({
 
   const validate = (): string | null => {
     if (form.mode === 'url') return url ? null : t('ds.errUrl');
-    if (form.type === 'sqlite') return form.filePath.trim() ? null : t('ds.errFile');
+    if (form.type === 'sqlite') {
+      if (!form.filePath.trim()) return t('ds.errFile');
+      if (form.sqliteCipher) {
+        if (cipherParamList(form.sqliteParams) === null) return t('ds.errCipherParams');
+        // 새 접속은 키가 필요하다 (저장된 접속은 비워 두면 저장된 키를 쓴다)
+        if (!form.password && !selectedId) return t('ds.errCipherKey');
+      }
+      return null;
+    }
     if (oracleTns) {
       if (!isTnsAlias(form.tnsName.trim())) return t('ds.errTnsName');
       return form.user.trim() ? null : t('ds.errUser');
@@ -688,6 +751,46 @@ export const DataSourceModal: React.FC<Props> = ({
                       <span>{t('fs.browse')}</span>
                     </button>
                   </div>
+                  {/* 암호화 DB (SQLite3 Multiple Ciphers): 암호 방식과 키, 필요하면 추가 매개변수 */}
+                  <div className="grid grid-cols-2 gap-3 mt-3">
+                    <div>
+                      <label className={labelCls}>{t('ds.cipher')}</label>
+                      <select value={form.sqliteCipher} onChange={(e) => set('sqliteCipher', e.target.value)} className={inputCls} data-testid="sqlite-cipher">
+                        <option value="">{t('ds.cipherNone')}</option>
+                        {SQLITE_CIPHERS.map((c) => (
+                          <option key={c.value} value={c.value}>
+                            {c.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {form.sqliteCipher && (
+                      <div>
+                        <label className={labelCls}>{t('ds.cipherKey')}</label>
+                        <div className="relative">
+                          <input
+                            type={showPw ? 'text' : 'password'}
+                            value={form.password}
+                            onChange={(e) => set('password', e.target.value)}
+                            // 저장된 키는 화면으로 받지 않는다: 비워 두면 저장된 키를 그대로 쓴다
+                            placeholder={selectedId ? t('ds.cipherKeyKeep') : t('ds.cipherKeyHint')}
+                            className={`${inputCls} pr-7`}
+                            autoComplete="new-password"
+                          />
+                          <button type="button" title={showPw ? t('ds.hidePassword') : t('ds.showPassword')} onClick={() => setShowPw(!showPw)} className="absolute right-1.5 top-1.5 text-jb-muted hover:text-jb-text">
+                            {showPw ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  {form.sqliteCipher && (
+                    <div className="mt-3">
+                      <label className={labelCls}>{t('ds.cipherParams')}</label>
+                      <input value={form.sqliteParams} onChange={(e) => set('sqliteParams', e.target.value)} className={inputCls} placeholder="legacy=3 kdf_iter=64000" spellCheck={false} />
+                      <p className="mt-1 text-[10px] text-jb-muted leading-relaxed">{t('ds.cipherHelp')}</p>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <>
