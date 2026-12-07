@@ -1,0 +1,65 @@
+[
+ {
+  "file": "sqlcipher4-default.db",
+  "query": "cipher=sqlcipher",
+  "key": "secret",
+  "digest": "120|2811611|3258.277629|2040|1536|30303030396533373965333737396231|30303439386239313862633939313437|17|1200|51|data,data_i,other,sqlite_autoindex_other_1,v_data",
+  "sample": "한글 키 🔑 '따옴표' \"큰따옴표\" 3"
+ },
+ {
+  "file": "sqlcipher4-unicode-key.db",
+  "query": "cipher=sqlcipher",
+  "key": "한글 키 🔑 'q' &=?%+",
+  "digest": "120|2811611|3258.277629|2040|1536|30303030396533373965333737396231|30303439386239313862633939313437|17|1200|51|data,data_i,other,sqlite_autoindex_other_1,v_data",
+  "sample": "한글 키 🔑 '따옴표' \"큰따옴표\" 3"
+ },
+ {
+  "file": "sqlcipher4-raw-key.db",
+  "query": "cipher=sqlcipher",
+  "key": "x'000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'",
+  "digest": "120|2811611|3258.277629|2040|1536|30303030396533373965333737396231|30303439386239313862633939313437|17|1200|51|data,data_i,other,sqlite_autoindex_other_1,v_data",
+  "sample": "한글 키 🔑 '따옴표' \"큰따옴표\" 3"
+ },
+ {
+  "file": "sqlcipher3-compat.db",
+  "query": "cipher=sqlcipher&legacy=3",
+  "key": "secret",
+  "digest": "120|2811611|3258.277629|2040|1536|30303030396533373965333737396231|30303439386239313862633939313437|17|1200|51|data,data_i,other,sqlite_autoindex_other_1,v_data",
+  "sample": "한글 키 🔑 '따옴표' \"큰따옴표\" 3"
+ },
+ {
+  "file": "sqlcipher2-compat.db",
+  "query": "cipher=sqlcipher&legacy=2",
+  "key": "secret",
+  "digest": "120|2811611|3258.277629|2040|1536|30303030396533373965333737396231|30303439386239313862633939313437|17|1200|51|data,data_i,other,sqlite_autoindex_other_1,v_data",
+  "sample": "한글 키 🔑 '따옴표' \"큰따옴표\" 3"
+ },
+ {
+  "file": "sqlcipher1-compat.db",
+  "query": "cipher=sqlcipher&legacy=1",
+  "key": "secret",
+  "digest": "120|2811611|3258.277629|2040|1536|30303030396533373965333737396231|30303439386239313862633939313437|17|1200|51|data,data_i,other,sqlite_autoindex_other_1,v_data",
+  "sample": "한글 키 🔑 '따옴표' \"큰따옴표\" 3"
+ },
+ {
+  "file": "sqlcipher4-kdf-iter.db",
+  "query": "cipher=sqlcipher&kdf_iter=64000",
+  "key": "secret",
+  "digest": "120|2811611|3258.277629|2040|1536|30303030396533373965333737396231|30303439386239313862633939313437|17|1200|51|data,data_i,other,sqlite_autoindex_other_1,v_data",
+  "sample": "한글 키 🔑 '따옴표' \"큰따옴표\" 3"
+ },
+ {
+  "file": "sqlcipher4-page-8192.db",
+  "query": "cipher=sqlcipher&legacy=4&legacy_page_size=8192",
+  "key": "secret",
+  "digest": "120|2811611|3258.277629|2040|1536|30303030396533373965333737396231|30303439386239313862633939313437|17|1200|51|data,data_i,other,sqlite_autoindex_other_1,v_data",
+  "sample": "한글 키 🔑 '따옴표' \"큰따옴표\" 3"
+ },
+ {
+  "file": "sqlcipher4-plaintext-header.db",
+  "query": "cipher=sqlcipher&plaintext_header_size=32&cipher_salt=0123456789abcdef0123456789abcdef",
+  "key": "secret",
+  "digest": "120|2811611|3258.277629|2040|1536|30303030396533373965333737396231|30303439386239313862633939313437|17|1200|51|data,data_i,other,sqlite_autoindex_other_1,v_data",
+  "sample": "한글 키 🔑 '따옴표' \"큰따옴표\" 3"
+ }
+]

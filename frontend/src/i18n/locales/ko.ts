@@ -262,7 +262,7 @@ export const ko = {
   'ds.cipherKeyHint': "암호문 또는 x'16진수'",
   'ds.cipherKeyKeep': '비워 두면 저장된 키 유지',
   'ds.cipherParams': '추가 매개변수',
-  'ds.cipherHelp': "암호 방식의 설정을 이름=값으로 적습니다 (공백으로 구분). 예: SQLCipher 3 이하로 만든 파일은 legacy=3. 키는 x'0011…'로 쓰면 16진수 원시 키로 씁니다. 기존 암호화 DB 파일만 열 수 있습니다.",
+  'ds.cipherHelp': "암호 방식의 설정을 이름=값으로 적습니다 (공백으로 구분). 예: SQLCipher 3 이하로 만든 파일은 legacy=3, 평문 헤더 파일은 plaintext_header_size=32 cipher_salt=<32자리 16진수>. SQLCipher 4 파일은 legacy를 비워 두면 자동으로 맞춥니다. 키는 x'0011…'로 쓰면 16진수 원시 키로 씁니다. 기존 암호화 DB 파일만 열 수 있습니다.",
   'ds.errCipherParams': '추가 매개변수는 이름=값 형식으로 적으세요 (예: legacy=3 kdf_iter=64000).',
   'ds.errCipherKey': '암호화 DB의 키를 입력하세요.',
   'ds.errHost': 'Host를 입력하세요.',

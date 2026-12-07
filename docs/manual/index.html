@@ -366,7 +366,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
       <li>SQLite 암호화 DB: <b>암호화 (SQLite3 Multiple Ciphers)</b>에서 파일을 만들 때 쓴 암호 방식을 고르고 <b>키</b>를 입력합니다. 지원하는 방식은 ChaCha20-Poly1305(sqleet), SQLCipher, AES-256/128 CBC(wxSQLite3), RC4(System.Data.SQLite), Ascon-128, AEGIS입니다.
         <ul>
           <li>키는 암호문으로 쓰고, <code>x'0011…'</code>처럼 쓰면 16진수 원시 키로 씁니다. 키는 비밀번호처럼 OS 자격 증명 저장소에 보관하고 접속 파일에는 남기지 않습니다. 편집할 때 비워 두면 저장된 키를 그대로 씁니다.</li>
-          <li><b>추가 매개변수</b>에는 그 암호 방식의 설정을 <code>이름=값</code>으로 공백으로 나눠 적습니다. 예: SQLCipher 3 이하로 만든 파일은 <code>legacy=3</code>, 반복 횟수를 바꾼 파일은 <code>kdf_iter=64000</code>.</li>
+          <li><b>추가 매개변수</b>에는 그 암호 방식의 설정을 <code>이름=값</code>으로 공백으로 나눠 적습니다. 예: SQLCipher 3 이하로 만든 파일은 <code>legacy=3</code>, 반복 횟수를 바꾼 파일은 <code>kdf_iter=64000</code>, 평문 헤더로 만든 파일은 <code>plaintext_header_size=32 cipher_salt=&lt;32자리 16진수 솔트&gt;</code>. SQLCipher 4(라이브러리·앱)로 만든 파일은 <code>legacy</code>를 비워 두면 자동으로 맞춰 엽니다. SQLCipher의 원시 키(<code>x'…'</code>)도 그대로 씁니다.</li>
           <li>이미 있는 암호화 DB 파일만 엽니다 (경로가 틀리면 새 파일을 만들지 않고 오류를 냅니다). 키나 설정이 맞지 않으면 "wrong key or cipher settings" 오류가 납니다.</li>
           <li>암호화하지 않은 SQLite 파일은 "없음 (일반 SQLite)"으로 두면 예전과 똑같이 열립니다.</li>
         </ul>

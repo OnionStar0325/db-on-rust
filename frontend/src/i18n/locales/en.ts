@@ -247,7 +247,7 @@ export const en: Record<MessageKey, string> = {
   'ds.cipherKeyHint': "Passphrase or x'hex'",
   'ds.cipherKeyKeep': 'Leave empty to keep the saved key',
   'ds.cipherParams': 'Extra parameters',
-  'ds.cipherHelp': "Cipher settings as name=value, separated by spaces. Example: legacy=3 for files made with SQLCipher 3 or earlier. A key written as x'0011…' is used as a raw hex key. Only existing encrypted database files can be opened.",
+  'ds.cipherHelp': "Cipher settings as name=value, separated by spaces. Example: legacy=3 for files made with SQLCipher 3 or earlier, plaintext_header_size=32 cipher_salt=<32 hex digits> for files with a plaintext header. SQLCipher 4 files open without legacy. A key written as x'0011…' is used as a raw hex key. Only existing encrypted database files can be opened.",
   'ds.errCipherParams': 'Write extra parameters as name=value (for example legacy=3 kdf_iter=64000).',
   'ds.errCipherKey': 'Enter the key of the encrypted database.',
   'ds.errHost': 'Enter a host.',

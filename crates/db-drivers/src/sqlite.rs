@@ -210,15 +210,54 @@ pub fn open_sqlite(target: &SqliteTarget, create_parent: bool) -> Result<Connect
     let Some(key) = &cipher.key else {
         return Err(DbError::ConnectionError("the encryption key for this SQLite database is missing".to_string()));
     };
-    let conn = Connection::open(&target.path).map_err(conn_err)?;
-    let setup = || -> rusqlite::Result<()> {
-        run_pragma(&conn, &format!("PRAGMA cipher = '{}'", cipher.name))?;
-        for (name, value) in &cipher.params {
-            run_pragma(&conn, &format!("PRAGMA {name} = {value}"))?;
+    // SQLCipher: legacy 를 적지 않았으면 sqlite3mc 의 기본(legacy=0)으로 먼저 열고, 맞지 않으면 SQLCipher 4 가 만든 파일 형식(legacy=4)으로 다시 연다.
+    // (SQLCipher 라이브러리·앱으로 만든 파일은 legacy=4 여야 열린다)
+    let mut attempts = vec![cipher.params.clone()];
+    if cipher.name == "sqlcipher" && !cipher.params.iter().any(|(n, _)| n == "legacy") {
+        let mut with_legacy = vec![("legacy".to_string(), "4".to_string())];
+        with_legacy.extend(cipher.params.iter().cloned());
+        attempts.push(with_legacy);
+    }
+    // 키 형식: x'16진수' 는 PRAGMA hexkey (16진수를 바이트로 바꾼 키). SQLCipher 는 x'…' 를 그대로 넘기면 원시 키(키 유도 없음)로 쓰므로 그것부터 시도한다
+    let key_forms: Vec<KeyForm> = match hex_key(key) {
+        Some(hex) if cipher.name == "sqlcipher" => vec![KeyForm::Passphrase(key.clone()), KeyForm::Hex(hex.to_string())],
+        Some(hex) => vec![KeyForm::Hex(hex.to_string())],
+        None => vec![KeyForm::Passphrase(key.clone())],
+    };
+    let mut first_err = None;
+    for params in &attempts {
+        for form in &key_forms {
+            match open_with_cipher(&target.path, &cipher.name, params, form) {
+                Ok(conn) => return Ok(conn),
+                Err(e) => {
+                    first_err.get_or_insert(e);
+                }
+            }
         }
-        match hex_key(key) {
-            Some(hex) => run_pragma(&conn, &format!("PRAGMA hexkey = '{hex}'")),
-            None => run_pragma(&conn, &format!("PRAGMA key = '{}'", key.replace('\'', "''"))),
+    }
+    Err(first_err.expect("at least one attempt"))
+}
+
+/// 키를 넘기는 방법
+enum KeyForm {
+    /// PRAGMA key = '…' (암호문. SQLCipher 는 x'…' 형식이면 원시 키)
+    Passphrase(String),
+    /// PRAGMA hexkey = '…' (16진수를 바이트로 바꾼 키)
+    Hex(String),
+}
+
+/// 암호 설정(cipher → 매개변수 → 키)을 적용해 열고, 실제로 읽을 수 있는지 확인한다
+fn open_with_cipher(path: &str, cipher: &str, params: &[(String, String)], key: &KeyForm) -> Result<Connection, DbError> {
+    let conn = Connection::open(path).map_err(|e| DbError::ConnectionError(e.to_string()))?;
+    let setup = || -> rusqlite::Result<()> {
+        run_pragma(&conn, &format!("PRAGMA cipher = '{cipher}'"))?;
+        for (name, value) in params {
+            // 값은 따옴표로 감싼다: aegis-256x2 같은 이름이 식으로 해석되지 않게 (숫자도 문자열로 받아 같은 값이 된다)
+            run_pragma(&conn, &format!("PRAGMA {name} = '{value}'"))?;
+        }
+        match key {
+            KeyForm::Hex(hex) => run_pragma(&conn, &format!("PRAGMA hexkey = '{hex}'")),
+            KeyForm::Passphrase(k) => run_pragma(&conn, &format!("PRAGMA key = '{}'", k.replace('\'', "''"))),
         }
     };
     setup().map_err(|e| DbError::ConnectionError(format!("cannot apply the SQLite cipher settings: {e}")))?;

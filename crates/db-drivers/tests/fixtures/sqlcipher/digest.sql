@@ -1,0 +1,1 @@
+SELECT count(*) || '|' || sum(i) || '|' || printf('%.6f', total(r)) || '|' || sum(length(t)) || '|' || sum(length(b)) || '|' || hex(min(b)) || '|' || hex(max(b)) || '|' || sum(t IS NULL) || '|' || max(length(t)) || '|' || (SELECT count(*) FROM v_data) || '|' || (SELECT group_concat(name, ',') FROM (SELECT name FROM sqlite_master ORDER BY name)) FROM data
