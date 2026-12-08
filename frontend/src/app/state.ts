@@ -42,6 +42,10 @@ export interface AppState {
   tabActionsRef: MutableRefObject<TabActions | null>;
   /** 실행 취소 확인을 이미 받았음 (다시 실행하는 동안만 true) */
   runConfirmedRef: MutableRefObject<boolean>;
+  /**
+   * 비밀번호를 저장하지 않는 접속의 비밀번호 입력 창을 띄운다. rerun: 접속에 성공하면 다시 실행할 쿼리 (handleRun 인자)
+   */
+  requestLogin: (conn: ConnectionProfile, rerun?: [RunMode, string | undefined, boolean]) => void;
 
   // ---- 접속
   connections: ConnectionProfile[];

@@ -25,7 +25,7 @@ export function createQueryActions(
     t, message, settings, tabs, setTabs, tabsRef, activeTabId, activeTabIdRef, currentConnection, sqlRef, selectionRef, replaceSql, replaceSqlRange,
     pendingRun, lastRun, isRunning, startRun, endRun, abortOf, setResultSeq, log, setVariableModal, setCacheVersion, resetGridUndo,
     fetchInfo, setFetchInfo, setQueryResult, setGridContext, setSelectedCellData, setDirtyCells, setNewRows, setDeletedRows,
-    setApplySql, setApplyError, closeCursor, setTabTx, handleRunMultiDb, tabActionsRef, gridActiveRef, dropSessionCursor,
+    setApplySql, setApplyError, closeCursor, setTabTx, handleRunMultiDb, tabActionsRef, gridActiveRef, dropSessionCursor, requestLogin,
   } = s;
 
   // SQL 포맷팅. 선택 영역이 있으면 그 영역만 포맷팅한다
@@ -90,6 +90,11 @@ export function createQueryActions(
       return;
     }
     if (!currentConnection || isRunning) return;
+    // 비밀번호를 저장하지 않는 접속: 이번 실행에서 아직 입력받지 않았으면 입력 창을 띄우고, 접속하면 이어서 실행한다
+    if (currentConnection.login_required) {
+      requestLogin(currentConnection, [mode, overrideText, newResult]);
+      return;
+    }
     const text = overrideText ?? resolveRunText(mode);
     if (!text.trim()) {
       message.warning(t('app.nothingToRun'));

@@ -107,6 +107,11 @@ export function useCurrentSchema(currentConnection: ConnectionProfile | null) {
       setCurrentSchema('main');
       return;
     }
+    // 비밀번호를 아직 입력받지 않은 접속은 조회하지 않는다 (입력 창에서 접속한 뒤 다시 조회)
+    if (currentConnection.login_required) {
+      setCurrentSchema(null);
+      return;
+    }
     const sqlText = currentSchemaQuery(kind);
     if (!sqlText) {
       setCurrentSchema(null);
@@ -127,7 +132,7 @@ export function useCurrentSchema(currentConnection: ConnectionProfile | null) {
         if ((err as { name?: string })?.name !== 'AbortError') setCurrentSchema(null);
       });
     return () => controller.abort();
-  }, [currentConnection?.id, currentConnection?.connection_url]);
+  }, [currentConnection?.id, currentConnection?.connection_url, currentConnection?.login_required]);
 
   return currentSchema;
 }

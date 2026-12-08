@@ -28,6 +28,11 @@ fn sqlite_cipher_query(url: &str) -> Option<(&str, &str)> {
     query.split('&').any(|p| p.split('=').next().is_some_and(|k| k.eq_ignore_ascii_case("cipher"))).then_some((head, query))
 }
 
+/// 접속할 때 비밀번호(키)가 필요한 URL 인지: 일반 SQLite 파일은 필요 없고, 암호화 SQLite 와 그 밖의 DB 는 필요하다
+pub fn needs_secret(url: &str) -> bool {
+    !url.trim_start().starts_with("sqlite") || sqlite_cipher_query(url).is_some()
+}
+
 /// 암호화 SQLite URL 의 키(`key=`)를 비밀번호처럼 분리한다. 키는 URL 에 적힌 그대로(퍼센트 인코딩 포함). 암호화 SQLite URL 이 아니면 None
 fn split_sqlite_key(url: &str) -> Option<(String, Option<String>)> {
     let (head, query) = sqlite_cipher_query(url)?;
@@ -219,6 +224,13 @@ struct PersistedProfile {
     /// 비밀번호가 자격 증명 저장소에 있는지
     #[serde(default)]
     has_secret: bool,
+    /// 비밀번호를 저장하는 접속인지 (예전 파일에는 없으므로 기본 true)
+    #[serde(default = "default_true")]
+    save_password: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize)]
@@ -394,7 +406,8 @@ impl Store {
             .connections
             .into_iter()
             .map(|p| {
-                let (url, missing) = if p.has_secret {
+                // 비밀번호를 저장하지 않는 접속은 저장소를 보지 않는다 (접속할 때 입력받는다)
+                let (url, missing) = if p.has_secret && p.save_password {
                     match self.secrets.get(&p.id) {
                         Ok(Some(secret)) => {
                             let url = join_secret(&p.connection_url, &secret);
@@ -426,6 +439,8 @@ impl Store {
                     pool_idle_secs: p.pool_idle_secs,
                     manual_commit: p.manual_commit,
                     warn_nolock: p.warn_nolock,
+                    save_password: p.save_password,
+                    login_required: false,
                 }
             })
             .collect())
@@ -440,6 +455,9 @@ impl Store {
         for p in profiles {
             let (stripped, secret) = split_secret(&p.connection_url);
             let mut has_secret = false;
+            // 비밀번호를 저장하지 않는 접속: 입력받은 비밀번호(메모리)는 쓰지 않고, 예전에 저장한 값이 있으면 지운다
+            let secret = if p.save_password { secret } else { None };
+            let forget_saved = !p.save_password;
             match &secret {
                 Some(s) => {
                     let unchanged = matches!(self.known().get(&p.id), Some(Some(k)) if k == s);
@@ -459,7 +477,7 @@ impl Store {
                     }
                 }
                 // 비밀번호를 지운 접속은 저장소의 값도 지운다 (비밀번호가 없어서 missing 표시된 접속은 건드리지 않음)
-                None if !p.secret_missing => {
+                None if !p.secret_missing || forget_saved => {
                     if !matches!(self.known().get(&p.id), Some(None)) {
                         match self.secrets.delete(&p.id) {
                             Ok(()) => {
@@ -471,7 +489,7 @@ impl Store {
                         }
                     }
                 }
-                None => has_secret = true, // 저장소에는 아직 남아 있을 수 있으므로 표시 유지
+                None => has_secret = true, // 저장소에는 아직 남아 있을 수 있으므로 표시 유지 (저장하는 접속의 missing 표시)
             }
             persisted.push(PersistedProfile {
                 id: p.id.clone(),
@@ -487,6 +505,7 @@ impl Store {
                 manual_commit: p.manual_commit,
                 warn_nolock: p.warn_nolock,
                 has_secret,
+                save_password: p.save_password,
             });
         }
         let file = ConnectionsFile { version: FORMAT_VERSION, groups: groups.to_vec(), connections: persisted };
@@ -682,6 +701,8 @@ mod tests {
             pool_idle_secs: None,
             manual_commit: false,
             warn_nolock: false,
+            save_password: true,
+            login_required: false,
             secret_missing: false,
             group: Some("Prod".into()),
         }
@@ -724,6 +745,45 @@ mod tests {
         store.save_profiles(&loaded, &[]).unwrap();
         assert!(store.load_profiles().unwrap()[0].secret_missing);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn unsaved_passwords_stay_out_of_the_file_and_the_credential_store() {
+        let dir = temp_dir("nosave");
+        let secrets = Arc::new(MemorySecretStore::default());
+        let store = Store::new(dir.clone(), secrets.clone());
+        // 처음에는 저장하는 접속으로 저장 → 저장소에 들어간다
+        let mut p = profile("a", "postgres://u:pw%21@h:5432/d");
+        store.save_profiles(&[p.clone()], &[]).unwrap();
+        assert_eq!(secrets.get("a").unwrap().as_deref(), Some("pw%21"));
+        // 저장하지 않음으로 바꾸면 메모리의 비밀번호는 남겨도 저장소에서는 지운다
+        p.save_password = false;
+        store.save_profiles(&[p.clone()], &[]).unwrap();
+        assert_eq!(secrets.get("a").unwrap(), None);
+        let text = std::fs::read_to_string(store.connections_path()).unwrap();
+        assert!(!text.contains("pw%21"));
+        assert!(text.contains("\"save_password\": false"));
+        // 다시 불러오면 비밀번호 없이, 저장하지 않는 접속으로 (missing 표시 아님)
+        let loaded = store.load_profiles().unwrap();
+        assert_eq!(loaded[0].connection_url, "postgres://u@h:5432/d");
+        assert!(!loaded[0].save_password && !loaded[0].secret_missing);
+        // 화면으로 보내는 프로필은 입력이 필요하다고 표시하고, 메모리에 비밀번호가 있으면 표시하지 않는다
+        assert!(crate::secrets::public_profile(&loaded[0]).login_required);
+        assert!(!crate::secrets::public_profile(&p).login_required);
+        // 일반 SQLite 파일은 비밀번호가 없어도 입력을 묻지 않는다. 암호화 SQLite 는 키를 묻는다
+        let mut s = profile("s", "sqlite://x.db");
+        s.save_password = false;
+        assert!(!crate::secrets::public_profile(&s).login_required);
+        s.connection_url = "sqlite://x.db?cipher=chacha20".into();
+        assert!(crate::secrets::public_profile(&s).login_required);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn old_files_keep_saving_passwords() {
+        // save_password 가 없는 예전 파일은 저장하는 접속으로 읽는다
+        let p: PersistedProfile = serde_json::from_str(r#"{"id":"a","name":"n","level":"local","connection_url":"postgres://u@h/d","has_secret":true}"#).unwrap();
+        assert!(p.save_password);
     }
 
     #[test]

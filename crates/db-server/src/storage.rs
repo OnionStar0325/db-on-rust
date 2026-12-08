@@ -190,7 +190,8 @@ fn build_export(state: &AppState, include_passwords: bool) -> serde_json::Value 
     let entries: Vec<serde_json::Value> = profiles
         .iter()
         .map(|p| {
-            let url = if include_passwords { p.connection_url.clone() } else { split_secret(&p.connection_url).0 };
+            // 비밀번호를 저장하지 않는 접속은 이번 실행에서 입력받은 비밀번호도 내보내지 않는다
+            let url = if include_passwords && p.save_password { p.connection_url.clone() } else { split_secret(&p.connection_url).0 };
             serde_json::json!({
                 "name": p.name,
                 "level": level_name(&p.environment.level),

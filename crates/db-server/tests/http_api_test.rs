@@ -222,3 +222,47 @@ async fn connected_list_shows_connections_with_open_db_connections() {
     let (_, gone) = call(&app, "GET", "/api/pool/connected", None).await;
     assert!(!gone.as_array().unwrap().iter().any(|v| v == &json!(id)), "disconnected: {gone}");
 }
+
+/// 비밀번호(키)를 저장하지 않는 접속: 입력 전에는 login_required, 틀린 키는 400, 맞는 키로 로그인하면 이번 실행 동안 그 접속으로 실행된다
+#[tokio::test]
+async fn unsaved_key_requires_login_and_is_kept_in_memory() {
+    let (app, dir) = app("login").await;
+    let db = dir.join("enc.db");
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../db-drivers/tests/fixtures/sqlcipher/sqlcipher4-default.db"),
+        &db,
+    )
+    .unwrap();
+    let url = format!("sqlite://{}?cipher=sqlcipher", db.to_string_lossy().replace('\\', "/"));
+    let (status, created) = call(
+        &app,
+        "POST",
+        "/api/connections",
+        Some(json!({ "name": "enc", "level": "local", "connection_url": url, "save_password": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let id = created["id"].as_str().unwrap().to_string();
+    assert_eq!(created["login_required"], json!(true));
+    assert_eq!(created["save_password"], json!(false));
+
+    // 키 없이 실행하면 실패한다
+    assert_eq!(exec(&app, &url, "SELECT count(*) FROM data").await["success"], json!(false));
+
+    // 틀린 키: 400, 아직 입력 필요
+    let (status, _) = call(&app, "POST", &format!("/api/connections/{id}/login"), Some(json!({ "password": "wrong" }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // 맞는 키: 입력 필요 표시가 풀리고, 비밀번호 없는 URL 로 보낸 실행에 서버가 키를 붙인다
+    let (status, logged) = call(&app, "POST", &format!("/api/connections/{id}/login"), Some(json!({ "password": "secret" }))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(logged["login_required"], json!(false));
+    assert_eq!(logged["connection_url"], json!(url), "the key must not be sent back");
+    let out = exec(&app, &url, "SELECT count(*) AS n FROM data").await;
+    assert_eq!(out["success"], json!(true), "{out}");
+    assert_eq!(out["data"]["rows"][0]["values"][0]["value"], json!(120));
+    // 목록에도 키는 나가지 않는다
+    let (_, list) = call(&app, "GET", "/api/connections", None).await;
+    let me = list.as_array().unwrap().iter().find(|c| c["id"] == json!(id)).unwrap();
+    assert_eq!(me["connection_url"], json!(url));
+    assert_eq!(me["login_required"], json!(false));
+}

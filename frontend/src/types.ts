@@ -18,6 +18,10 @@ export interface ConnectionProfile {
   cache_schemas?: string[];
   /** 저장된 비밀번호를 OS 자격 증명 저장소에서 찾지 못해 비밀번호 없이 불러온 접속 */
   secret_missing?: boolean;
+  /** 비밀번호(SQLite 는 암호화 키)를 OS 자격 증명 저장소에 저장하는 접속 (없으면 true) */
+  save_password?: boolean;
+  /** 비밀번호를 저장하지 않는 접속인데 이번 실행에서 아직 입력받지 않음: 접속 전에 입력 창을 띄운다 */
+  login_required?: boolean;
   /** 소속 그룹 (없으면 미분류) */
   group?: string | null;
   /** 공용 캐시 이름 (없으면 이 접속 전용 로컬 캐시) */

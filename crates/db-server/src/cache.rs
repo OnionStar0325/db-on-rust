@@ -1136,7 +1136,7 @@ pub async fn schema_columns(State(state): State<AppState>, Json(req): Json<Colum
 
 // ---------------------------------------------------------------- 프로필 변경 시 정리
 
-fn kind_of_url(url: &str) -> DatabaseKind {
+pub(crate) fn kind_of_url(url: &str) -> DatabaseKind {
     if url.starts_with("oracle") {
         DatabaseKind::Oracle
     } else if url.starts_with("postgres") {
@@ -1291,6 +1291,8 @@ mod tests {
             pool_idle_secs: None,
             manual_commit: false,
             warn_nolock: false,
+            save_password: true,
+            login_required: false,
         }
     }
 

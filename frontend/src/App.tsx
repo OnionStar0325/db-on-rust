@@ -21,6 +21,7 @@ import { TabBar, TabItem } from './components/TabBar';
 import { TabSwitcher } from './components/TabSwitcher';
 import { ConnectionSwitcher } from './components/ConnectionSwitcher';
 import { HistoryPalette } from './components/HistoryPalette';
+import { LoginDialog } from './components/LoginDialog';
 import { CommandPalette } from './components/CommandPalette';
 import { CompareInput, QueryCompare } from './components/QueryCompare';
 import { splitOptionsFor, statementAtOffset } from './utils/sqlStatements';
@@ -76,6 +77,11 @@ export default function App() {
   const [connSwitcherOpen, setConnSwitcherOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  // 비밀번호를 저장하지 않는 접속의 비밀번호 입력 창. 접속하면 다시 실행할 쿼리(handleRun 인자)
+  const [loginConn, setLoginConn] = useState<ConnectionProfile | null>(null);
+  const loginRerun = useRef<[RunMode, string | undefined, boolean] | null>(null);
+  // 이번 실행에서 입력 창을 닫은(취소한) 접속: 접속을 고를 때마다 다시 띄우지 않는다 (실행하면 다시 묻는다)
+  const loginDismissed = useRef<Set<string>>(new Set());
   // 쿼리 비교 창. source: 에디터에서 열었으면 왼쪽 내용의 원래 범위 ('에디터에 적용' 대상)
   const [compare, setCompare] = useState<(CompareInput & { source: { tabId: string; start: number; end: number; text: string } | null }) | null>(null);
   // 스키마 캐시 관리 창 / 캐시 변경 알림 (사이드바 트리 갱신용)
@@ -260,9 +266,13 @@ export default function App() {
   // ---- 이 렌더의 상태 묶음과 동작 (뒤 모듈이 앞 모듈의 동작을 쓴다: 커서 → 트랜잭션 → 멀티 DB → 실행 → 그리드 → 탭 → 접속)
   const tabActionsRef = useRef<ReturnType<typeof createTabActions> | null>(null);
   const runConfirmedRef = useRef(false);
+  const requestLogin = (conn: ConnectionProfile, rerun?: [RunMode, string | undefined, boolean]) => {
+    loginRerun.current = rerun ?? null;
+    setLoginConn(conn);
+  };
   const state: AppState = {
     t, message, settings,
-    tabs, setTabs, activeTabId, setActiveTabId, tabsRef, activeTabIdRef, perConnection, layout, setLayout, tabActionsRef, runConfirmedRef,
+    tabs, setTabs, activeTabId, setActiveTabId, tabsRef, activeTabIdRef, perConnection, layout, setLayout, tabActionsRef, runConfirmedRef, requestLogin,
     connections, setConnections, currentConnection, setCurrentConnection, currentConnRef, setConnectionGroups, multiTargetsOf,
     sqlRef, replaceSql, replaceSqlRange, selectionRef, gridActiveRef,
     pendingRun, lastRun, isRunning, startRun, endRun, abortOf, setResultSeq, multiRun, setMultiRun, log,
@@ -442,6 +452,30 @@ export default function App() {
   };
 
   const handleActionRef = useRef(handleAction);
+  const queryActionsRef = useRef(queryActions);
+  queryActionsRef.current = queryActions;
+  // (접속 관리 창이 열려 있으면 편집을 가로막지 않도록 창을 닫은 뒤에 띄운다)
+  useEffect(() => {
+    if (dsModal.isOpen) return;
+    if (currentConnection?.login_required && !loginDismissed.current.has(currentConnection.id)) requestLogin(currentConnection);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentConnection?.id, currentConnection?.login_required, dsModal.isOpen]);
+  // 사용자가 접속을 직접 고름 (사이드바, 접속 전환 목록, 접속 관리 창의 접속): 취소했던 접속도 다시 묻는다.
+  // 이미 현재 접속이면 효과가 다시 돌지 않으므로 바로 띄운다
+  const pickConnection = (c: ConnectionProfile) => {
+    loginDismissed.current.delete(c.id);
+    if (c.login_required && currentConnRef.current?.id === c.id && !dsModal.isOpen) requestLogin(c);
+    void selectConnection(c);
+  };
+  // 비밀번호 입력 창에서 접속함: 접속 목록을 다시 읽고(입력 필요 표시가 풀림), 기다리던 쿼리가 있으면 실행한다
+  const onLoggedIn = async (profile: ConnectionProfile) => {
+    setLoginConn(null);
+    loginDismissed.current.delete(profile.id);
+    await reloadConnections();
+    const rerun = loginRerun.current;
+    loginRerun.current = null;
+    if (rerun) setTimeout(() => void queryActionsRef.current.handleRun(...rerun), 0);
+  };
   handleActionRef.current = handleAction;
 
   // 에디터 밖(그리드 등)에서도 전역 단축키 동작. 에디터 안에서는 Monaco 가 처리하므로 중복 실행 방지.
@@ -660,7 +694,7 @@ export default function App() {
           <Sidebar
             connections={connections}
             currentConnection={currentConnection}
-            onSelectConnection={(c) => selectConnection(c)}
+            onSelectConnection={(c) => pickConnection(c)}
             onTableDoubleClick={handleTableDoubleClick}
             onRoutineOpen={openRoutineDefinition}
             connectedIds={connectedIds}
@@ -837,6 +871,16 @@ export default function App() {
         onDismiss={() => setHistoryOpen(false)}
       />
 
+      <LoginDialog
+        connection={loginConn}
+        onConnected={(p) => void onLoggedIn(p)}
+        onCancel={() => {
+          if (loginConn) loginDismissed.current.add(loginConn.id);
+          loginRerun.current = null;
+          setLoginConn(null);
+        }}
+      />
+
       <CommandPalette
         isOpen={paletteOpen}
         keymap={settings.keymap}
@@ -851,7 +895,7 @@ export default function App() {
         connections={connections}
         currentId={currentConnection?.id ?? null}
         switchKey={settings.keymap.switchConnection}
-        onSelect={(c) => selectConnection(c)}
+        onSelect={(c) => pickConnection(c)}
         onDismiss={() => setConnSwitcherOpen(false)}
         onOpenInPane={openConnectionInNewPane}
       />
@@ -881,7 +925,7 @@ export default function App() {
         onSave={handleSaveDataSource}
         onDelete={handleDeleteDataSource}
         onTest={handleTestDataSource}
-        onConnect={(c) => selectConnection(c)}
+        onConnect={(c) => pickConnection(c)}
       />
 
       <MultiDbQueryModal

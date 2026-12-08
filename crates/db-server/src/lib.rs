@@ -256,6 +256,8 @@ fn sample_profile(id: &str, name: &str, level: EnvironmentLevel, url: &str) -> C
         pool_idle_secs: None,
         manual_commit: false,
         warn_nolock: false,
+        save_password: true,
+        login_required: false,
         secret_missing: false,
         group: None,
     }
@@ -445,6 +447,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
         .route("/api/connections/layout", put(update_layout))
         .route("/api/connection-groups", get(get_groups))
         .route("/api/connections/:id", put(update_connection).delete(delete_connection))
+        .route("/api/connections/:id/login", post(login_connection))
         .route("/api/connections/export", post(storage::export_connections))
         .route("/api/connections/export-file", post(storage::export_connections_file))
         // 결과 내보내기(CSV/JSON)는 수백 MB 가 될 수 있으므로 이 경로만 요청 본문 한도를 늘린다
@@ -554,11 +557,18 @@ pub(crate) struct ProfileInput {
     /// SQL Server: SELECT 에 WITH (NOLOCK) 이 없으면 경고
     #[serde(default)]
     warn_nolock: bool,
+    /// 비밀번호를 자격 증명 저장소에 저장할지 (없으면 저장: 예전 화면·가져오기 파일과 같은 동작)
+    #[serde(default = "default_true")]
+    save_password: bool,
 }
 
 /// 앞뒤 공백을 뺀 값. 비어 있으면 None
 fn trimmed(value: &Option<String>) -> Option<String> {
     value.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(String::from)
+}
+
+fn default_true() -> bool {
+    true
 }
 
 pub(crate) fn build_profile(id: String, input: ProfileInput) -> Result<ConnectionProfile, (StatusCode, String)> {
@@ -578,6 +588,8 @@ pub(crate) fn build_profile(id: String, input: ProfileInput) -> Result<Connectio
         pool_idle_secs: input.pool_idle_secs.map(|n| n.clamp(10, 86_400)),
         manual_commit: input.manual_commit,
         warn_nolock: input.warn_nolock,
+        save_password: input.save_password,
+        login_required: false,
         cache_schemas: {
             // 공백 제거, 빈 값/대소문자 무시 중복 제거 (입력 순서 유지)
             let mut seen = std::collections::HashSet::new();
@@ -756,6 +768,96 @@ async fn update_connection(
         }
         None => Err((StatusCode::NOT_FOUND, "connection not found".into())),
     }
+}
+
+#[derive(Deserialize)]
+struct LoginInput {
+    /// 사용자 이름 (SQLite 는 쓰지 않는다). 바꾸면 접속 정보에 저장한다
+    #[serde(default)]
+    user: Option<String>,
+    /// 비밀번호 (SQLite 는 암호화 키). 메모리에만 둔다
+    password: String,
+}
+
+/// URL 의 사용자 이름을 바꾼다 (`scheme://user@host...`). 사용자 이름이 들어갈 자리가 없는 URL 은 그대로
+fn with_url_user(url: &str, user: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else { return url.to_string() };
+    if scheme.starts_with("sqlite") {
+        return url.to_string();
+    }
+    let auth_end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let authority = &rest[..auth_end];
+    let host = authority.rfind('@').map(|at| &authority[at + 1..]).unwrap_or(authority);
+    let user = percent_encode_component(user);
+    if user.is_empty() {
+        format!("{scheme}://{host}{}", &rest[auth_end..])
+    } else {
+        format!("{scheme}://{user}@{host}{}", &rest[auth_end..])
+    }
+}
+
+/// URL 구성 요소 퍼센트 인코딩 (JavaScript encodeURIComponent 와 같은 문자를 남긴다)
+fn percent_encode_component(s: &str) -> String {
+    s.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+/// 비밀번호를 저장하지 않는 접속에 접속: 입력받은 사용자 이름·비밀번호로 실제로 연결해 보고, 성공하면 비밀번호를 메모리에만 둔다
+/// (앱이 켜져 있는 동안 다시 묻지 않음). 사용자 이름이 바뀌었으면 접속 정보에 저장한다. 실패하면 400 과 오류 내용
+async fn login_connection(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(input): Json<LoginInput>,
+) -> Result<Json<ConnectionProfile>, (StatusCode, String)> {
+    let profile = state.profiles.lock().unwrap().iter().find(|p| p.id == id).cloned();
+    let Some(profile) = profile else {
+        return Err((StatusCode::NOT_FOUND, "connection not found".into()));
+    };
+    let stripped = store::split_secret(&profile.connection_url).0;
+    let base = match input.user.as_deref().map(str::trim) {
+        Some(user) => with_url_user(&stripped, user),
+        None => stripped.clone(),
+    };
+    let full = store::join_secret(&base, &percent_encode_component(&input.password));
+    if full == base && !input.password.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "enter the user name".into()));
+    }
+    // 실제로 연결해 본다 (풀을 거치지 않음)
+    let kind = cache::kind_of_url(&full);
+    let driver = state.factory.get_driver(kind).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    match tokio::time::timeout(std::time::Duration::from_secs(30), driver.connect(&full)).await {
+        Ok(Ok(_conn)) => {}
+        Ok(Err(e)) => return Err((StatusCode::BAD_REQUEST, e.to_string())),
+        Err(_) => return Err((StatusCode::BAD_REQUEST, "connection timed out (30s)".into())),
+    }
+    let user_changed = base != stripped;
+    let updated = {
+        let mut list = state.profiles.lock().unwrap();
+        let Some(slot) = list.iter_mut().find(|p| p.id == id) else {
+            return Err((StatusCode::NOT_FOUND, "connection not found".into()));
+        };
+        let old_url = slot.connection_url.clone();
+        slot.connection_url = full.clone();
+        slot.secret_missing = false;
+        (slot.clone(), old_url)
+    };
+    let (updated, old_url) = updated;
+    if old_url != full {
+        state.pool.close(&old_url);
+        state.tx.close_where(|u| u == old_url);
+    }
+    // 비밀번호를 저장하는 접속이면 입력한 비밀번호를 저장소에, 아니면 사용자 이름만 파일에 저장한다
+    if user_changed || updated.save_password {
+        persist_profiles(&state).await;
+    }
+    Ok(Json(secrets::public_profile(&updated)))
 }
 
 async fn delete_connection(
@@ -2028,4 +2130,24 @@ pub fn prepend_instantclient_to_path() {
 /// 라우터를 리스너에서 서빙한다 (웹 빌드/데스크톱 빌드 공용).
 pub async fn serve(listener: tokio::net::TcpListener, app: Router) -> std::io::Result<()> {
     axum::serve(listener, app).await
+}
+
+#[cfg(test)]
+mod login_tests {
+    use super::{percent_encode_component, with_url_user};
+
+    #[test]
+    fn replaces_the_user_in_urls() {
+        assert_eq!(with_url_user("postgres://old@h:5432/d", "new"), "postgres://new@h:5432/d");
+        assert_eq!(with_url_user("postgres://h:5432/d?sslmode=require", "u"), "postgres://u@h:5432/d?sslmode=require");
+        assert_eq!(with_url_user("oracle://scott@TNS_ALIAS?tns_admin=x", "hr"), "oracle://hr@TNS_ALIAS?tns_admin=x");
+        assert_eq!(with_url_user("mssql://sa@h:1433/db", "DOM\\me"),"mssql://DOM%5Cme@h:1433/db");
+        assert_eq!(with_url_user("sqlite://a.db?cipher=chacha20", "u"), "sqlite://a.db?cipher=chacha20");
+    }
+
+    #[test]
+    fn encodes_like_encode_uri_component() {
+        assert_eq!(percent_encode_component("p@ss w/rd!"), "p%40ss%20w%2Frd!");
+        assert_eq!(percent_encode_component("한"), "%ED%95%9C");
+    }
 }

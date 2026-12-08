@@ -29,6 +29,8 @@ export interface DataSourceInput {
   manual_commit: boolean;
   /** SQL Server: SELECT 에 WITH (NOLOCK) 이 없으면 경고 */
   warn_nolock: boolean;
+  /** 비밀번호(SQLite 는 암호화 키)를 OS 자격 증명 저장소에 저장할지. 저장하지 않으면 접속할 때 묻는다 */
+  save_password: boolean;
   /** 그룹 이름 (빈 문자열이면 미분류) */
   group: string;
 }
@@ -94,6 +96,8 @@ interface FormState {
   sqliteCipher: string;
   /** SQLite 암호화 추가 매개변수 (예: legacy=3 kdf_iter=64000) */
   sqliteParams: string;
+  /** 비밀번호(키)를 자격 증명 저장소에 저장. 새 접속은 저장하지 않음이 기본 */
+  savePassword: boolean;
 }
 
 const emptyForm = (type: DbType = 'postgres'): FormState => ({
@@ -126,6 +130,7 @@ const emptyForm = (type: DbType = 'postgres'): FormState => ({
   tnsName: '',
   sqliteCipher: '',
   sqliteParams: '',
+  savePassword: false,
 });
 
 /** SQLite3 Multiple Ciphers 암호 방식 (서버 SQLITE_CIPHERS 와 같은 이름) */
@@ -268,6 +273,8 @@ const formFromProfile = (p: ConnectionProfile): FormState => {
     poolIdleMin: p.pool_idle_secs ? String(Math.round(p.pool_idle_secs / 60)) : '',
     manualCommit: !!p.manual_commit,
     warnNolock: !!p.warn_nolock,
+    // 예전 접속(값 없음)은 저장하는 접속
+    savePassword: p.save_password !== false,
     group: p.group ?? '',
   };
 };
@@ -405,6 +412,7 @@ export const DataSourceModal: React.FC<Props> = ({
     manual_commit: form.manualCommit,
     // SQL Server 가 아니면 저장하지 않는다
     warn_nolock: effectiveType === 'mssql' && form.warnNolock,
+    save_password: form.savePassword,
     group: form.group.trim(),
   });
 
@@ -415,7 +423,7 @@ export const DataSourceModal: React.FC<Props> = ({
       if (form.sqliteCipher) {
         if (cipherParamList(form.sqliteParams) === null) return t('ds.errCipherParams');
         // 새 접속은 키가 필요하다 (저장된 접속은 비워 두면 저장된 키를 쓴다)
-        if (!form.password && !selectedId) return t('ds.errCipherKey');
+        if (!form.password && !selectedId && form.savePassword) return t('ds.errCipherKey');
       }
       return null;
     }
@@ -455,7 +463,7 @@ export const DataSourceModal: React.FC<Props> = ({
 
   const handleDuplicate = async (p: ConnectionProfile) => {
     const res = await onSave(
-      { name: `${p.name} ${t('ds.copySuffix')}`, level: typeof p.environment.level === 'string' ? p.environment.level : p.environment.level.custom, connection_url: p.connection_url, read_only: p.read_only, cache_schemas: p.cache_schemas ?? [], group: p.group ?? '', shared_cache: p.shared_cache ?? '', pool_max: p.pool_max ?? null, pool_idle_secs: p.pool_idle_secs ?? null, manual_commit: !!p.manual_commit, warn_nolock: !!p.warn_nolock },
+      { name: `${p.name} ${t('ds.copySuffix')}`, level: typeof p.environment.level === 'string' ? p.environment.level : p.environment.level.custom, connection_url: p.connection_url, read_only: p.read_only, cache_schemas: p.cache_schemas ?? [], group: p.group ?? '', shared_cache: p.shared_cache ?? '', pool_max: p.pool_max ?? null, pool_idle_secs: p.pool_idle_secs ?? null, manual_commit: !!p.manual_commit, warn_nolock: !!p.warn_nolock, save_password: p.save_password !== false },
       null,
     );
     if (typeof res !== 'string') select(res);
@@ -773,7 +781,7 @@ export const DataSourceModal: React.FC<Props> = ({
                             value={form.password}
                             onChange={(e) => set('password', e.target.value)}
                             // 저장된 키는 화면으로 받지 않는다: 비워 두면 저장된 키를 그대로 쓴다
-                            placeholder={selectedId ? t('ds.cipherKeyKeep') : t('ds.cipherKeyHint')}
+                            placeholder={form.savePassword ? (selectedId ? t('ds.cipherKeyKeep') : t('ds.cipherKeyHint')) : t('ds.cipherKeyAsk')}
                             className={`${inputCls} pr-7`}
                             autoComplete="new-password"
                           />
@@ -781,6 +789,10 @@ export const DataSourceModal: React.FC<Props> = ({
                             {showPw ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                           </button>
                         </div>
+                        <label className="mt-1.5 flex items-center space-x-1.5 cursor-pointer w-fit" title={t('ds.saveKeyTitle')}>
+                          <input type="checkbox" checked={form.savePassword} onChange={(e) => set('savePassword', e.target.checked)} data-testid="save-key" />
+                          <span>{t('ds.saveKey')}</span>
+                        </label>
                       </div>
                     )}
                   </div>
@@ -902,7 +914,7 @@ export const DataSourceModal: React.FC<Props> = ({
                           value={form.password}
                           onChange={(e) => set('password', e.target.value)}
                           // 저장된 접속의 비밀번호는 화면으로 받지 않는다: 비워 두면 저장된 비밀번호를 그대로 쓴다
-                          placeholder={selectedId ? t('ds.passwordKeep') : undefined}
+                          placeholder={form.savePassword ? (selectedId ? t('ds.passwordKeep') : undefined) : t('ds.passwordAsk')}
                           className={`${inputCls} pr-7`}
                           autoComplete="new-password"
                         />
@@ -910,6 +922,10 @@ export const DataSourceModal: React.FC<Props> = ({
                           {showPw ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                         </button>
                       </div>
+                      <label className="mt-1.5 flex items-center space-x-1.5 cursor-pointer w-fit" title={t('ds.savePasswordTitle')}>
+                        <input type="checkbox" checked={form.savePassword} onChange={(e) => set('savePassword', e.target.checked)} data-testid="save-password" />
+                        <span>{t('ds.savePassword')}</span>
+                      </label>
                     </div>
                   </div>
 

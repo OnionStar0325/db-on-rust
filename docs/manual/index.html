@@ -342,6 +342,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
   client-state.json       탭·설정 등 화면 상태</code></pre>
 <ul>
   <li><b>비밀번호</b>는 파일이 아니라 OS 자격 증명 저장소(Windows 자격 증명 관리자, macOS 키체인, Linux Secret Service)에 보관합니다. 찾지 못하면 비밀번호 없이 불러오고 ⚠로 표시합니다. 접속 편집에서 다시 입력하세요.</li>
+  <li><b>비밀번호 저장</b>을 체크하지 않은 접속은 비밀번호(암호화 SQLite는 키)를 어디에도 저장하지 않습니다. 접속할 때 입력받아 앱을 닫을 때까지만 메모리에 두며, 접속 내보내기에도 넣지 않습니다.</li>
   <li>화면(브라우저)에는 비밀번호를 보내지 않습니다. 화면은 비밀번호를 뺀 URL을 쓰고, 서버가 저장된 비밀번호를 붙여 접속합니다.</li>
   <li>파일은 임시 파일에 쓴 뒤 이름을 바꾸므로 중간에 종료되어도 기존 파일이 깨지지 않습니다. 접속 파일이 손상되면 <code>connections.json.bad</code>로 백업하고 빈 접속 목록으로 시작합니다.</li>
 </ul>
@@ -355,6 +356,13 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
   <img src="img/02-datasource.png" alt="Connection Manager: 저장된 접속 목록과 PostgreSQL 접속 편집 양식" width="1440" height="860">
   <figcaption>그림 2. Connection Manager. 비밀번호 칸은 비워 두면 저장된 비밀번호를 유지합니다.</figcaption>
 </figure>
+<p><b>비밀번호 저장</b>(암호화 SQLite는 <b>키 저장</b>): 체크하면 비밀번호를 OS 자격 증명 저장소에 저장합니다. 새 접속은 체크하지 않은 상태로 시작하고, 예전에 만든 접속은 저장하는 상태 그대로입니다. 체크를 풀고 저장하면 저장소에 있던 비밀번호를 지웁니다.</p>
+<ul>
+  <li>비밀번호를 저장하지 않는 접속을 고르거나, 앱을 다시 열었을 때 그 접속이 현재 접속이면 <b>접속 창</b>이 뜹니다. 사용자 이름은 접속 정보의 값으로 채워 두고, 비밀번호(키)를 입력한 뒤 <b>접속</b>을 누릅니다.</li>
+  <li>실제로 연결해 보고 실패하면 창에 실패 내용을 보여 줍니다. 성공하면 입력한 비밀번호를 앱을 닫을 때까지 기억하므로 다시 묻지 않습니다.</li>
+  <li>창에서 사용자 이름을 바꾸면 접속 정보에 저장합니다 (비밀번호는 저장하지 않음).</li>
+  <li><b>취소</b>(<kbd>Esc</kbd>)하면 그대로 두고, 그 접속에서 쿼리를 실행하면 다시 묻습니다. 접속하면 실행하려던 쿼리를 이어서 실행합니다.</li>
+</ul>
 <ol>
   <li><b>Connection Type</b>에서 PostgreSQL, MySQL, SQL Server, SQLite, Oracle 중 하나를 고릅니다.</li>
   <li>Host, Port, User, Password, Default Database를 입력합니다. <b>Import from URL</b>로 <code>postgres://user:pass@host:5432/db</code> 같은 URL을 붙여 넣을 수도 있습니다.</li>

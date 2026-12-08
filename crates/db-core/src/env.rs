@@ -101,4 +101,15 @@ pub struct ConnectionProfile {
     /// SQL Server: SELECT 의 테이블에 `WITH (NOLOCK)` 이 없으면 에디터에 경고를 표시한다
     #[serde(default)]
     pub warn_nolock: bool,
+    /// 비밀번호(SQLite 는 암호화 키)를 OS 자격 증명 저장소에 저장할지. false 면 접속할 때 입력받아
+    /// 앱이 켜져 있는 동안 메모리에만 둔다 (저장 파일·자격 증명 저장소에 남기지 않음). 예전 파일에는 없으므로 기본 true
+    #[serde(default = "default_true")]
+    pub save_password: bool,
+    /// (런타임 표시) 비밀번호를 저장하지 않는 접속인데 이번 실행에서 아직 입력받지 않았다: 접속 전에 입력 창을 띄운다
+    #[serde(default)]
+    pub login_required: bool,
+}
+
+fn default_true() -> bool {
+    true
 }

@@ -23,7 +23,10 @@ const SKIP_PATHS: &[&str] = &["/api/export/save-file", "/api/export/xlsx", "/api
 /// 브라우저로 보내는 접속 정보: URL 에서 비밀번호를 뺀다
 pub fn public_profile(p: &ConnectionProfile) -> ConnectionProfile {
     let mut out = p.clone();
-    out.connection_url = split_secret(&p.connection_url).0;
+    let (stripped, secret) = split_secret(&p.connection_url);
+    out.connection_url = stripped;
+    // 비밀번호를 저장하지 않는 접속인데 이번 실행에서 아직 입력받지 않았으면 접속 전에 입력 창을 띄운다
+    out.login_required = !p.save_password && secret.is_none() && crate::store::needs_secret(&p.connection_url);
     out
 }
 
@@ -117,6 +120,8 @@ mod tests {
             pool_idle_secs: None,
             manual_commit: false,
             warn_nolock: false,
+            save_password: true,
+            login_required: false,
         };
         let out = public_profile(&p);
         assert_eq!(out.connection_url, "postgres://u@h:5432/db");

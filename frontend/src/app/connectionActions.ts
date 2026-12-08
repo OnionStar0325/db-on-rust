@@ -95,6 +95,7 @@ export function createConnectionActions(
         pool_idle_secs: currentConnection.pool_idle_secs ?? null,
         manual_commit: !!currentConnection.manual_commit,
         warn_nolock: !!currentConnection.warn_nolock,
+        save_password: currentConnection.save_password !== false,
       },
       currentConnection.id,
     );
