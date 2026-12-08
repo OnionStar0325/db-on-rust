@@ -18,7 +18,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.2.0-rc.2"
+version = "0.2.0-rc.3"
 edition = "2021"
 authors = ["Database Tool Team"]
 license = "MIT OR Apache-2.0"
