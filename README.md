@@ -1,5 +1,7 @@
 # db-on-rust
 
+**한국어** | [English](README.en.md)
+
 Rust 기반 고성능 멀티 DBMS 클라이언트.
 
 Rust와 비동기 런타임(Tokio)으로 구동되는 크로스플랫폼 멀티 데이터베이스 관리 도구입니다.
@@ -55,7 +57,8 @@ Rust와 비동기 런타임(Tokio)으로 구동되는 크로스플랫폼 멀티 
 ```text
 db-on-rust/
 ├── Cargo.toml                    # Cargo 워크스페이스 정의
-├── README.md                     # 프로젝트 개요 및 가이드
+├── README.md                     # 프로젝트 개요 및 가이드 (한국어)
+├── README.en.md                  # 프로젝트 개요 및 가이드 (영문)
 ├── docs/                         # 상세 기술 문서
 │   ├── manual/                   # 사용 설명서 (GitHub Pages로 배포)
 │   ├── ARCHITECTURE.md           # 전체 시스템 아키텍처 및 계층 설계
