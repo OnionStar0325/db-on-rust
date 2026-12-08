@@ -12,7 +12,7 @@ db-on-rust is a cross-platform database management tool built on Rust and the To
 > - Back up your data before any operation that changes it (Apply in the result grid, or running UPDATE, DELETE or DDL statements).
 > - This software is provided "as is". The authors are not responsible for data loss or outages caused by its use.
 
-- 📖 **User manual** (Korean): [https://onionstar0325.github.io/db-on-rust/manual/](https://onionstar0325.github.io/db-on-rust/manual/)
+- 📖 **User manual**: [https://onionstar0325.github.io/db-on-rust/manual/index.en.html](https://onionstar0325.github.io/db-on-rust/manual/index.en.html) (Korean: [index.html](https://onionstar0325.github.io/db-on-rust/manual/))
 - ⬇️ **Download**: [Releases](https://github.com/OnionStar0325/db-on-rust/releases/latest) (Windows, macOS, Linux)
 
 ---
@@ -60,7 +60,7 @@ db-on-rust/
 ├── README.md                     # Project overview and guide (Korean)
 ├── README.en.md                  # Project overview and guide (English)
 ├── docs/                         # Technical documentation
-│   ├── manual/                   # User manual (published on GitHub Pages)
+│   ├── manual/                   # User manual, Korean and English (published on GitHub Pages)
 │   ├── ARCHITECTURE.md           # System architecture and layers
 │   ├── DATABASE_DRIVERS.md       # Driver implementation and extension guide
 │   ├── ADDING_A_DRIVER.md        # Steps for adding a new driver

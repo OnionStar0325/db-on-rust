@@ -1,0 +1,916 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>db-on-rust User Manual</title>
+<meta name="description" content="How to install, run and configure the db-on-rust multi-database client, and how to use each feature">
+<meta name="theme-color" content="#1e1f22">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:title" content="db-on-rust User Manual">
+<meta property="og:description" content="User manual for a Rust SQL client for Oracle, SQL Server, MySQL/MariaDB, PostgreSQL and SQLite">
+<meta property="og:image" content="img/01-overview.png">
+<style>
+  /* Colors match the app design tokens (DESIGN.md, jb.* in frontend/tailwind.config.js). Dark theme only */
+  :root {
+    --bg: #1e1f22;
+    --panel: #2b2d30;
+    --hover: #35373c;
+    --border: #393b40;
+    --border-strong: #4e5157;
+    --text: #dfe1e5;
+    --muted: #9ba0a8;
+    --accent: #336fe6;
+    --success: #57965c;
+    --warning: #f78a2e;
+    --error: #f75464;
+    --env-prod: #E53935;
+    --env-stg: #FFB300;
+    --env-dev: #4CAF50;
+    --env-local: #9E9E9E;
+    --code: "JetBrains Mono", Consolas, Menlo, monospace;
+    --ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: 16px; }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--ui);
+    font-size: 15px;
+    line-height: 1.7;
+    overflow-wrap: anywhere;
+  }
+  /* Links: text color with an accent underline (accent-colored text is below 4.5:1 on the background) */
+  a { color: var(--text); text-decoration-color: var(--accent); text-underline-offset: 2px; }
+  a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .layout { display: grid; grid-template-columns: 260px minmax(0, 1fr); min-height: 100vh; }
+  nav.toc {
+    position: sticky; top: 0; height: 100vh; overflow-y: auto;
+    background: var(--panel); border-right: 1px solid var(--border);
+    padding: 20px 14px 40px; font-size: 13px;
+  }
+  nav.toc .brand { font-weight: 700; font-size: 15px; margin: 0 6px 4px; }
+  nav.toc .ver { color: var(--muted); font-size: 12px; margin: 0 6px 4px; }
+  nav.toc .lang { color: var(--muted); font-size: 12px; margin: 0 6px 16px; }
+  nav.toc ol { list-style: none; margin: 0; padding: 0; }
+  nav.toc li a { display: block; padding: 3px 8px; border-radius: 4px; color: var(--text); text-decoration: none; }
+  nav.toc li a:hover { background: var(--hover); }
+  nav.toc li li a { padding-left: 22px; color: var(--muted); font-size: 12.5px; }
+  nav.toc li li a:hover { color: var(--text); }
+  main { padding: 32px 48px 120px; max-width: 1080px; min-width: 0; }
+  h1 { font-size: 28px; line-height: 1.3; margin: 0 0 8px; }
+  h2 { font-size: 21px; margin: 56px 0 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+  h3 { font-size: 16.5px; margin: 32px 0 8px; }
+  h4 { font-size: 14.5px; margin: 20px 0 6px; color: var(--text); }
+  p, li { color: var(--text); }
+  .lead { color: var(--muted); font-size: 16px; margin: 0 0 20px; }
+  code, kbd, pre { font-family: var(--code); font-size: 13px; }
+  code { background: var(--panel); border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px; }
+  kbd {
+    background: var(--panel); border: 1px solid var(--border-strong); border-bottom-width: 2px;
+    border-radius: 4px; padding: 0 5px; font-size: 12px; white-space: nowrap;
+  }
+  pre {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 6px;
+    padding: 12px 14px; overflow-x: auto; line-height: 1.55;
+  }
+  pre code { background: none; border: 0; padding: 0; }
+  table { width: 100%; border-collapse: collapse; margin: 10px 0 18px; font-size: 13.5px; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { background: var(--panel); color: var(--muted); font-weight: 600; }
+  .table-wrap { overflow-x: auto; }
+  figure { margin: 16px 0 24px; }
+  figure img {
+    display: block; max-width: 100%; height: auto; border: 1px solid var(--border);
+    border-radius: 6px; background: var(--panel); cursor: zoom-in;
+  }
+  figcaption { color: var(--muted); font-size: 13px; margin-top: 6px; }
+  .note, .warn, .tip {
+    border: 1px solid var(--border); border-left-width: 3px; border-radius: 4px;
+    background: var(--panel); padding: 10px 14px; margin: 14px 0;
+  }
+  .note { border-left-color: var(--accent); }
+  .warn { border-left-color: var(--warning); }
+  .tip { border-left-color: var(--success); }
+  .note > :first-child, .warn > :first-child, .tip > :first-child { margin-top: 0; }
+  .note > :last-child, .warn > :last-child, .tip > :last-child { margin-bottom: 0; }
+  .env { display: inline-flex; align-items: center; gap: 6px; margin-right: 12px; white-space: nowrap; }
+  .env i { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .grid2 figure { margin: 0; }
+  /* Enlarged image view */
+  dialog#zoom { padding: 0; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); max-width: 96vw; max-height: 94vh; }
+  dialog#zoom::backdrop { background: rgba(0,0,0,.7); }
+  dialog#zoom img { display: block; max-width: 96vw; max-height: 94vh; }
+  .title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+  .print-btn {
+    flex: none; margin-top: 4px; background: var(--accent); color: #fff; border: 0; border-radius: 4px;
+    padding: 7px 14px; font: 600 13px var(--ui); cursor: pointer;
+  }
+  .print-btn:hover { filter: brightness(1.1); }
+  .print-only { display: none; }
+  /* Save as PDF (print): hide the table of contents and buttons, keep the dark colors (force background printing) */
+  @media print {
+    @page { size: A4; margin: 12mm; }
+    html, body { background: var(--bg); -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    body { font-size: 11.5pt; }
+    .layout { display: block; }
+    nav.toc, .menu-btn, .print-btn, dialog#zoom { display: none !important; }
+    main { padding: 0; max-width: none; }
+    .print-only { display: block; color: var(--muted); font-size: 10pt; margin: 0 0 12px; }
+    h2 { break-before: page; border-top: 0; margin-top: 0; }
+    h2, h3, h4 { break-after: avoid; }
+    figure, table, pre, .note, .warn, .tip, tr { break-inside: avoid; }
+    figure img { cursor: default; }
+    .table-wrap { overflow: visible; }
+    .grid2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    a { text-decoration: none; }
+  }
+  .menu-btn { display: none; }
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: minmax(0, 1fr); }
+    nav.toc { position: static; height: auto; max-height: none; border-right: 0; border-bottom: 1px solid var(--border); display: none; }
+    nav.toc.open { display: block; }
+    .menu-btn {
+      display: block; position: sticky; top: 0; z-index: 5; width: 100%; text-align: left;
+      background: var(--panel); color: var(--text); border: 0; border-bottom: 1px solid var(--border);
+      padding: 12px 16px; font: 600 14px var(--ui);
+    }
+    main { padding: 20px 16px 80px; }
+    .grid2 { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<button class="menu-btn" type="button" aria-expanded="false" aria-controls="toc" onclick="const n=document.getElementById('toc');n.classList.toggle('open');this.setAttribute('aria-expanded',n.classList.contains('open'))">☰ Contents</button>
+<div class="layout">
+<nav class="toc" id="toc" aria-label="Contents">
+  <div class="brand">db-on-rust</div>
+  <div class="ver">User manual · 2026-12-08</div>
+  <div class="lang"><a href="index.html" hreflang="ko" lang="ko">한국어</a> · <b>English</b></div>
+  <ol>
+    <li><a href="#intro">1. Introduction and screen layout</a></li>
+    <li><a href="#install">2. Installing and running</a>
+      <ol>
+        <li><a href="#download">Download</a></li>
+        <li><a href="#req">Requirements</a></li>
+        <li><a href="#web">Web build</a></li>
+        <li><a href="#desktop">Desktop app</a></li>
+        <li><a href="#dev">Development mode</a></li>
+        <li><a href="#server-opts">Server options</a></li>
+        <li><a href="#remote">Remote access and security</a></li>
+        <li><a href="#data">Where data is stored</a></li>
+      </ol>
+    </li>
+    <li><a href="#connect">3. Data sources (connections)</a>
+      <ol>
+        <li><a href="#ds-new">Creating a connection</a></li>
+        <li><a href="#ds-options">Connection options</a></li>
+        <li><a href="#env">Environments (production, staging, development, local)</a></li>
+      </ol>
+    </li>
+    <li><a href="#sidebar">4. Sidebar object tree</a></li>
+    <li><a href="#editor">5. SQL editor</a>
+      <ol>
+        <li><a href="#run">Run, script, Explain, cancel</a></li>
+        <li><a href="#complete">Auto-completion and checks</a></li>
+        <li><a href="#editing">Editing, fonts, highlighting</a></li>
+        <li><a href="#vars">Variable binding</a></li>
+        <li><a href="#definition">Quick definition and alias navigation</a></li>
+        <li><a href="#tx">Transactions (auto/manual commit)</a></li>
+        <li><a href="#tabs">Tabs</a></li>
+        <li><a href="#split">Split editor</a></li>
+        <li><a href="#palettes">Switcher palettes</a></li>
+        <li><a href="#query-compare">Command palette and query compare</a></li>
+      </ol>
+    </li>
+    <li><a href="#grid">6. Result grid</a>
+      <ol>
+        <li><a href="#grid-basic">Viewing, sorting, filtering</a></li>
+        <li><a href="#grid-multi">Multiple result grids</a></li>
+        <li><a href="#grid-edit">Editing and Apply</a></li>
+        <li><a href="#grid-copy">Copying and generating SQL</a></li>
+        <li><a href="#export">Export</a></li>
+        <li><a href="#compare">Row compare</a></li>
+        <li><a href="#json">JSON View</a></li>
+      </ol>
+    </li>
+    <li><a href="#multi">7. Multi-DB tabs</a></li>
+    <li><a href="#safety">8. Safeguards</a></li>
+    <li><a href="#history">9. Query history</a></li>
+    <li><a href="#cache">10. Schema cache</a></li>
+    <li><a href="#settings">11. Settings</a></li>
+    <li><a href="#keys">12. Keyboard shortcuts</a></li>
+    <li><a href="#layout">13. Narrow screens</a></li>
+    <li><a href="#trouble">14. Troubleshooting</a></li>
+  </ol>
+</nav>
+
+<main>
+<div class="title-row">
+  <h1>db-on-rust User Manual</h1>
+  <button class="print-btn" type="button" onclick="savePdf()" title="In the print dialog, choose 'Save as PDF' as the destination">Save as PDF</button>
+</div>
+<p class="print-only">Edition of 2026-12-08</p>
+<p class="lead">A SQL client for multiple database systems, written in Rust. It connects to Oracle, SQL Server, MySQL/MariaDB, PostgreSQL and SQLite, runs SQL, and lets you edit results in a grid and apply the changes back to the database.</p>
+<div class="note"><p>The screenshots in this manual show the Korean UI. You can switch the UI to English from the language menu in the status bar.</p></div>
+
+<!-- ============================================================ 1 -->
+<h2 id="intro">1. Introduction and screen layout</h2>
+<figure>
+  <img src="img/01-overview.png" alt="Main window: connections and object tree in the left sidebar, SQL editor and result grid in the center, JSON View on the right, status bar at the bottom" width="1440" height="860">
+  <figcaption>Figure 1. Main window (querying doc_orders on the dev-postgres connection)</figcaption>
+</figure>
+<div class="table-wrap"><table>
+  <thead><tr><th>Area</th><th>Description</th></tr></thead>
+  <tbody>
+    <tr><td>Left sidebar</td><td>Connection selector (Active Data Source), object search, and an object tree (schemas, tables, views, routines, synonyms, sequences) for each connected database</td></tr>
+    <tr><td>Top center: editor</td><td>Tabs; the run toolbar (Run, Run Script, Explain, Commit/Rollback in manual-commit mode, Cancel while a query runs, Format, Variable Binding, Settings); the current schema and transaction mode; the SQL editor. The color of the line along the top shows the connection's environment.</td></tr>
+    <tr><td>Bottom center: bottom panel</td><td>Result grid (Result), Console Output, query history, multi-DB results</td></tr>
+    <tr><td>Right panel</td><td>JSON View (the value of the selected row or cell) and Apply SQL (a preview of the SQL generated from grid changes, and the button to apply it)</td></tr>
+    <tr><td>Status bar</td><td>Current connection and environment, connection state, read/write mode, execution time and row count, connection pool, language, line endings</td></tr>
+  </tbody>
+</table></div>
+<p>To change the UI language between Korean and English, use the language menu in the status bar.</p>
+
+<!-- ============================================================ 2 -->
+<h2 id="install">2. Installing and running</h2>
+<p>The same server and UI come in two forms: a web build and a desktop app. Both embed the UI in the executable, so you only need to ship a single file.</p>
+<div class="table-wrap"><table>
+  <thead><tr><th></th><th>Web build</th><th>Desktop app</th></tr></thead>
+  <tbody>
+    <tr><td>Crate</td><td><code>db-server</code></td><td><code>db-desktop</code></td></tr>
+    <tr><td>Form</td><td>HTTP server, used from a browser</td><td>Native window that runs the same server and UI</td></tr>
+    <tr><td>Build script</td><td><code>scripts/build-web.ps1</code> (<code>.sh</code>)</td><td><code>scripts/build-desktop.ps1</code> (<code>.sh</code>)</td></tr>
+    <tr><td>Output</td><td><code>release/web/db-server(.exe)</code></td><td><code>release/desktop/db-on-rust(.exe)</code></td></tr>
+    <tr><td>Address</td><td><code>http://127.0.0.1:8080</code> by default</td><td>A random free port on every start; not reachable from other machines</td></tr>
+    <tr><td>Data folder</td><td><code>./data</code> (<code>--data-dir</code>)</td><td>The user data folder (for example <code>%APPDATA%\DbTool</code>)</td></tr>
+    <tr><td>Saves connections</td><td>Only with <code>--persist</code></td><td>Always</td></tr>
+  </tbody>
+</table></div>
+
+<h3 id="download">Download</h3>
+<p>Download the built executables from the <a id="releases-link" href="https://github.com/OnionStar0325/db-on-rust/releases/latest">Releases page of the GitHub repository</a>. For Windows and Linux, one archive contains both the web server (<code>db-server</code>) and the desktop app (<code>db-on-rust</code>). For macOS, the desktop app is published as a <code>.dmg</code> and the web server as a separate <code>.tar.gz</code>. Open the <code>.dmg</code> and drag <code>db-on-rust.app</code> into the Applications folder; it then starts without a Terminal window.</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>Platform</th><th>File</th></tr></thead>
+  <tbody>
+    <tr><td>Windows (x64)</td><td><code>db-on-rust-&lt;version&gt;-x86_64-pc-windows-msvc.zip</code></td></tr>
+    <tr><td>macOS (Apple Silicon)</td><td>App: <code>db-on-rust-&lt;version&gt;-aarch64-apple-darwin.dmg</code><br>Web server: <code>db-on-rust-&lt;version&gt;-aarch64-apple-darwin.tar.gz</code></td></tr>
+    <tr><td>macOS (Intel)</td><td>App: <code>db-on-rust-&lt;version&gt;-x86_64-apple-darwin.dmg</code><br>Web server: <code>db-on-rust-&lt;version&gt;-x86_64-apple-darwin.tar.gz</code></td></tr>
+    <tr><td>Linux (x64)</td><td><code>db-on-rust-&lt;version&gt;-x86_64-unknown-linux-gnu.tar.gz</code></td></tr>
+  </tbody>
+</table></div>
+<ul>
+  <li>You can verify the downloaded files with <code>SHA256SUMS.txt</code> (for example <code>sha256sum -c SHA256SUMS.txt --ignore-missing</code>).</li>
+  <li>The executables are not code-signed. On Windows, click "More info → Run anyway" in SmartScreen. On macOS, the first time you open the app, right-click <code>db-on-rust.app</code> in Finder and choose Open, or remove the quarantine flag with <code>xattr -dr com.apple.quarantine /Applications/db-on-rust.app</code> (for the web server: <code>xattr -d com.apple.quarantine db-server</code>).</li>
+  <li>Releases whose version has a suffix such as <code>-rc</code> are pre-releases.</li>
+</ul>
+<p>To build it yourself, use the build scripts described under Web build and Desktop app below.</p>
+
+<h3 id="req">Requirements</h3>
+<ul>
+  <li><b>Building</b>: Rust stable, and Node.js 22 for the frontend</li>
+  <li><b>Desktop app</b>: on Windows, the WebView2 runtime (included in Windows 11); on Linux, WebKitGTK 4.1 (<code>libwebkit2gtk-4.1-0</code>)</li>
+  <li><b>Oracle</b>: Oracle Instant Client. Put the <code>instantclient*</code> folder next to the executable and it is added to <code>PATH</code> automatically. Oracle support is built into the executable; only Instant Client is needed at run time.</li>
+</ul>
+
+<h3 id="web">Web build</h3>
+<pre><code># Build (builds the frontend and embeds it in the server)
+scripts/build-web.ps1          # Linux/macOS: scripts/build-web.sh
+
+# Run
+release/web/db-server.exe --port 8080 --persist
+# Open http://127.0.0.1:8080 in a browser</code></pre>
+<p>You can also run it straight from the source tree.</p>
+<pre><code>cd frontend &amp;&amp; npm install &amp;&amp; npm run build &amp;&amp; cd ..
+cargo run -p db-server</code></pre>
+
+<h3 id="desktop">Desktop app</h3>
+<pre><code>scripts/build-desktop.ps1      # or: cargo build -p db-desktop --release
+release/desktop/db-on-rust.exe</code></pre>
+<p>The desktop app is left out of the default <code>cargo build</code> / <code>cargo test</code> targets because it depends on a system WebView. Build it with <code>-p db-desktop</code>.</p>
+
+<h3 id="dev">Development mode</h3>
+<pre><code># Terminal 1: API server
+cargo run -p db-server
+
+# Terminal 2: Vite hot reload (/api is forwarded to port 8080)
+cd frontend
+npm run dev                    # http://localhost:3000</code></pre>
+<p>Debug builds read the UI from the file system, so a rebuilt frontend is picked up without rebuilding the server. Checks and tests:</p>
+<pre><code>cargo test --workspace         # Rust unit and HTTP tests
+cd frontend
+npx tsc &amp;&amp; npm run lint &amp;&amp; npm test &amp;&amp; npx vite build</code></pre>
+<p>Tests against real databases run only when these environment variables are set: <code>DB_TEST_KIND</code> and <code>DB_TEST_URL</code> (PostgreSQL, MySQL, SQL Server), and <code>ORACLE_TEST_URL</code> (with <code>--features oracle</code>). Run them with <code>--test-threads=1</code>.</p>
+
+<h3 id="server-opts">Server options</h3>
+<div class="table-wrap"><table>
+  <thead><tr><th>Option</th><th>Environment variable</th><th>Default</th><th>Description</th></tr></thead>
+  <tbody>
+    <tr><td><code>--host</code></td><td><code>DBTOOL_HOST</code></td><td>127.0.0.1</td><td>Address to bind to. Any address other than a loopback address (<code>127.0.0.1</code> or <code>localhost</code>, which accept connections only from the same machine) requires <code>--allow-remote</code>.</td></tr>
+    <tr><td><code>--port</code></td><td><code>DBTOOL_PORT</code></td><td>8080</td><td>Port</td></tr>
+    <tr><td><code>--data-dir</code></td><td><code>DBTOOL_DATA_DIR</code></td><td>./data</td><td>Data folder (sample SQLite database, connections, cache, query history)</td></tr>
+    <tr><td><code>--static-dir</code></td><td><code>DBTOOL_STATIC_DIR</code></td><td>(embedded UI)</td><td>Serve the UI from this folder instead</td></tr>
+    <tr><td><code>--persist</code></td><td><code>DBTOOL_PERSIST=1</code></td><td>Off</td><td>Save connections and the schema cache to the data folder</td></tr>
+    <tr><td><code>--allow-remote</code></td><td><code>DBTOOL_ALLOW_REMOTE=1</code></td><td>Off</td><td>Accept connections from other machines (see Security below)</td></tr>
+    <tr><td></td><td><code>RUST_LOG</code></td><td>info</td><td>Log level. Example: <code>RUST_LOG=db_server=debug</code></td></tr>
+  </tbody>
+</table></div>
+<p>Logs are written to standard error (stderr). They record one line per request (method, path, status, time), query results (connection ID, time, row count) and connection pool open/close events. SQL statements and passwords are never logged.</p>
+
+<h3 id="remote">Remote access and security</h3>
+<div class="warn">
+  <p>The server runs SQL with the saved connection details. By default it only accepts requests that arrive on the loopback address (<code>127.0.0.1</code>). Every request is checked for its <code>Host</code> and <code>Origin</code> headers, so other websites cannot call the local API, including through DNS rebinding.</p>
+</div>
+<p>When started with <code>--allow-remote</code>, the server generates an access token (a 128-bit random value) at startup and prints it.</p>
+<pre><code>db-on-rust web server listening on http://0.0.0.0:8080
+Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;</code></pre>
+<ul>
+  <li>Opening the address with the token once sets a cookie in the browser (<code>dbtool_token</code>, HttpOnly, SameSite=Strict) and redirects to the address without the token.</li>
+  <li>Scripts send the token in the <code>X-DBTool-Token</code> header. A missing or wrong token gets a 401 response.</li>
+  <li>Anyone who has the address with the token can run SQL. Use this mode only behind an authenticating proxy or a VPN.</li>
+</ul>
+
+<h3 id="data">Where data is stored</h3>
+<pre><code>&lt;data folder&gt;/
+  connections.json                List of connections (URLs without passwords)
+  cache/&lt;connection id&gt;.json      Schema object cache for each connection
+  cache/&lt;connection id&gt;.usage     How often each auto-completion item was chosen
+  history/&lt;connection id&gt;.jsonl   Query history (the latest 1000 entries per connection)
+  client-state.json               UI state such as tabs and settings</code></pre>
+<ul>
+  <li><b>Passwords</b> are not written to these files. They are kept in the OS credential store (Windows Credential Manager, macOS Keychain or the Linux Secret Service). If a password cannot be found there, the connection is loaded without it and marked with ⚠; enter the password again in the connection settings.</li>
+  <li>For connections without <b>Save password</b> checked, the password (the key, for encrypted SQLite) is not stored anywhere. You enter it when you connect, it is kept in memory only until the app closes, and it is left out of connection exports.</li>
+  <li>Passwords are never sent to the UI (the browser). The UI works with URLs without passwords, and the server adds the saved password when it connects.</li>
+  <li>Files are written to a temporary file first and then renamed, so an existing file is not corrupted if the app stops halfway. If the connections file is damaged, it is kept as <code>connections.json.bad</code> and the app starts with an empty connection list.</li>
+</ul>
+
+<!-- ============================================================ 3 -->
+<h2 id="connect">3. Data sources (connections)</h2>
+<h3 id="ds-new">Creating a connection</h3>
+<p>Click <b>+</b> (Add data source) in the sidebar header to open the Connection Manager. The left side lists the saved connections (with groups; drag to reorder or to move between groups; duplicate and delete). The right side is the edit form.</p>
+<p>Type in the search field above the list to filter saved connections by name, database type, host and database name in the URL, environment or group name. Only connections that contain every space-separated word are shown, and groups with matches are expanded. <kbd>Enter</kbd> selects the first result and <kbd>Esc</kbd> clears the search. Drag and drop is disabled while you search.</p>
+<figure>
+  <img src="img/02-datasource.png" alt="Connection Manager: list of saved connections and the edit form for a PostgreSQL connection" width="1440" height="860">
+  <figcaption>Figure 2. Connection Manager. If you leave the password field empty, the saved password is kept.</figcaption>
+</figure>
+<p><b>Save password</b> (<b>Save key</b> for encrypted SQLite): when checked, the password is saved in the OS credential store. New connections start unchecked; connections created before this option existed keep saving their passwords. If you uncheck it and save, the stored password is deleted from the credential store.</p>
+<ul>
+  <li>When you select a connection whose password is not saved, or when such a connection is the current one as the app starts, a <b>login window</b> opens. The user name is filled in from the connection; enter the password (or key) and click <b>Connect</b>.</li>
+  <li>The app makes a real connection attempt. If it fails, the window shows why. If it succeeds, the password is remembered until the app closes, so you are not asked again.</li>
+  <li>If you change the user name in the window, the new user name is saved to the connection (the password is not).</li>
+  <li>If you <b>Cancel</b> (<kbd>Esc</kbd>), nothing changes; you are asked again when you run a query on that connection, and the query runs as soon as the connection succeeds.</li>
+</ul>
+<ol>
+  <li>In <b>Connection Type</b>, choose PostgreSQL, MySQL, SQL Server, SQLite or Oracle.</li>
+  <li>Enter Host, Port, User, Password and Default Database. You can also paste a URL such as <code>postgres://user:pass@host:5432/db</code> with <b>Import from URL</b>.</li>
+  <li>Database-specific settings:
+    <ul>
+      <li>SQL Server: Use SSL, Trust server certificate, and the authentication method (SQL Server authentication, or Windows authentication with NTLM and a domain)</li>
+      <li>Oracle: a Connection String (host, port and service name) or TNS (the location of tnsnames.ora and a TNS_NAME). With <b>Browse</b>, you can pick the tnsnames.ora file or the folder that contains it.</li>
+      <li>SQLite: the path of the database file. With <b>Browse</b>, you can pick a file (<code>.db</code>, <code>.sqlite</code>, <code>.sqlite3</code> and so on; choose "All files" to see every file).</li>
+      <li>Encrypted SQLite: under <b>Encryption (SQLite3 Multiple Ciphers)</b>, choose the cipher the file was created with and enter the <b>Key</b>. Supported ciphers: ChaCha20-Poly1305 (sqleet), SQLCipher, AES-256/128 CBC (wxSQLite3), RC4 (System.Data.SQLite), Ascon-128 and AEGIS.
+        <ul>
+          <li>The key is a passphrase; written as <code>x'0011…'</code> it is used as a raw hexadecimal key. Like a password, the key is kept in the OS credential store and never written to the connections file. If you leave it empty while editing, the saved key is kept.</li>
+          <li>In <b>Extra parameters</b>, enter the cipher's settings as <code>name=value</code>, separated by spaces. Examples: <code>legacy=3</code> for files created with SQLCipher 3 or earlier; <code>kdf_iter=64000</code> for a file with a changed iteration count; <code>plaintext_header_size=32 cipher_salt=&lt;32-digit hex salt&gt;</code> for a file created with a plaintext header. Files created with SQLCipher 4 (the library or apps that use it) open without <code>legacy</code>; the right setting is chosen automatically. SQLCipher raw keys (<code>x'…'</code>) work as well.</li>
+          <li>Only existing encrypted database files are opened; if the path is wrong, you get an error instead of a new file. If the key or the settings do not match, you get a "wrong key or cipher settings" error.</li>
+          <li>For an unencrypted SQLite file, leave the cipher at "None (plain SQLite)"; it opens exactly as before.</li>
+        </ul>
+      </li>
+    </ul>
+  </li>
+  <li>Click <b>Test</b> to check the connection and <b>Save</b> to save it. <b>Connect</b> saves the connection and switches to it.</li>
+</ol>
+<div class="note"><p><b>Browse</b> shows the folders on the computer where the app runs (the server). Type a path into the path field and press <kbd>Enter</kbd> to go there, press <kbd>Backspace</kbd> to go to the parent folder, and double-click an item to select it. In remote access mode (<code>--allow-remote</code>), Browse is disabled so that the server's folders are not exposed.</p></div>
+<div class="note"><p>Special characters in a password inside a URL must be percent-encoded. Example: <code>!</code> → <code>%21</code></p></div>
+
+<h3 id="ds-options">Connection options</h3>
+<figure>
+  <img src="img/02b-datasource-mssql.png" alt="Edit form for a SQL Server connection" width="1440" height="860">
+  <figcaption>Figure 3. A SQL Server connection. The connection options are at the bottom.</figcaption>
+</figure>
+<div class="table-wrap"><table>
+  <thead><tr><th>Option</th><th>Description</th></tr></thead>
+  <tbody>
+    <tr><td>Group</td><td>The group the connection is listed under in the sidebar and the connection list</td></tr>
+    <tr><td>Schemas to cache</td><td>The schemas whose objects are cached (all schemas if empty)</td></tr>
+    <tr><td>Shared cache</td><td>Connections with the same shared cache name use one schema cache (for several databases with the same structure).</td></tr>
+    <tr><td>Connection pool</td><td>Maximum number of connections (default 5) and how long idle connections are kept (default 10 minutes). After the idle time, unused connections are closed, but the most recent one is kept and checked (ping) every 2 minutes. So a connection stays open until you click <b>Disconnect</b>, and a connection dropped by the database server or a firewall is reopened automatically on the next run. Manual-commit session connections are checked on the same schedule.</td></tr>
+    <tr><td>Transaction mode</td><td>Default mode for new tabs: auto-commit or manual commit (<a href="#tx">5. Transactions</a>)</td></tr>
+    <tr><td>Environment</td><td>Production / Staging / Development / Local (<a href="#env">below</a>)</td></tr>
+    <tr><td>Read-only</td><td>The server rejects any statement that is not a query (INSERT, UPDATE, DELETE, DDL, including changes inside a CTE).</td></tr>
+    <tr><td>Warn when SELECT has no WITH (NOLOCK)</td><td>SQL Server only. When on, the editor draws an orange wavy underline under every table in a SELECT that has no <code>WITH (NOLOCK)</code> (<a href="#complete">5. Checks</a>).</td></tr>
+  </tbody>
+</table></div>
+
+<h3 id="env">Environments (production, staging, development, local)</h3>
+<p>
+  <span class="env"><i style="background:var(--env-prod)"></i>Production</span>
+  <span class="env"><i style="background:var(--env-stg)"></i>Staging</span>
+  <span class="env"><i style="background:var(--env-dev)"></i>Development</span>
+  <span class="env"><i style="background:var(--env-local)"></i>Local</span>
+</p>
+<p>The environment color is always shown: on the line along the top of the editor tab bar and its background, as a glow inside the editor, as a dot on each tab, and in the status bar. On Production, you are asked to confirm before a query that changes data runs and before grid changes are applied (<a href="#safety">8. Safeguards</a>).</p>
+
+<!-- ============================================================ 4 -->
+<h2 id="sidebar">4. Sidebar object tree</h2>
+<figure>
+  <img src="img/03-sidebar.png" alt="Sidebar: trees of three connections and the results of searching for doc" width="300" height="560" style="max-width:300px">
+  <figcaption>Figure 4. Trees of three connected databases and the results of searching for "doc"</figcaption>
+</figure>
+<figure>
+  <img src="img/30-sidebar-sequences.png" alt="Sidebar: views and sequences folders of the public schema, with two sequences and their last values" width="300" height="560" style="max-width:300px">
+  <figcaption>Figure 5. The sequences folder. The number on the right is the sequence's last value.</figcaption>
+</figure>
+<ul>
+  <li><b>Active Data Source</b>: a connection picker you can type into to search. The pencil edits the connection; the plug icon disconnects this connection from its database.</li>
+  <li><b>Root nodes</b>: the current connection and every connection with an open database connection. The color of the server icon shows the state (green: connected, blue: connecting, gray: disconnected). A connection stays "connected" until you disconnect it, even if it is not used for a long time. The vertical bar at the left end of a root row is the connection's environment color (hover over it to see the environment name).</li>
+  <li>Clicking the root of another connection switches the editor to that connection's tab (or a new console if it has none). Clicking the root of the current connection expands or collapses its tree.</li>
+  <li><b>Disconnecting several connections</b>: <kbd>Ctrl</kbd>+click adds or removes a root, and <kbd>Shift</kbd>+click selects a range starting from the first root you picked. While the tree has focus (after you click in it), <kbd>Ctrl+A</kbd> selects every root and <kbd>Esc</kbd> clears the selection. Right-click a selected root and choose <b>Disconnect selected connections</b>, or click the plug icon: you are asked once, and all of them are disconnected. For connections with uncommitted changes, you are asked again for each one.</li>
+  <li><b>Object search</b>: filters by part of a name. The filter applies 0.3 seconds after you stop typing; <kbd>Esc</kbd> or <b>X</b> clears it immediately.</li>
+  <li><b>Expand all / collapse all</b>: the two icons below the search field act on every tree; the icons that appear when you hover over a root row act on that tree only. Expanding opens schemas and folders (not columns).</li>
+  <li><b>Expand on select</b> (on by default): selecting a connection expands its tree. <b>Active DB only</b> (off by default): selecting a connection collapses the trees of the other connections.</li>
+  <li>Expanding a table shows its columns and types; primary key columns are marked with a key icon.</li>
+  <li><b>sequences</b> folder (Oracle, PostgreSQL, SQL Server): shows the schema's sequences and their last values. Hover over a sequence to see its increment, range, CACHE and CYCLE settings. Right-click to copy its name.</li>
+  <li><b>Double-click</b>: on a table, opens a Quick Query (the top rows) in a new tab; on a procedure or function, opens its definition in a new tab.</li>
+  <li><b>Right-click</b>: copy name, copy qualified name, refresh the cache of the selected objects, refresh everything, disconnect. Select several nodes with Ctrl/Shift+click to refresh them together.</li>
+</ul>
+
+<!-- ============================================================ 5 -->
+<h2 id="editor">5. SQL editor</h2>
+<h3 id="run">Run, script, Explain, cancel</h3>
+<div class="table-wrap"><table>
+  <thead><tr><th>Action</th><th>Key</th><th>Description</th></tr></thead>
+  <tbody>
+    <tr><td>Run</td><td><kbd>Ctrl+Enter</kbd></td><td>Runs the selection, or the statement at the cursor if nothing is selected. The result goes to the result grid you are viewing.</td></tr>
+    <tr><td>Run in a new result grid</td><td><kbd>Ctrl+\</kbd></td><td>Keeps the result you are viewing and runs into a new result grid (Result N). See <a href="#grid-multi">Multiple result grids</a>.</td></tr>
+    <tr><td>Run script</td><td><kbd>Ctrl+Shift+F10</kbd></td><td>Splits the whole text (or the selection) into statements and runs them one after another. Whether to stop at an error is set in Settings.</td></tr>
+    <tr><td>Explain</td><td><kbd>Ctrl+Alt+Shift+E</kbd></td><td>Shows the execution plan of the SQL at the cursor (or of the selection).</td></tr>
+    <tr><td>Cancel</td><td><kbd>Ctrl+F2</kbd></td><td>Stops the statement running in the database (PostgreSQL, MySQL, Oracle and SQLite cancel it in the database; for SQL Server the connection is dropped and reopened).</td></tr>
+    <tr><td>Format</td><td><kbd>Ctrl+Alt+L</kbd></td><td>Formats the selection, or everything. The formatting style is set in Settings.</td></tr>
+  </tbody>
+</table></div>
+<p>A progress mark appears next to the line numbers of the running statement (spinning while it runs, green when it finishes). If it fails, the error and a mark on the failed statement stay below the editor. If a statement exceeds the query timeout (300 seconds by default), it is stopped in the database and reported as an error.</p>
+<figure>
+  <img src="img/27-run-error.png" alt="Error display: red wavy underline under a wrong column name and the error message below the editor" width="1190" height="520">
+  <figcaption>Figure 6. A query error. The schema check underlines the wrong column name, and the error stays below the editor.</figcaption>
+</figure>
+
+<h3 id="complete">Auto-completion and checks</h3>
+<figure>
+  <img src="img/04-autocomplete.png" alt="Auto-completion suggesting the customer column after the alias o" width="900" height="420">
+  <figcaption>Figure 7. Auto-completion from the schema cache (columns after the alias <code>o.</code>)</figcaption>
+</figure>
+<ul>
+  <li>While you type, or with <kbd>Ctrl+Space</kbd>, the editor suggests tables, views, columns, schemas, functions, sequences and keywords. Names are found even if you leave out the underscores or start typing from the middle of the name (<code>tbabc</code> → <code>TB_ABC_DEF</code>, <code>abch</code> → <code>TB_SOM_ABC_HISTORY</code>). Names that match from the beginning come first.</li>
+  <li><b>Clause-aware suggestions</b>: only items that fit the clause at the cursor are suggested.
+    <ul>
+      <li>After <code>SELECT</code>: columns of the referenced tables, aliases, functions, <code>DISTINCT</code> and <code>CASE</code>. If there is no <code>FROM</code> yet, columns of every cached table are suggested once you type some letters.</li>
+      <li>After <code>FROM</code>, <code>JOIN</code>, <code>UPDATE</code> and <code>INTO</code>: only tables, views, synonyms and schemas.</li>
+      <li>After <code>WHERE</code>, <code>ON</code>, <code>HAVING</code>, <code>AND</code> and <code>OR</code>: columns, aliases, functions, and <code>NOT</code>, <code>EXISTS</code> and similar. After <code>GROUP BY</code>, <code>ORDER BY</code> and <code>SET</code>: columns.</li>
+      <li>After you finish an expression (a column, a value and so on) or a table name, a space alone does not open the list; once you type letters, the keywords that can follow in that clause are suggested (<code>WHERE</code>, <code>JOIN</code>, <code>AND</code>, <code>ORDER BY</code>, <code>ASC</code> and so on).</li>
+      <li>Clause keywords already used in the current query (<code>FROM</code>, <code>WHERE</code>, <code>GROUP BY</code>, <code>HAVING</code>, <code>ORDER BY</code>) and the keyword you have just typed in full are not suggested again. Subqueries and the query after <code>UNION</code> are treated as separate scopes.</li>
+    </ul>
+  </li>
+  <li><b>Frequently chosen items first</b>: every item you choose from the suggestions gains weight for that connection (the number of times chosen, halved every 30 days), and appears higher within its category (columns, tables and so on) next time. The order of categories by context (columns → tables → keywords) does not change. The weights are saved with the schema cache and deleted along with it.</li>
+  <li>The suggestion list widens to up to 50% of the editor width so that long column names and types fit. If you resize it by dragging its edge, the new size is kept.</li>
+  <li><b>Sequences</b>: in column positions (the SELECT list, VALUES and so on), sequence names are suggested along with their increment. They are not suggested after <code>FROM</code>. For Oracle, <code>NEXTVAL</code> / <code>CURRVAL</code> are suggested after <code>sequence.</code>.</li>
+  <li><b>Live Templates</b>: type an abbreviation and press <kbd>Tab</kbd> to expand it into a statement (for example <code>sel</code>, <code>ins</code>, <code>ij</code>). Edit them in Settings.</li>
+  <li>When you stop typing, the server checks the syntax and the schema (missing tables and columns) and draws red wavy underlines. <code>DUAL</code> is not reported as a missing table for Oracle and MySQL. Sequence DDL that the syntax checker does not support (<code>ALTER SEQUENCE</code>, <code>CREATE SEQUENCE</code>, including Oracle options such as <code>NOCACHE</code>) is not reported as an error, and the statements before and after it are still checked.</li>
+  <li>Hover over a warning or error underline to see its description directly below the statement (above it only when there is not enough room below).</li>
+  <li><b>NOLOCK warning</b> (SQL Server, connection option): every table in a SELECT without <code>WITH (NOLOCK)</code> gets an orange wavy underline. Subqueries, CTE bodies and the SELECT part of <code>INSERT ... SELECT</code> are checked too. Temporary tables (<code>#</code>), table variables (<code>@</code>), CTE names and the target table of a change are not checked. <code>READUNCOMMITTED</code> and the old syntax <code>t (NOLOCK)</code> are accepted as well.</li>
+</ul>
+<figure>
+  <img src="img/15-nolock.png" alt="Warning underline and message on a table without NOLOCK" width="900" height="300">
+  <figcaption>Figure 8. NOLOCK warning. The table in the subquery has the hint, so it has no warning.</figcaption>
+</figure>
+<figure>
+  <img src="img/33-autocomplete-sequence.png" alt="Auto-completion after typing doc: the sequence doc_order_seq shown as SEQUENCE · public · INCREMENT BY 1 along with tables and views" width="900" height="300">
+  <figcaption>Figure 9. Sequence suggestions. They appear with tables and views and show the increment.</figcaption>
+</figure>
+
+<h3 id="editing">Editing, fonts, highlighting</h3>
+<p><b>Font</b>: change the font, size, line height, weight and ligatures in Settings &gt; Editor &gt; Editor font (with a preview). While the editor has focus, <kbd>Ctrl</kbd>+mouse wheel up makes the font larger and wheel down makes it smaller (8–40px; the new size is saved and applied to every editor pane). You can turn this off on the same screen.</p>
+<p><b>Editing shortcuts</b>: <kbd>Ctrl+D</kbd> duplicates the line, <kbd>Ctrl+Y</kbd> deletes the line, <kbd>Alt+J</kbd> adds the next occurrence to the selection, <kbd>Alt+Shift+J</kbd> removes the last added selection, and <kbd>Ctrl+Shift+I</kbd> toggles column (vertical) selection mode. <kbd>F2</kbd> moves to the next error (red wavy underline) after the cursor and shows its description. Pressing it again moves to the following error; after the last error it goes back to the first. <kbd>Ctrl+W</kbd> expands the selection by SQL structure: word (for a string, inside the quotes → including the quotes) → qualified name (<code>A.COL</code>) → SELECT list item or condition (<code>b + c AS x</code>, <code>x = 1</code>) → inside the parentheses → including the parentheses → clause (<code>WHERE …</code>) → statement → whole document. <kbd>Ctrl+Shift+W</kbd> undoes the expansion one step at a time. In the web build, the browser handles <kbd>Ctrl+W</kbd> first (it closes the browser tab), so use <kbd>Alt+Shift+↑</kbd> / <kbd>Alt+Shift+↓</kbd> instead (both key sets work). Monaco's built-in shortcuts that conflict with app shortcuts are released, so only the app action runs (redo is <kbd>Ctrl+Shift+Z</kbd>).</p>
+<p><b>Same-name highlighting</b>: when the cursor is inside a name, or you select one whole name, the names in the current statement that refer to the same thing are highlighted. <kbd>Alt+J</kbd> picks the next occurrence by the same rule.</p>
+<ul>
+  <li>Aliases (the <code>A</code> in <code>FROM EMP A</code> and in <code>A.DEPT_ID</code>): only the alias definition and the <code>A.</code> qualifiers with the same alias are highlighted. Column aliases (<code>AS A</code>), column names and an <code>A</code> inside a string are not. A table without an alias uses its table name as the alias.</li>
+  <li>Other names, such as column names: only exact matches of the whole name are highlighted, regardless of the qualifier (alias or table name), for example <code>A.DEPT_ID</code> and <code>B.DEPT_ID</code>. Partial matches such as <code>DEPT_ID2</code>, and matches inside strings or comments, are excluded. Case is ignored.</li>
+  <li>If you select part of a name or several words, the same text is highlighted throughout the editor, as before.</li>
+</ul>
+
+<h3 id="vars">Variable binding</h3>
+<p>If the SQL contains variables such as <code>:name</code>, <code>$name</code>, <code>$1</code> or <code>#{name}</code>, you are asked for their values when it runs. Enter strings with quotes. The values are never pasted into the SQL text; they are passed safely as each database's bound parameters. You can check them in advance with <b>Variable Binding</b> on the toolbar.</p>
+<p>The editor shows <code>:name</code>, <code>$name</code> and <code>$1</code> variables in <span style="color:#D5B778">gold</span>. PostgreSQL casts such as <code>::text</code>, Oracle names such as <code>v$session</code>, and a <code>:</code> inside a string are not variables.</p>
+<figure>
+  <img src="img/05-variables.png" alt="Variable binding window: 'PAID' entered for status, with hints for Tab, Ctrl+Enter and Esc" width="1440" height="860">
+  <figcaption>Figure 10. Variable binding. When the window opens, the cursor is in the first field.</figcaption>
+</figure>
+<div class="table-wrap"><table>
+  <thead><tr><th>Key (variable binding window)</th><th>Action</th></tr></thead>
+  <tbody>
+    <tr><td><kbd>Tab</kbd> / <kbd>Shift+Tab</kbd></td><td>Next / previous field (wraps from the last to the first)</td></tr>
+    <tr><td><kbd>Ctrl+Enter</kbd></td><td>Run with the entered values</td></tr>
+    <tr><td><kbd>Esc</kbd></td><td>Close (without running)</td></tr>
+  </tbody>
+</table></div>
+
+<h3 id="definition">Quick definition and alias navigation</h3>
+<ul>
+  <li><b>Alias hover</b>: hover over a table alias (the <code>o</code> in <code>o.</code> or in <code>FROM doc_orders o</code>) to see the table it refers to; for an inline view alias, the subquery is shown. For a CTE name, its <code>WITH</code> clause definition is shown.</li>
+  <li><b>Ctrl+click</b> (or <kbd>F12</kbd>): moves the cursor from an alias to the table name in the <code>FROM</code> or <code>JOIN</code> clause, or to the inline view. If several subqueries use the same alias, it goes to the innermost definition that encloses the position.</li>
+  <li><b><kbd>Ctrl+Q</kbd></b>: shows the definition of the object at the cursor in a popup. Change the shortcut in Settings &gt; Keymap (Quick definition).
+    <ul>
+      <li>Table: a <code>CREATE TABLE</code> built from the columns, types, NOT NULL and primary key</li>
+      <li>View: the view definition read from the database</li>
+      <li>Procedure or function: its definition (from the cache, if cached)</li>
+      <li>Sequence: increment, range, CYCLE, CACHE and the last value</li>
+      <li>Synonym (Oracle): the definition of the object it points to, plus the synonym name</li>
+      <li>A table alias, or a name with an alias such as <code>e.name</code>: the definition of the table the alias refers to (the table definition, not the column), or the subquery for an inline view</li>
+    </ul>
+  </li>
+  <li>Names without a schema are looked up, for Oracle, in the connected user's schema, then that user's synonyms, then public synonyms; for other databases, in the current schema. If the object is not in the schema cache, it is read from the database.</li>
+</ul>
+<div class="grid2">
+  <figure>
+    <img src="img/31-alias-hover.png" alt="Popup showing the inline view subquery when hovering over the alias s" width="900" height="380">
+    <figcaption>Figure 11. Hovering over the inline view alias <code>s</code></figcaption>
+  </figure>
+  <figure>
+    <img src="img/32-quick-definition.png" alt="Ctrl+Q on doc_orders: popup with the CREATE TABLE public.doc_orders definition" width="900" height="380">
+    <figcaption>Figure 12. <kbd>Ctrl+Q</kbd> on a table</figcaption>
+  </figure>
+</div>
+<figure>
+  <img src="img/32b-quick-definition-view.png" alt="Ctrl+Q on doc_order_summary: popup with the CREATE OR REPLACE VIEW definition" width="900" height="380">
+  <figcaption>Figure 13. <kbd>Ctrl+Q</kbd> on a view. It shows the view definition read from the database.</figcaption>
+</figure>
+
+<h3 id="tx">Transactions (auto/manual commit)</h3>
+<p>Click <b>Tx</b> on the right side of the toolbar to switch the tab's mode. A manual-commit tab uses its own dedicated connection, separate from the connection pool. When it has changes, the tab shows <b>TX</b> and the toolbar shows <b>● Pending commit</b>. Finish with the <b>Commit</b> or <b>Rollback</b> button.</p>
+<figure>
+  <img src="img/13-manual-commit.png" alt="Manual-commit tab: Commit and Rollback buttons and the pending-commit indicator" width="1190" height="140">
+  <figcaption>Figure 14. After running an UPDATE in manual-commit mode</figcaption>
+</figure>
+<ul>
+  <li>If you close a tab or switch connections while there are uncommitted changes, you are asked whether to roll back.</li>
+  <li>If the browser does not respond for a long time, the server closes the session (rolling it back) and tells you on the next run.</li>
+</ul>
+
+<h3 id="tabs">Tabs</h3>
+<ul>
+  <li><b>+</b> opens a new console tab (<kbd>Ctrl+Alt+N</kbd>); the arrow next to it opens a multi-DB tab. Double-click a tab to rename it; middle-click to close it (<kbd>Ctrl+F4</kbd>, or <kbd>Ctrl+Alt+W</kbd> as the alternative key in the web build).</li>
+  <li>Right-click: rename, close, close other tabs / tabs to the right / all tabs, split right or down, close pane.</li>
+  <li>The dot on an editor tab is the connection's environment color, <span style="color:var(--warning)">●</span> means unapplied grid changes, and <b>TX</b> means a pending commit.</li>
+  <li>Tab layout (Settings &gt; Editor): with <b>Tab set per connection</b> (the default), each connection has its own set of tabs; with <b>Connection per tab</b>, all tabs are in one tab list and each tab keeps its own connection.</li>
+  <li>If you switch away from a tab with a running query in the same pane, you are told that the query will be cancelled and asked to confirm. If you move the tab to another pane instead, the query keeps running and its result is shown when you come back.</li>
+  <li>Tabs, their SQL, the split layout and each tab's last cursor position (including the selection) are saved and restored after a reload or when the app reopens. If you go to another connection or tab from the sidebar or a palette and come back, you continue typing at that tab's last cursor position.</li>
+</ul>
+
+<h3 id="split">Split editor</h3>
+<figure>
+  <img src="img/16-split.png" alt="Editor split into three columns, with the right column split again top and bottom" width="1440" height="860">
+  <figcaption>Figure 15. Split editor. There is one result grid; it shows the result of the tab in the focused pane.</figcaption>
+</figure>
+<ul>
+  <li>Right-click a tab &gt; <b>Split right</b> / <b>Split down</b>: moves the tab into a new pane. If it was the only tab in its pane, an empty console tab is left behind. You can split as often as you like and drag the borders to resize the panes.</li>
+  <li>Each pane has its own tab bar. Clicking a pane makes its tab the active tab, and the bottom panel and status bar switch to that tab.</li>
+  <li><b>Close pane</b>: right-click a tab &gt; Close pane, or press <kbd>Shift+Delete</kbd> in the <kbd>Ctrl+E</kbd> list. The tabs are not closed; they move to the neighboring pane.</li>
+</ul>
+
+<h3 id="palettes">Switcher palettes</h3>
+<div class="grid2">
+  <figure>
+    <img src="img/17-tab-switcher.png" alt="Tab switcher list opened with Ctrl+E" width="1440" height="860">
+    <figcaption>Figure 16. Tab switcher (<kbd>Ctrl+E</kbd>)</figcaption>
+  </figure>
+  <figure>
+    <img src="img/18-conn-switcher.png" alt="Connection switcher list opened with Ctrl+Shift+E" width="1440" height="860">
+    <figcaption>Figure 17. Connection switcher (<kbd>Ctrl+Shift+E</kbd>)</figcaption>
+  </figure>
+</div>
+<ul>
+  <li>Type to filter, and choose with the arrow keys and <kbd>Enter</kbd>. Pressing the same shortcut again moves to the next item.</li>
+  <li><kbd>Shift+Enter</kbd> / Shift+click: opens the chosen tab (or the connection's tab) in a new pane on the right.</li>
+  <li>In the tab list, <kbd>Delete</kbd> closes the tab and <kbd>Shift+Delete</kbd> closes the tab's pane.</li>
+</ul>
+
+<h3 id="query-compare">Command palette and query compare</h3>
+<p><b>Command palette</b> (<kbd>Ctrl+Shift+P</kbd>): finds app actions such as run, format, switch tab or connection, and settings by name and runs them. Each item shows its current shortcut. Type to filter, move with the arrow keys (<kbd>PgUp</kbd> / <kbd>PgDn</kbd> move one screen at a time), press <kbd>Enter</kbd> to run, and <kbd>Esc</kbd> to close.</p>
+<p><b>Query compare</b> shows two SQL texts side by side and marks where they differ.</p>
+<ul>
+  <li><kbd>Ctrl+Alt+D</kbd> in the editor: opens the window with the selection on the left (the statement at the cursor if nothing is selected) and the clipboard text on the right. If the clipboard is empty or cannot be read, the right side is empty. In the web build, the browser may ask for permission to read the clipboard the first time.</li>
+  <li><b>Compare queries (empty window)</b> in the command palette: opens an empty compare window. Paste or type into both sides.</li>
+  <li>Both sides can be edited, and the differences are recalculated as you type.
+    <ul>
+      <li><b>Highlighting</b>: differences in code are blue; differences only in comments (or whitespace) are gray. Changed lines get a light tint and changed characters a stronger one. If code and comments both change on one line, the line is blue and each character gets its own color.</li>
+      <li><b>What counts as a comment</b>: uncommenting code or commenting it out (<code>--</code>, <code>/* */</code>) counts as a code difference. <code>--</code> and <code>/*</code> inside strings (<code>'...'</code>, Oracle <code>q'[...]'</code>, PostgreSQL <code>$$...$$</code>) and quoted identifiers (<code>"..."</code>, <code>`...`</code>, <code>[...]</code>) are not treated as comments.</li>
+    </ul>
+  </li>
+  <li><kbd>F7</kbd> goes to the next difference and <kbd>F8</kbd> to the previous one (wrapping around at the ends). The ˄ ˅ buttons in the title bar do the same. The title bar shows the current position and the number of differences.</li>
+  <li><kbd>Alt+→</kbd> copies the difference at the cursor from the left side over the right side; <kbd>Alt+←</kbd> copies the other way. The → / ← buttons do the same. Undo with <kbd>Ctrl+Z</kbd> in the side that changed.</li>
+  <li><b>Apply to editor</b>: replaces the original range in the editor (the selection or statement the comparison was opened from) with the left side, and closes the window. If you switched tabs or edited that range in the meantime, nothing is applied and a message explains why. A comparison opened as an empty window cannot be applied. Closing the window without applying leaves the editor unchanged.</li>
+  <li>You can keep working in the editor while the compare window is open. Drag the title bar to move it, and drag the right or bottom edge or the bottom-right corner to resize it. Double-click the title bar to return it to the default size in the center. Close it with <kbd>Esc</kbd> or ✕.</li>
+</ul>
+
+<!-- ============================================================ 6 -->
+<h2 id="grid">6. Result grid</h2>
+<h3 id="grid-basic">Viewing, sorting, filtering</h3>
+<ul>
+  <li>Results are fetched from a server-side cursor in chunks of the configured number of rows (500 by default). Scrolling to the end appends the next chunk, which is already read ahead.</li>
+  <li>Column headers: click to sort; the menu on the right offers sorting, filtering, auto-fit width and copy column name; drag the border to resize (double-click to auto-fit). Primary key columns have a key mark.</li>
+  <li>If you query the same table again (with the same columns), the selected cell and the scroll position are kept. If the selected cell no longer exists in the new result (fewer rows), the grid returns to the top.</li>
+  <li>If you sort a result that is only partly loaded, a note says that only the N loaded rows were sorted.</li>
+  <li>The <b>client filter</b> on the toolbar filters the displayed rows by column name or value.</li>
+  <li><b>Go to column</b> (<kbd>Ctrl+O</kbd>): find a column by part of its name or by its number and jump to it. You can leave out <code>_</code> when searching (<code>COL_ABC_DEF</code> is found with <code>colab</code> or <code>olab</code>). Names that contain the text exactly come first.</li>
+  <li>Selecting cells: click; Shift+click or the arrow keys for a range; drag (scrolls automatically at the edges); <kbd>Shift+Space</kbd> for the whole row; <kbd>Ctrl+Shift+I</kbd> for the whole column; Ctrl/Shift+click on row numbers to select rows.</li>
+</ul>
+
+<h3 id="grid-multi">Multiple result grids</h3>
+<p>Running with <kbd>Ctrl+\</kbd> keeps the result you are viewing and puts the new result in a new result grid. The bottom panel gets tabs <b>Result 1</b>, <b>Result 2</b> and so on, each showing the table name and the number of rows received (<code>+</code> if there are more). <kbd>Ctrl+Enter</kbd> replaces the result grid you are viewing with the new result.</p>
+<figure>
+  <img src="img/35-multi-results.png" alt="Bottom panel with tabs Result 1, Result 2 and Result 3. Result 2 is selected, and each tab shows the table name and row count" width="1440" height="860">
+  <figcaption>Figure 18. Multiple result grids. Three statements were run one after another with <kbd>Ctrl+\</kbd>, and Result 2 is shown.</figcaption>
+</figure>
+<ul>
+  <li>Click a tab to switch to that result. Cell edits, added and deleted rows, the selected cell and the scroll position are kept separately for each result. A result tab with unapplied changes is marked with <code>*</code>.</li>
+  <li>Close a result with the <b>×</b> on its tab or with a middle click. If it has unapplied changes, you are asked first. While a query runs, more rows load, or changes are applied, you cannot switch or close results.</li>
+  <li>Each editor tab has its own result grids. They stay when you go to another tab and come back, but they are not kept when the app reopens.</li>
+</ul>
+<p>A result that still has rows to load keeps a server-side cursor, which holds one database connection. With several result grids, the cursors are managed by the same rules as with a single grid: a cursor is closed when all rows have been read, when the result is closed, or after 10 minutes without use.</p>
+<ul>
+  <li>If all available connections (the connection option's maximum pool size) are in use by running statements and open result cursors when you press <kbd>Ctrl+\</kbd>, you are asked whether to open one extra temporary connection. <b>Cancel</b> does not run the query. <b>Add connection</b> runs only that query on a temporary connection.</li>
+  <li>The temporary connection is closed as soon as its result has been read in full or its result grid is closed, and it is not kept in the pool. While it is open, the pool indicator in the status bar shows <code>(temp N)</code>.</li>
+  <li>A tab can have up to <b>10</b> result grids. Beyond that, the oldest result without unapplied changes is closed.</li>
+  <li>Closing a result grid or an editor tab closes the cursors of its results. Disconnecting a connection stops all of its results from loading more rows.</li>
+  <li>In manual-commit mode the session has only one result cursor. If you run again in the session, or commit or roll back, the earlier results of that session keep only the rows already loaded, and no more rows can be loaded. Results created in auto-commit mode can keep loading more rows.</li>
+</ul>
+<figure>
+  <img src="img/36-extra-connection.png" alt="Dialog asking whether to add a temporary connection: both available connections of PG-X are in use, with Cancel and Add connection buttons" width="1440" height="860">
+  <figcaption>Figure 19. Pressing <kbd>Ctrl+\</kbd> on a connection with a maximum pool size of 2 while two results hold cursors</figcaption>
+</figure>
+
+<h3 id="grid-edit">Editing and Apply</h3>
+<p>A result can be edited if it comes from a single-table SELECT and contains every primary key column of that table. Otherwise the reason is shown above the grid.</p>
+<p>The primary key is looked up in the schema cache first, and read directly from the database if it is not there (so the first run, before the cache is loaded, is editable too). Tables without a schema are looked up in the current schema (PostgreSQL search_path, the current MySQL database, the SQL Server default schema). For Oracle, the lookup order is the connected user's schema → that user's synonyms → public synonyms, so tables in other schemas used through a public synonym can be edited too. The generated SQL uses the name you wrote (the synonym).</p>
+<figure>
+  <img src="img/06-grid-edit.png" alt="Edited cells highlighted in yellow, with a preview of the UPDATE statements in Apply SQL on the right" width="1440" height="860">
+  <figcaption>Figure 20. Two cells edited. Apply SQL on the right shows the statements that will run (Dry-Run).</figcaption>
+</figure>
+<ul>
+  <li>Edit a cell with a double-click, <kbd>Enter</kbd> or <kbd>F2</kbd>; enter NULL with <kbd>Ctrl+Alt+N</kbd>.</li>
+  <li><b>+</b> adds a row, the trash can (<kbd>Ctrl+Y</kbd>) marks rows for deletion, and the revert icon discards all changes (Revert).</li>
+  <li><b>Duplicate rows</b> (<kbd>Ctrl+D</kbd>, the icon next to the trash can, or the context menu): adds the selected rows (for a cell range, every row it touches) as new rows with their current values (including edits) and selects the new rows. Rows marked for deletion are skipped. The primary key is copied too, so change it before applying.</li>
+  <li>Pasting TSV (a table copied from Excel or similar) fills several cells; lines that go past the last row are added as new rows. The pasted area is selected, and the selected cell returns to where the paste started (top left).</li>
+  <li><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Shift+Z</kbd> undo and redo grid changes.</li>
+  <li><b>Apply (n)</b> shows the SQL in a confirmation dialog and, once confirmed, applies it in a single transaction. If any statement affects 0 rows, everything is rolled back. You can <b>Cancel (roll back)</b> while it is being applied.</li>
+  <li>The confirmation dialog shows a progress mark to the left of each statement (the same marks as in the editor): spinning for the running statement, green for applied statements, a red circle for a failed one.</li>
+  <li><b>Reuse statements (bind variables)</b>: when turned on in the confirmation dialog (the choice is saved in Settings), UPDATE runs as <code>SET column = :1 ... WHERE PK = :n</code>, with only the changed values and the primary key condition as bind variables. Changes of the same shape use the same statement, so each statement is parsed (prepared) only once per connection, and later runs only change the bound values (PostgreSQL, MySQL, Oracle and SQLite use the driver's statement cache; SQL Server uses the sp_executesql plan cache). The bound values are shown in a comment after each statement (<code>-- :1 = 'a', :2 = 10</code>). INSERT uses <code>VALUES (:1, :2, ...)</code> and DELETE uses <code>WHERE PK = :1</code> in the same way. UPDATE and DELETE without a primary key, and INSERT without values, run as statements with the values written in.</li>
+</ul>
+<figure>
+  <img src="img/07-apply-modal.png" alt="Apply confirmation dialog with two UPDATE statements" width="1440" height="860">
+  <figcaption>Figure 21. Apply confirmation. On a production connection, it shows a warning and a "Confirm risk and apply" button.</figcaption>
+</figure>
+<figure>
+  <img src="img/34-grid-duplicate.png" alt="Context menu of a cell range with 'Duplicate 2 rows (Ctrl+D)', the duplicated rows at the bottom, and the duplicate icon next to the trash can" width="1440" height="860">
+  <figcaption>Figure 22. Duplicating rows. The <b>+</b> rows at the bottom are the duplicates; the duplicate icon is next to the trash can on the toolbar.</figcaption>
+</figure>
+
+<h3 id="grid-copy">Copying and generating SQL</h3>
+<figure>
+  <img src="img/09-grid-menu.png" alt="Cell context menu: copy, copy as INSERT/UPDATE/MERGE, copy as IN list, filters, edit cell, add and delete rows" width="1440" height="860">
+  <figcaption>Figure 23. Context menu of a cell range</figcaption>
+</figure>
+<ul>
+  <li><b>Copy</b> (<kbd>Ctrl+C</kbd>) copies TSV; there are also <b>Copy with headers</b> and <b>Copy values</b>.</li>
+  <li><b>Copy as INSERT / UPDATE / MERGE</b>: turns the selected rows into SQL for the database's dialect (MERGE groups 100 rows into one statement, and date values use the database's conversion functions).</li>
+  <li><b>Copy as IN list</b>: <code>IN ('a', 'b', ...)</code>. For Oracle, more than 1000 values are split into <code>IN (...) OR col IN (...)</code>.</li>
+  <li>Filters = / ≠ / IS NULL / IS NOT NULL, edit cell, add and delete rows, revert, compare selected rows.</li>
+</ul>
+
+<h3 id="export">Export</h3>
+<figure>
+  <img src="img/10-export.png" alt="Export menu: CSV, TSV, JSON, Markdown, Excel, SQL statements" width="1440" height="860">
+  <figcaption>Figure 24. Export (icon on the right of the bottom panel)</figcaption>
+</figure>
+<p>Saves as CSV, TSV, JSON, Markdown, Excel (.xlsx, generated on the server) or SQL statements (INSERT, UPDATE, MERGE). If some rows have not been loaded yet, a dialog asks whether to save only the rows loaded so far.</p>
+
+<h3 id="compare">Row compare</h3>
+<figure>
+  <img src="img/11-compare.png" alt="Row compare window: column values of two rows side by side, with different values highlighted" width="1440" height="860">
+  <figcaption>Figure 25. Row compare. The first row is the baseline, and values that differ are highlighted.</figcaption>
+</figure>
+<p>Select rows with Ctrl/Shift+click on the row numbers and press <kbd>Ctrl+Shift+D</kbd> (or the compare button). The window offers a table or JSON view, "Different columns only", go to column (<kbd>Ctrl+O</kbd>), and copying or saving as Markdown. You can move and resize the window by dragging.</p>
+
+<h3 id="json">JSON View</h3>
+<figure>
+  <img src="img/08-json-view.png" alt="JSON View: the selected row shown as JSON, with the JSONB meta value expanded" width="1440" height="860">
+  <figcaption>Figure 26. JSON View. The selected cell (meta, JSONB) is highlighted.</figcaption>
+</figure>
+<p>JSON View in the right panel shows the selected row as JSON, with JSON/JSONB values expanded. You can filter by a keyword or a <code>/regular expression/</code> and copy the result. Collapse and expand the panel with the arrow at its top right.</p>
+
+<!-- ============================================================ 7 -->
+<h2 id="multi">7. Multi-DB tabs</h2>
+<figure>
+  <img src="img/12-multi-db.png" alt="Multi-DB tab: the same aggregate query run on three target databases and combined into one grid" width="1440" height="860">
+  <figcaption>Figure 27. Multi-DB tab. The CONNECTION column shows which database each row came from.</figcaption>
+</figure>
+<ol>
+  <li>Click the arrow next to <b>+</b> in the tab bar &gt; <b>Multi tab (run on several databases)</b>.</li>
+  <li>Choose the target databases. The target list appears above the editor; change it at any time with <b>Change targets</b>.</li>
+  <li>When you run a query, it runs on every target at the same time. View the results in <b>one grid</b> (combined) or in <b>a tab per database</b>. Targets that failed are listed at the top.</li>
+</ol>
+<p>If any target is in an environment that requires confirmation (production), you are asked before the query runs. In manual-commit mode, each target gets its own session, and they are committed or rolled back together.</p>
+
+<!-- ============================================================ 8 -->
+<h2 id="safety">8. Safeguards</h2>
+<figure>
+  <img src="img/14-prod-confirm.png" alt="Confirmation dialog before running a DELETE without WHERE on a production connection" width="1440" height="860">
+  <figcaption>Figure 28. A DELETE without WHERE on the production connection (prod-mssql). The Cancel button has the initial focus.</figcaption>
+</figure>
+<ul>
+  <li><b>Confirming changes on production</b>: any statement that is not a query (including WITH ... DELETE, SELECT INTO and SET; the same rule the server uses for read-only connections) shows the target environment and asks for confirmation before it runs.</li>
+  <li><b>UPDATE/DELETE without WHERE</b>: asks for confirmation in every environment.</li>
+  <li><b>Read-only connections</b>: the server rejects statements that change data.</li>
+  <li><b>Grid Apply</b>: shows the SQL first, asks for confirmation, then applies it in a single transaction; if any statement affects 0 rows, everything is rolled back.</li>
+  <li>These confirmations can be turned off in Settings &gt; Query execution.</li>
+</ul>
+
+<!-- ============================================================ 9 -->
+<h2 id="history">9. Query history</h2>
+<div class="grid2">
+  <figure>
+    <img src="img/19-history.png" alt="Query history tab in the bottom panel" width="1440" height="860">
+    <figcaption>Figure 29. Query history tab</figcaption>
+  </figure>
+  <figure>
+    <img src="img/20-history-palette.png" alt="Query history palette opened with Ctrl+Alt+H" width="1440" height="860">
+    <figcaption>Figure 30. Query history palette (<kbd>Ctrl+Alt+H</kbd>)</figcaption>
+  </figure>
+</div>
+<p>Executed statements are kept per connection in the server's data folder, up to the latest 1000 (with success or failure, time and row count). Search them by SQL text; double-click an entry, or press <kbd>Enter</kbd> in the palette, to insert it into the editor, or run it again on the current connection. "All connections" shows everything, and "Clear history" deletes it.</p>
+
+<!-- ============================================================ 10 -->
+<h2 id="cache">10. Schema cache</h2>
+<figure>
+  <img src="img/21-schema-cache.png" alt="Schema cache window: number of tables, views, routines and columns per schema, and when each was refreshed" width="1440" height="860">
+  <figcaption>Figure 31. Schema cache window (the archive icon in the sidebar header). It also shows the number of sequences.</figcaption>
+</figure>
+<p>The cache holds tables, views, columns, primary keys, procedures and functions, synonyms (Oracle) and sequences (Oracle, PostgreSQL, SQL Server). A cache saved before sequences were supported is read again once, the first time it is used.</p>
+<p>The cache is used by the sidebar tree, column lookups, auto-completion, the syntax check, grid editing (key columns) and quick definition (<kbd>Ctrl+Q</kbd>). It never expires; it is refreshed automatically when you run DDL (CREATE, ALTER, DROP). For other changes, refresh a schema or object in this window or from the tree's context menu. If you set schemas to cache for the connection, only those schemas are cached.</p>
+
+<!-- ============================================================ 11 -->
+<h2 id="settings">11. Settings</h2>
+<p>Open Settings with the gear icon on the right of the toolbar or with <kbd>Ctrl+Alt+S</kbd>. Settings are saved and kept for the next run.</p>
+<div class="grid2">
+  <figure>
+    <img src="img/22-settings-editor.png" alt="Settings: Editor" width="1440" height="860">
+    <figcaption>Figure 32. Editor settings (the current version also shows the editor font and wheel zoom settings below)</figcaption>
+  </figure>
+  <figure>
+    <img src="img/23-settings-exec.png" alt="Settings: Query execution" width="1440" height="860">
+    <figcaption>Figure 33. Query execution</figcaption>
+  </figure>
+  <figure>
+    <img src="img/24-settings-keymap.png" alt="Settings: Keymap" width="1440" height="860">
+    <figcaption>Figure 34. Keymap</figcaption>
+  </figure>
+  <figure>
+    <img src="img/25-settings-templates.png" alt="Settings: Live Templates" width="1440" height="860">
+    <figcaption>Figure 35. Live Templates</figcaption>
+  </figure>
+</div>
+<div class="table-wrap"><table>
+  <thead><tr><th>Tab / location</th><th>Setting</th><th>Default</th><th>Description</th></tr></thead>
+  <tbody>
+    <tr><td rowspan="5">Editor</td><td>Tab layout</td><td>Tab set per connection</td><td>A set of tabs per connection, or a connection per tab</td></tr>
+    <tr><td>SQL formatting style</td><td>Keep original</td><td>Keep original: keeps the existing tokens and comments and only rearranges lines and letter case. Parse and normalize: parses the SQL and normalizes how it is written.</td></tr>
+    <tr><td>Editor font</td><td>JetBrains Mono, 13px</td><td>Font, size (8–40px), line height (auto, or 1.2–2×), weight, ligatures (with a preview)</td></tr>
+    <tr><td>Ctrl+mouse wheel changes the font size</td><td>On</td><td>While the editor has focus, Ctrl+wheel changes the font size</td></tr>
+    <tr><td>Single tab mode</td><td>Off</td><td>Shows only the active tab; switch to the others with Ctrl+E</td></tr>
+    <tr><td rowspan="6">Query execution</td><td>Rows to fetch at a time</td><td>500</td><td>0 fetches everything at once</td></tr>
+    <tr><td>Query timeout</td><td>300 seconds</td><td>A statement that takes longer is stopped in the database. 0 means no limit</td></tr>
+    <tr><td>Read the next chunk ahead</td><td>On</td><td>While the current result is shown, the next chunk is read in advance</td></tr>
+    <tr><td>Confirm queries that change production data</td><td>On</td><td><a href="#safety">8. Safeguards</a></td></tr>
+    <tr><td>Warn about UPDATE/DELETE without WHERE</td><td>On</td><td>Shows a confirmation dialog in every environment</td></tr>
+    <tr><td>Stop the script on an error</td><td>On</td><td>When off, failed statements are skipped and the script continues</td></tr>
+    <tr><td>Sidebar (top of the screen)</td><td>Tree display options</td><td>Expand on select on, Active DB only off</td><td>Changed with the checkboxes in the sidebar (saved together with the settings)</td></tr>
+    <tr><td>Apply confirmation dialog</td><td>Reuse statements (bind variables)</td><td>Off</td><td>Turning it on in the confirmation dialog saves it to the settings (<a href="#grid-edit">6. Editing and Apply</a>)</td></tr>
+    <tr><td>Keymap</td><td colspan="3">Click a field and press the keys you want. Backspace clears the shortcut; "Restore default keymap" resets everything. You are warned if the keys are already used by another action.</td></tr>
+    <tr><td>Live Templates</td><td colspan="3">Abbreviation, description and template text. <code>$VAR$</code> is a variable you move to with Tab, <code>$END$</code> is the final cursor position, <code>$SELECTION$</code> is the selected text, and <code>$$</code> is a literal $.</td></tr>
+    <tr><td>Storage</td><td colspan="3">Where data is stored, open the folder (desktop app), export and import connections (including passwords is optional, and they are written as plain text), and list or delete the saved cache files</td></tr>
+  </tbody>
+</table></div>
+<figure>
+  <img src="img/26-settings-storage.png" alt="Settings: Storage. A note that saving to files is off because the web build was started without --persist" width="1440" height="860">
+  <figcaption>Figure 36. Storage. In a web build started without <code>--persist</code>, it tells you that saving to files is off.</figcaption>
+</figure>
+
+<!-- ============================================================ 12 -->
+<h2 id="keys">12. Keyboard shortcuts</h2>
+<p>These are the defaults. Actions whose shortcut can be changed in Settings &gt; Keymap are marked with ⚙.</p>
+<p><b>macOS</b>: press <kbd>⌘</kbd> (Command) for <kbd>Ctrl</kbd> and <kbd>⌥</kbd> (Option) for <kbd>Alt</kbd> in this table. The app also shows shortcuts with Mac symbols, such as <kbd>⌘↩</kbd> and <kbd>⇧⌘P</kbd>.</p>
+<p>Browser shortcuts (<kbd>Ctrl+P</kbd> print, <kbd>Ctrl+S</kbd> save, <kbd>Ctrl+O</kbd>, <kbd>Ctrl+F</kbd> find, <kbd>Ctrl+H</kbd>, <kbd>Ctrl+J</kbd>, <kbd>F3</kbd>, <kbd>F7</kbd> and others) do not work inside the app. Outside input fields and the editor, <kbd>Ctrl+A</kbd> does not select the whole page. Reload (<kbd>F5</kbd>), developer tools (<kbd>F12</kbd>, outside the editor) and page zoom (<kbd>Ctrl</kbd> + <kbd>+</kbd>/<kbd>-</kbd>/<kbd>0</kbd>) still work.</p>
+<p><kbd>Ctrl+F</kbd>: moves the focus to the search field of the area you are in — object search in the left sidebar, the client filter in the result grid panel, JSON search in the right panel — and selects the text already in it. In the editor, it opens the editor's find box.</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>Action</th><th>Keys</th><th></th></tr></thead>
+  <tbody>
+    <tr><td>Run / run script / Explain</td><td><kbd>Ctrl+Enter</kbd> / <kbd>Ctrl+Shift+F10</kbd> / <kbd>Ctrl+Alt+Shift+E</kbd></td><td>⚙</td></tr>
+    <tr><td>Run in a new result grid</td><td><kbd>Ctrl+\</kbd></td><td>⚙</td></tr>
+    <tr><td>Cancel the running query</td><td><kbd>Ctrl+F2</kbd></td><td>⚙</td></tr>
+    <tr><td>Format SQL</td><td><kbd>Ctrl+Alt+L</kbd></td><td>⚙</td></tr>
+    <tr><td>Duplicate line / delete line</td><td><kbd>Ctrl+D</kbd> / <kbd>Ctrl+Y</kbd></td><td>⚙</td></tr>
+    <tr><td>Add the next occurrence to the selection / remove the last one</td><td><kbd>Alt+J</kbd> / <kbd>Alt+Shift+J</kbd></td><td>⚙</td></tr>
+    <tr><td>Go to the next error (wraps around)</td><td><kbd>F2</kbd></td><td>⚙</td></tr>
+    <tr><td>Expand / shrink selection</td><td><kbd>Ctrl+W</kbd> / <kbd>Ctrl+Shift+W</kbd> (web: <kbd>Alt+Shift+↑</kbd> / <kbd>Alt+Shift+↓</kbd>)</td><td>⚙</td></tr>
+    <tr><td>Column selection mode (vertical editing)</td><td><kbd>Ctrl+Shift+I</kbd></td><td>⚙</td></tr>
+    <tr><td>Settings</td><td><kbd>Ctrl+Alt+S</kbd></td><td>⚙</td></tr>
+    <tr><td>Switch tab / switch connection / query history</td><td><kbd>Ctrl+E</kbd> / <kbd>Ctrl+Shift+E</kbd> / <kbd>Ctrl+Alt+H</kbd></td><td>⚙</td></tr>
+    <tr><td>Command palette</td><td><kbd>Ctrl+Shift+P</kbd></td><td>⚙</td></tr>
+    <tr><td>Compare queries (selection ↔ clipboard)</td><td><kbd>Ctrl+Alt+D</kbd></td><td>⚙</td></tr>
+    <tr><td>New console tab / close tab</td><td><kbd>Ctrl+Alt+N</kbd> / <kbd>Ctrl+F4</kbd> (alternative key <kbd>Ctrl+Alt+W</kbd>)</td><td>⚙</td></tr>
+    <tr><td>Quick definition (table, view, procedure, function, sequence, synonym or alias at the cursor)</td><td><kbd>Ctrl+Q</kbd></td><td>⚙</td></tr>
+    <tr><td>Go to the alias or CTE definition (in the editor: the table name in the FROM clause / the inline view)</td><td><kbd>Ctrl</kbd>+click · <kbd>F12</kbd></td><td></td></tr>
+    <tr><td>Auto-completion</td><td><kbd>Ctrl+Space</kbd></td><td></td></tr>
+    <tr><td>Redo in the editor</td><td><kbd>Ctrl+Shift+Z</kbd></td><td></td></tr>
+    <tr><td colspan="3"><b>Result grid</b> (when the grid has focus)</td></tr>
+    <tr><td>Copy / paste</td><td><kbd>Ctrl+C</kbd> / <kbd>Ctrl+V</kbd></td><td></td></tr>
+    <tr><td>Edit cell / NULL</td><td><kbd>Enter</kbd>·<kbd>F2</kbd> / <kbd>Ctrl+Alt+N</kbd></td><td></td></tr>
+    <tr><td>Mark row for deletion / duplicate selected rows</td><td><kbd>Ctrl+Y</kbd> / <kbd>Ctrl+D</kbd></td><td></td></tr>
+    <tr><td>Undo / redo</td><td><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Shift+Z</kbd></td><td></td></tr>
+    <tr><td>Select row / select column / select all</td><td><kbd>Shift+Space</kbd> / <kbd>Ctrl+Shift+I</kbd> / <kbd>Ctrl+A</kbd></td><td></td></tr>
+    <tr><td>Compare selected rows / go to column</td><td><kbd>Ctrl+Shift+D</kbd> / <kbd>Ctrl+O</kbd></td><td></td></tr>
+    <tr><td colspan="3"><b>Query compare window</b></td></tr>
+    <tr><td>Next difference / previous difference</td><td><kbd>F7</kbd> / <kbd>F8</kbd></td><td></td></tr>
+    <tr><td>Copy the current difference to the right / to the left</td><td><kbd>Alt+→</kbd> / <kbd>Alt+←</kbd></td><td></td></tr>
+    <tr><td colspan="3"><b>Palettes</b></td></tr>
+    <tr><td>Open in a new pane on the right</td><td><kbd>Shift+Enter</kbd> / Shift+click</td><td></td></tr>
+    <tr><td>Close tab / close pane (Ctrl+E list)</td><td><kbd>Delete</kbd> / <kbd>Shift+Delete</kbd></td><td></td></tr>
+  </tbody>
+</table></div>
+
+<!-- ============================================================ 13 -->
+<h2 id="layout">13. Narrow screens</h2>
+<figure>
+  <img src="img/28-narrow.png" alt="A 420px-wide window: the sidebar and right panel turn into collapsed bars" width="420" height="800" style="max-width:320px">
+  <figcaption>Figure 37. A 420px-wide window. The sidebar and the right panel become collapsed bars.</figcaption>
+</figure>
+<p>When the window is narrower than 900px, the right panel collapses and, when opened, appears over the editor. Narrower than 640px, the sidebar becomes a drawer that you open with the bar on the left. You can drag the panel borders to resize the panels.</p>
+
+<!-- ============================================================ 14 -->
+<h2 id="trouble">14. Troubleshooting</h2>
+<div class="table-wrap"><table>
+  <thead><tr><th>Symptom</th><th>What to check</th></tr></thead>
+  <tbody>
+    <tr><td>A connection shows ⚠ and fails to connect</td><td>The password was not found in the credential store. Enter the password again in the connection settings.</td></tr>
+    <tr><td>401 errors from a remote machine</td><td>Open the address with the token that was printed when the server started with <code>--allow-remote</code> once (this sets the cookie).</td></tr>
+    <tr><td>The server does not start, with a non-loopback error</td><td>If <code>--host</code> is not a loopback address, <code>--allow-remote</code> is required.</td></tr>
+    <tr><td>Oracle connection errors (DPI-1047 and similar)</td><td>Put the Instant Client folder next to the executable, or add it to <code>PATH</code>.</td></tr>
+    <tr><td>A new table is missing from the tree and auto-completion</td><td>Refresh the schema cache (right-click in the tree, or use the schema cache window).</td></tr>
+    <tr><td>The grid cannot be edited</td><td>The query must be a single-table SELECT, and the result must contain every primary key column. Read the note above the grid. On Oracle, if you created a table in the connected user's schema with the same name as a public synonym, refresh the schema cache.</td></tr>
+    <tr><td>The first query after a long break is slow</td><td>Connections that the database server or a firewall closed while idle are cleaned up and a new connection is opened, so only the first run takes longer. The connection state is kept until you disconnect.</td></tr>
+    <tr><td>A query ends with "Query timed out"</td><td>Increase the query timeout in Settings &gt; Query execution (300 seconds by default), or set it to 0 (no limit).</td></tr>
+    <tr><td>A "transaction session was reopened" warning</td><td>An earlier operation was interrupted, so the manual-commit session was closed. Uncommitted changes were rolled back.</td></tr>
+    <tr><td>Ctrl+F4 closes the browser tab</td><td>Chrome and Edge handle Ctrl+F4 before the page does. In the web build, close tabs with <kbd>Ctrl+Alt+W</kbd>. If a tab with unsaved SQL is open, the browser asks for confirmation before the browser tab or window closes. In the desktop app, Ctrl+F4 works as expected.</td></tr>
+    <tr><td>Connections disappear after a restart (web build)</td><td>Start the server with <code>--persist</code>.</td></tr>
+  </tbody>
+</table></div>
+<p style="color:var(--muted);font-size:13px;margin-top:40px">The screenshots were taken with test databases — PostgreSQL (dev-postgres), MySQL (stg-mysql) and SQL Server (prod-mssql) — and demo objects (<code>doc_orders</code>, <code>doc_customers</code>, the view <code>doc_order_summary</code>, and the sequences <code>doc_order_seq</code> and <code>doc_invoice_seq</code>).</p>
+</main>
+</div>
+
+<dialog id="zoom" aria-label="Enlarged screenshot"><img alt=""></dialog>
+<script>
+  // Save as PDF: opens the browser's print dialog (choose 'Save as PDF'). Waits until every image has loaded
+  async function savePdf() {
+    await Promise.all([...document.images].filter((i) => i.getAttribute('src')).map((i) => (i.complete ? null : i.decode().catch(() => null))));
+    window.print();
+  }
+  // Click a screenshot to enlarge it (close with Esc or a click outside)
+  const zoom = document.getElementById('zoom');
+  const zimg = zoom.querySelector('img');
+  document.querySelectorAll('figure img').forEach((img) => {
+    img.tabIndex = 0;
+    const open = () => { zimg.src = img.src; zimg.alt = img.alt; zoom.showModal(); };
+    img.addEventListener('click', open);
+    img.addEventListener('keydown', (e) => { if (e.key === 'Enter') open(); });
+  });
+  zoom.addEventListener('click', () => zoom.close());
+  // On GitHub Pages (https://<owner>.github.io/<repo>/), point the Releases link to that repository's latest release.
+  // When opened as a file or hosted elsewhere, the link keeps its default target
+  (() => {
+    const host = location.hostname;
+    if (!host.endsWith('.github.io')) return;
+    const owner = host.slice(0, -'.github.io'.length);
+    // A user site (the <owner>.github.io repository) has no repository name in the path
+    const first = location.pathname.split('/').filter(Boolean)[0];
+    const repo = first && !first.includes('.') ? first : host;
+    document.getElementById('releases-link').href = `https://github.com/${owner}/${repo}/releases/latest`;
+  })();
+</script>
+</body>
+</html>
