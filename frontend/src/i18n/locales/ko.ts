@@ -505,6 +505,8 @@ export const ko = {
   'tree.autoExpandTitle': '접속을 선택하면 그 접속의 트리를 펼칩니다',
   'tree.activeOnly': '활성 DB만',
   'tree.activeOnlyTitle': '접속을 선택하면 다른 접속의 트리를 접어 활성 접속의 트리만 펼쳐 둡니다',
+  'tree.byGroup': '그룹',
+  'tree.byGroupTitle': '접속 트리를 접속 그룹 폴더로 묶어 보여 줍니다 (그룹은 Connection Manager에서 정합니다)',
   'keymap.action.switchTab': '탭 전환 목록',
   'keymap.action.switchConnection': '커넥션 전환 목록',
   'keymap.action.toggleColumnMode': '컬럼 선택 모드 토글 (세로 편집)',

@@ -14,6 +14,12 @@ interface SchemaPickerProps {
 }
 
 /**
+ * 접속별로 마지막에 읽은 스키마 목록 (앱을 닫을 때까지). 같은 접속으로 다시 열면 다시 읽지 않고 바로 보여 주고,
+ * 새로 고침 버튼을 눌렀을 때만 다시 읽는다. 실패한 결과는 담지 않는다
+ */
+const listCache = new Map<string, string[]>();
+
+/**
  * 캐시 대상 스키마 고르기: 접속해서 볼 수 있는 스키마(계정) 목록을 읽어 체크박스로 고른다.
  * 목록에 없지만 입력란에 있던 이름은 그대로 체크된 채 목록 끝에 남긴다 (지우지 않는다).
  */
@@ -30,8 +36,15 @@ export const SchemaPicker: React.FC<SchemaPickerProps> = ({ connectionUrl, kind,
   // Oracle 은 이름을 대문자로 비교한다 (서버 캐시와 같은 규칙)
   const norm = (s: string) => (kind === 'oracle' ? s.trim().toUpperCase() : s.trim());
 
+  const cacheKey = connectionUrl ? `${kind}
+${connectionUrl}` : null;
+  /** 지금 보여 줄 접속. 다른 접속으로 다시 열린 뒤 도착한 이전 응답은 버린다 */
+  const activeKey = useRef<string | null>(null);
+  activeKey.current = cacheKey;
+
   const load = async () => {
-    if (!connectionUrl) return;
+    if (!connectionUrl || !cacheKey) return;
+    const key = cacheKey;
     setLoading(true);
     setError(null);
     try {
@@ -39,12 +52,14 @@ export const SchemaPicker: React.FC<SchemaPickerProps> = ({ connectionUrl, kind,
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as { schemas: string[]; error: string | null };
       if (data.error) throw new Error(data.error);
-      setNames(data.schemas);
+      listCache.set(key, data.schemas);
+      if (activeKey.current === key) setNames(data.schemas);
     } catch (e) {
+      if (activeKey.current !== key) return;
       setError(e instanceof Error ? e.message : String(e));
       setNames([]);
     } finally {
-      setLoading(false);
+      if (activeKey.current === key) setLoading(false);
     }
   };
 
@@ -54,10 +69,19 @@ export const SchemaPicker: React.FC<SchemaPickerProps> = ({ connectionUrl, kind,
     setInitial(start);
     setChecked(new Set(start));
     setFilter('');
-    void load();
+    setError(null);
+    // 같은 접속으로 다시 열면 지난 결과를 바로 보여 준다. 처음 여는 접속은 이전 접속의 목록을 비우고 읽는다
+    const cached = cacheKey ? listCache.get(cacheKey) : undefined;
+    if (cached) {
+      setNames(cached);
+      setLoading(false);
+    } else {
+      setNames([]);
+      void load();
+    }
     requestAnimationFrame(() => filterRef.current?.focus());
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [connectionUrl]);
+  }, [cacheKey]);
 
   // Esc 로 닫기: 접속 관리 창의 Esc 처리보다 먼저 받는다
   const closeRef = useRef(onClose);

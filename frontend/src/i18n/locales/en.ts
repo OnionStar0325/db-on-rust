@@ -490,6 +490,8 @@ export const en: Record<MessageKey, string> = {
   'tree.autoExpandTitle': "Open a connection's tree when you select it",
   'tree.activeOnly': 'Active DB only',
   'tree.activeOnlyTitle': "When you select a connection, fold the other connections' trees so only the active database stays open",
+  'tree.byGroup': 'Groups',
+  'tree.byGroupTitle': 'Show connection trees in folders by connection group (set groups in the Connection Manager)',
   'keymap.action.switchTab': 'Tab switcher',
   'keymap.action.newTab': 'New console tab',
   'keymap.action.closeTab': 'Close current tab',

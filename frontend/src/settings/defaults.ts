@@ -13,6 +13,7 @@ export const DEFAULT_EDITOR: EditorOptions = {
   formatMode: 'layout',
   treeAutoExpand: true,
   treeActiveOnly: false,
+  treeByGroup: false,
   fontFamily: EDITOR_FONT_FAMILY,
   fontSize: EDITOR_FONT_SIZE,
   lineHeight: 0,

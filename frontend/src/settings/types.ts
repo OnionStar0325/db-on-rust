@@ -74,6 +74,8 @@ export interface EditorOptions {
   treeAutoExpand?: boolean;
   /** 사이드바: 접속을 고르면 다른 접속의 트리를 접어 활성 데이터베이스의 트리만 펼쳐 둔다 (없으면 false) */
   treeActiveOnly?: boolean;
+  /** 사이드바: 접속 트리를 접속 그룹 폴더로 묶어 보여 준다 (없으면 false) */
+  treeByGroup?: boolean;
   /** SQL 에디터 글꼴 (CSS font-family). 없으면 기본 */
   fontFamily?: string;
   /** SQL 에디터 글꼴 크기(px). 없으면 기본 */

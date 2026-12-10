@@ -339,6 +339,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const { settings, setEditor } = useSettings();
   const autoExpand = settings.editor.treeAutoExpand ?? true;
   const activeOnly = settings.editor.treeActiveOnly ?? false;
+  const byGroup = settings.editor.treeByGroup ?? false;
   const [trees, setTrees] = useState<Record<string, TreeState>>({});
   const [columns, setColumns] = useState<Record<string, ColumnState>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -372,7 +373,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const key = conn ? cacheKeyOf(conn) : null;
   const tree = key ? trees[key] : undefined;
   // 루트 노드: 현재 접속과 DB 연결이 열려 있는 접속 (접속 목록 순서)
-  const roots = connections.filter((c) => c.id === conn?.id || connectedIds.includes(c.id));
+  const openConns = connections.filter((c) => c.id === conn?.id || connectedIds.includes(c.id));
+  // 그룹 보기: 루트 노드를 접속 그룹 폴더로 묶는다 (Connection Manager 와 같은 순서, 접속이 없는 그룹은 뺀다)
+  const groupSections = byGroup ? buildSections(openConns, groups).filter((s) => s.items.length > 0) : null;
+  const roots = groupSections ? flattenSections(groupSections) : openConns;
+  const groupNodeId = (name: string | null) => `group|${name ?? ''}`;
 
   /* ---- 접속(루트 노드) 여러 개 선택: Ctrl/⌘+클릭 추가/제거, Shift+클릭 범위, 트리에 포커스가 있을 때 Ctrl+A 전체 */
   const message = useMessage();
@@ -489,6 +494,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     setExpanded((prev) => {
       const next = { ...prev };
       if (autoExpand) next[current] = true;
+      // 고른 접속이 접힌 그룹 폴더 안에 숨지 않게 그 폴더는 편다
+      next[groupNodeId(conn.group || null)] = true;
       if (activeOnly) for (const c of roots) if (c.id !== conn.id) next[`${cacheKeyOf(c)}|root`] = false;
       return next;
     });
@@ -1280,11 +1287,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* 트리 도구: 모든 트리 펼치기/접기, 선택 시 펼침, 활성 DB만 */}
       {roots.length > 0 && (
-        <div className="px-2 py-1 border-b border-jb-border bg-jb-panel flex items-center gap-2 text-[10px] text-jb-muted">
+        <div className="px-2 py-1 border-b border-jb-border bg-jb-panel flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-jb-muted">
           <button
             title={t('tree.expandAllTrees')}
             aria-label={t('tree.expandAllTrees')}
-            onClick={() => roots.forEach(expandTree)}
+            onClick={() => {
+              roots.forEach(expandTree);
+              if (groupSections) setExpanded((prev) => ({ ...prev, ...Object.fromEntries(groupSections.map((s) => [groupNodeId(s.name), true])) }));
+            }}
             className="p-0.5 rounded hover:text-jb-text hover:bg-jb-hover"
           >
             <ChevronsUpDown className="w-3.5 h-3.5" />
@@ -1303,7 +1313,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               checked={autoExpand}
               onChange={(e) => setEditor({ ...settings.editor, treeAutoExpand: e.target.checked })}
             />
-            <span>{t('tree.autoExpand')}</span>
+            <span className="whitespace-nowrap">{t('tree.autoExpand')}</span>
           </label>
           <label className="flex items-center gap-1 cursor-pointer" title={t('tree.activeOnlyTitle')}>
             <input
@@ -1311,7 +1321,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
               checked={activeOnly}
               onChange={(e) => setEditor({ ...settings.editor, treeActiveOnly: e.target.checked })}
             />
-            <span>{t('tree.activeOnly')}</span>
+            <span className="whitespace-nowrap">{t('tree.activeOnly')}</span>
+          </label>
+          <label className="flex items-center gap-1 cursor-pointer" title={t('tree.byGroupTitle')}>
+            <input
+              type="checkbox"
+              checked={byGroup}
+              data-testid="tree-by-group"
+              onChange={(e) => setEditor({ ...settings.editor, treeByGroup: e.target.checked })}
+            />
+            <span className="whitespace-nowrap">{t('tree.byGroup')}</span>
           </label>
         </div>
       )}
@@ -1332,7 +1351,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
         }}
         className="flex-1 overflow-y-auto p-1.5 space-y-0.5 font-mono text-[11px] text-jb-text outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-jb-accent"
       >
-        {roots.map((c) => renderTree(c, c.id === conn?.id ? connState : 'connected'))}
+        {groupSections
+          ? groupSections.map((s) => {
+              const gid = groupNodeId(s.name);
+              // 검색 중에는 펼쳐서 결과를 보여 준다
+              const open = !!q || (expanded[gid] ?? true);
+              return (
+                <div key={gid} data-tree-group={s.name ?? ''}>
+                  <div
+                    role="button"
+                    aria-expanded={open}
+                    onClick={() => setExpanded((prev) => ({ ...prev, [gid]: !open }))}
+                    className="flex items-center space-x-1 pl-1 pr-1.5 py-1 rounded cursor-pointer text-jb-text font-semibold hover:bg-jb-hover"
+                  >
+                    {open ? <ChevronDown className="w-3.5 h-3.5 shrink-0 text-jb-muted" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0 text-jb-muted" />}
+                    <Folder className="w-3.5 h-3.5 shrink-0 text-jb-icon" />
+                    <span className="truncate">{s.name ?? t('group.ungrouped')}</span>
+                    <span className="!ml-auto pl-1 shrink-0 text-[10px] font-normal text-jb-muted">{s.items.length}</span>
+                  </div>
+                  {open && (
+                    <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">
+                      {s.items.map((c) => renderTree(c, c.id === conn?.id ? connState : 'connected'))}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          : roots.map((c) => renderTree(c, c.id === conn?.id ? connState : 'connected'))}
       </div>
 
       {treeMenu && <ContextMenu {...treeMenu} onClose={() => setTreeMenu(null)} />}
