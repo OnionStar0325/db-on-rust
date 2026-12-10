@@ -264,7 +264,7 @@
     <tr><td>Saves connections</td><td>Only with <code>--persist</code></td><td>Always</td></tr>
   </tbody>
 </table></div>
-<p id="app-version">The title bar shows the app version (for example <code>db-on-rust 0.2.0-rc.3</code>): the window title in the desktop app and the browser tab title in the web build.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></p>
+<p id="app-version">The title bar shows the app version (for example <code>db-on-rust 0.2.0-rc.4</code>): the window title in the desktop app and the browser tab title in the web build.<a class="since" href="#v0.2.0-rc.4" title="Changed in v0.2.0-rc.4 (version history)">v0.2.0-rc.4</a></p>
 
 <h3 id="download">Download<a class="since" href="#v0.2.0-rc.1" title="Changed in v0.2.0-rc.1 (version history)">v0.2.0-rc.1</a></h3>
 <p>Download the built executables from the <a id="releases-link" href="https://github.com/OnionStar0325/db-on-rust/releases/latest">Releases page of the GitHub repository</a>. For Windows and Linux, one archive contains both the web server (<code>db-server</code>) and the desktop app (<code>db-on-rust</code>). For macOS, the desktop app is published as a <code>.dmg</code> and the web server as a separate <code>.tar.gz</code>. Open the <code>.dmg</code> and drag <code>db-on-rust.app</code> into the Applications folder; it then starts without a Terminal window.</p>
@@ -410,7 +410,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
   <thead><tr><th>Option</th><th>Description</th></tr></thead>
   <tbody>
     <tr><td>Group</td><td>The group the connection is listed under in the sidebar and the connection list</td></tr>
-    <tr id="ds-cache-schemas"><td>Schemas to cache</td><td>The schemas whose objects are cached (all schemas if empty). Type them separated by commas, or pick them with the <b>…</b> button next to the field.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></td></tr>
+    <tr id="ds-cache-schemas"><td>Schemas to cache</td><td>The schemas whose objects are cached (all schemas if empty). Type them separated by commas, or pick them with the <b>…</b> button next to the field.<a class="since" href="#v0.2.0-rc.4" title="Changed in v0.2.0-rc.4 (version history)">v0.2.0-rc.4</a></td></tr>
     <tr><td>Shared cache</td><td>Connections with the same shared cache name use one schema cache (for several databases with the same structure).</td></tr>
     <tr><td>Connection pool</td><td>Maximum number of connections (default 5) and how long idle connections are kept (default 10 minutes). After the idle time, unused connections are closed, but the most recent one is kept and checked (ping) every 2 minutes. So a connection stays open until you click <b>Disconnect</b>, and a connection dropped by the database server or a firewall is reopened automatically on the next run. Manual-commit session connections are checked on the same schedule.</td></tr>
     <tr><td>Transaction mode</td><td>Default mode for new tabs: auto-commit or manual commit (<a href="#tx">5. Transactions</a>)</td></tr>
@@ -420,7 +420,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
   </tbody>
 </table></div>
 
-<p id="ds-pick-schemas"><b>Picking schemas to cache</b>: the <b>…</b> button connects with the details entered in the form and lists the schemas (accounts) you can see, with a check box for each. Schemas already in the field start checked. <b>OK</b> puts the checked schemas into the field in list order, separated by commas (click <b>Save</b> to keep them).<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></p>
+<p id="ds-pick-schemas"><b>Picking schemas to cache</b>: the <b>…</b> button connects with the details entered in the form and lists the schemas (accounts) you can see, with a check box for each. Schemas already in the field start checked. <b>OK</b> puts the checked schemas into the field in list order, separated by commas (click <b>Save</b> to keep them).<a class="since" href="#v0.2.0-rc.4" title="Changed in v0.2.0-rc.4 (version history)">v0.2.0-rc.4</a></p>
 <ul>
   <li>Type in the field at the top to filter by name. <b>Check all shown</b> and <b>Uncheck all shown</b> apply only to the items the filter shows.</li>
   <li>The list depends on the database: Oracle lists accounts that own tables or views (Oracle system accounts excluded), PostgreSQL lists schemas you have USAGE on, MySQL/MariaDB lists databases, and SQL Server lists schemas with user objects. SQLite has a single schema, so it has no button.</li>
@@ -904,7 +904,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. Version history</h2>
 <p>What changed in each version. Each link in an entry jumps to the paragraph that describes the feature and highlights it. In the other direction, the version tag next to a feature (for example <a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a>) links here. Versions with <code>-rc</code> in the name are pre-releases.</p>
-<h3 id="next" class="ver-entry">Next version (unreleased)<span class="meta">In development</span></h3>
+<h3 id="v0.2.0-rc.4" class="ver-entry">v0.2.0-rc.4<span class="meta">2026-12-10</span></h3>
 <ul>
   <li><a href="#ds-pick-schemas">Picking schemas to cache</a>: a <b>…</b> button next to <a href="#ds-cache-schemas">Schemas to cache</a> connects to the database, lists the schemas (accounts) you can see, and fills the field with the ones you check, separated by commas.</li>
   <li><a href="#app-version">Version in the title bar</a>: the desktop window title and the browser tab title show the version.</li>

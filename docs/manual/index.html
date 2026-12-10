@@ -264,7 +264,7 @@
     <tr><td>접속 정보 저장</td><td><code>--persist</code>를 줄 때만</td><td>항상</td></tr>
   </tbody>
 </table></div>
-<p id="app-version">앱의 버전은 제목 표시줄에 나옵니다 (예: <code>db-on-rust 0.2.0-rc.3</code>). 데스크톱 앱은 창 제목에, 웹 빌드는 브라우저 탭 제목에 표시합니다.<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></p>
+<p id="app-version">앱의 버전은 제목 표시줄에 나옵니다 (예: <code>db-on-rust 0.2.0-rc.4</code>). 데스크톱 앱은 창 제목에, 웹 빌드는 브라우저 탭 제목에 표시합니다.<a class="since" href="#v0.2.0-rc.4" title="v0.2.0-rc.4에서 바뀐 내용 (버전 기록)">v0.2.0-rc.4</a></p>
 
 <h3 id="download">내려받기<a class="since" href="#v0.2.0-rc.1" title="v0.2.0-rc.1에서 바뀐 내용 (버전 기록)">v0.2.0-rc.1</a></h3>
 <p>빌드된 실행 파일은 <a id="releases-link" href="https://github.com/OnionStar0325/db-on-rust/releases/latest">GitHub 저장소의 Releases</a>에서 내려받습니다. Windows·Linux는 압축 파일 하나에 웹 서버(<code>db-server</code>)와 데스크톱 앱(<code>db-on-rust</code>)이 들어 있습니다. macOS는 데스크톱 앱이 <code>.dmg</code>로, 웹 서버가 <code>.tar.gz</code>로 따로 올라갑니다. <code>.dmg</code>를 열고 <code>db-on-rust.app</code>을 응용 프로그램 폴더로 끌어다 놓으면 터미널 창 없이 실행됩니다.</p>
@@ -410,7 +410,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
   <thead><tr><th>옵션</th><th>설명</th></tr></thead>
   <tbody>
     <tr><td>그룹</td><td>사이드바·접속 목록에서 묶어 보일 그룹 이름</td></tr>
-    <tr id="ds-cache-schemas"><td>캐시 대상 스키마</td><td>오브젝트를 캐시할 스키마 (비우면 모두). 쉼표로 구분해 입력하거나, 옆의 <b>…</b> 버튼을 눌러 고릅니다.<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></td></tr>
+    <tr id="ds-cache-schemas"><td>캐시 대상 스키마</td><td>오브젝트를 캐시할 스키마 (비우면 모두). 쉼표로 구분해 입력하거나, 옆의 <b>…</b> 버튼을 눌러 고릅니다.<a class="since" href="#v0.2.0-rc.4" title="v0.2.0-rc.4에서 바뀐 내용 (버전 기록)">v0.2.0-rc.4</a></td></tr>
     <tr><td>공용 캐시</td><td>같은 공용 캐시 이름을 지정한 접속끼리 스키마 캐시를 함께 씁니다 (같은 구조의 여러 DB).</td></tr>
     <tr><td>커넥션 풀</td><td>최대 연결 수(기본 5)와 유휴 연결 유지 시간(기본 10분). 유휴 시간이 지나면 쓰지 않는 연결은 정리하되 가장 최근 연결 하나는 남겨 2분마다 확인(ping)합니다. 그래서 접속은 <b>연결 끊기</b>를 누르기 전까지 유지되고, DB 서버나 방화벽이 끊은 연결은 다음 실행 때 자동으로 다시 엽니다. 수동 커밋 세션 연결도 같은 주기로 확인합니다.</td></tr>
     <tr><td>트랜잭션 모드</td><td>새 탭의 기본 모드: 자동 커밋 / 수동 커밋 (<a href="#tx">5. 트랜잭션</a>)</td></tr>
@@ -420,7 +420,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
   </tbody>
 </table></div>
 
-<p id="ds-pick-schemas"><b>캐시 대상 스키마 고르기</b>: <b>…</b> 버튼을 누르면 양식에 입력한 접속 정보로 접속해, 볼 수 있는 스키마(계정) 목록을 체크박스로 보여 줍니다. 입력란에 있던 스키마는 미리 체크되어 있고, <b>확인</b>을 누르면 체크한 스키마를 목록 순서대로 쉼표로 구분해 입력란에 넣습니다 (저장은 <b>Save</b>를 눌러야 합니다).<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></p>
+<p id="ds-pick-schemas"><b>캐시 대상 스키마 고르기</b>: <b>…</b> 버튼을 누르면 양식에 입력한 접속 정보로 접속해, 볼 수 있는 스키마(계정) 목록을 체크박스로 보여 줍니다. 입력란에 있던 스키마는 미리 체크되어 있고, <b>확인</b>을 누르면 체크한 스키마를 목록 순서대로 쉼표로 구분해 입력란에 넣습니다 (저장은 <b>Save</b>를 눌러야 합니다).<a class="since" href="#v0.2.0-rc.4" title="v0.2.0-rc.4에서 바뀐 내용 (버전 기록)">v0.2.0-rc.4</a></p>
 <ul>
   <li>위쪽 칸에 입력하면 이름으로 거르고, <b>보이는 항목 모두 선택</b>·<b>모두 해제</b>는 걸러서 보이는 항목에만 적용합니다.</li>
   <li>목록은 DB마다 다릅니다: Oracle은 테이블이나 뷰를 가진 계정(Oracle 시스템 계정 제외), PostgreSQL은 USAGE 권한이 있는 스키마, MySQL/MariaDB는 데이터베이스, SQL Server는 사용자 오브젝트가 있는 스키마입니다. SQLite는 스키마가 하나뿐이라 버튼이 없습니다.</li>
@@ -904,7 +904,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. 버전 기록</h2>
 <p>버전마다 바뀐 내용입니다. 항목의 링크를 누르면 그 기능을 설명한 문단으로 가고, 그 문단이 표시됩니다. 거꾸로 본문에서 기능 옆의 버전 표시(예: <a class="since" href="#v0.2.0-rc.3" title="v0.2.0-rc.3에서 바뀐 내용 (버전 기록)">v0.2.0-rc.3</a>)를 누르면 여기로 옵니다. 버전 이름에 <code>-rc</code>가 붙은 것은 시험판입니다.</p>
-<h3 id="next" class="ver-entry">다음 버전 (출시 전)<span class="meta">개발 중</span></h3>
+<h3 id="v0.2.0-rc.4" class="ver-entry">v0.2.0-rc.4<span class="meta">2026-12-10</span></h3>
 <ul>
   <li><a href="#ds-pick-schemas">캐시 대상 스키마 고르기</a>: <a href="#ds-cache-schemas">캐시 대상 스키마</a> 옆 <b>…</b> 버튼으로 접속해서 볼 수 있는 스키마(계정) 목록을 띄우고, 체크박스로 골라 쉼표로 구분해 넣습니다.</li>
   <li><a href="#app-version">제목 표시줄의 버전</a>: 데스크톱 창 제목과 브라우저 탭 제목에 버전을 표시합니다.</li>
