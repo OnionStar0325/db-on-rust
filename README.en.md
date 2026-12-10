@@ -64,7 +64,8 @@ db-on-rust/
 │   ├── ARCHITECTURE.md           # System architecture and layers
 │   ├── DATABASE_DRIVERS.md       # Driver implementation and extension guide
 │   ├── ADDING_A_DRIVER.md        # Steps for adding a new driver
-│   └── FEATURES_GUIDE.md         # Implementation details of the main features
+│   ├── FEATURES_GUIDE.md         # Implementation details of the main features
+│   └── MANUAL_GUIDE.md           # How to write the user manual (Korean; version tags and history)
 ├── frontend/                     # Web UI (React, Monaco editor, Vite)
 ├── scripts/                      # Build scripts for the web and desktop builds
 ├── crates/

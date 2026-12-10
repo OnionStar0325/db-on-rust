@@ -130,6 +130,17 @@
     .grid2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     a { text-decoration: none; }
   }
+  /* Version tag on a changed feature (links to the version history) */
+  a.since {
+    display: inline-block; margin-left: 6px; padding: 0 6px; border: 1px solid var(--border); border-radius: 4px;
+    color: var(--muted); font: 600 11px/18px var(--code); text-decoration: none; vertical-align: 2px; white-space: nowrap;
+  }
+  a.since:hover { color: var(--text); border-color: var(--accent); }
+  .ver-entry { margin: 0 0 6px; }
+  .ver-entry .meta { color: var(--muted); font-size: 13px; font-weight: 400; margin-left: 8px; }
+  /* Mark the paragraph a version-history or TOC link jumps to */
+  :target:not(h2):not(h3) { background: rgba(51, 111, 230, 0.14); outline: 1px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+  @media print { :target { background: none; outline: none; } }
   .menu-btn { display: none; }
   @media (max-width: 900px) {
     .layout { grid-template-columns: minmax(0, 1fr); }
@@ -150,7 +161,7 @@
 <div class="layout">
 <nav class="toc" id="toc" aria-label="Contents">
   <div class="brand">db-on-rust</div>
-  <div class="ver">User manual · 2026-12-08</div>
+  <div class="ver">User manual · 2026-12-10 · <a href="#versions">Version history</a></div>
   <div class="lang"><a href="index.html" hreflang="ko" lang="ko">한국어</a> · <b>English</b></div>
   <ol>
     <li><a href="#intro">1. Introduction and screen layout</a></li>
@@ -207,6 +218,7 @@
     <li><a href="#keys">12. Keyboard shortcuts</a></li>
     <li><a href="#layout">13. Narrow screens</a></li>
     <li><a href="#trouble">14. Troubleshooting</a></li>
+    <li><a href="#versions">15. Version history</a></li>
   </ol>
 </nav>
 
@@ -215,7 +227,7 @@
   <h1>db-on-rust User Manual</h1>
   <button class="print-btn" type="button" onclick="savePdf()" title="In the print dialog, choose 'Save as PDF' as the destination">Save as PDF</button>
 </div>
-<p class="print-only">Edition of 2026-12-08</p>
+<p class="print-only">Edition of 2026-12-10</p>
 <p class="lead">A SQL client for multiple database systems, written in Rust. It connects to Oracle, SQL Server, MySQL/MariaDB, PostgreSQL and SQLite, runs SQL, and lets you edit results in a grid and apply the changes back to the database.</p>
 <div class="note"><p>The screenshots in this manual show the Korean UI. You can switch the UI to English from the language menu in the status bar.</p></div>
 
@@ -252,8 +264,9 @@
     <tr><td>Saves connections</td><td>Only with <code>--persist</code></td><td>Always</td></tr>
   </tbody>
 </table></div>
+<p id="app-version">The title bar shows the app version (for example <code>db-on-rust 0.2.0-rc.3</code>): the window title in the desktop app and the browser tab title in the web build.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></p>
 
-<h3 id="download">Download</h3>
+<h3 id="download">Download<a class="since" href="#v0.2.0-rc.1" title="Changed in v0.2.0-rc.1 (version history)">v0.2.0-rc.1</a></h3>
 <p>Download the built executables from the <a id="releases-link" href="https://github.com/OnionStar0325/db-on-rust/releases/latest">Releases page of the GitHub repository</a>. For Windows and Linux, one archive contains both the web server (<code>db-server</code>) and the desktop app (<code>db-on-rust</code>). For macOS, the desktop app is published as a <code>.dmg</code> and the web server as a separate <code>.tar.gz</code>. Open the <code>.dmg</code> and drag <code>db-on-rust.app</code> into the Applications folder; it then starts without a Terminal window.</p>
 <div class="table-wrap"><table>
   <thead><tr><th>Platform</th><th>File</th></tr></thead>
@@ -344,7 +357,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
   client-state.json               UI state such as tabs and settings</code></pre>
 <ul>
   <li><b>Passwords</b> are not written to these files. They are kept in the OS credential store (Windows Credential Manager, macOS Keychain or the Linux Secret Service). If a password cannot be found there, the connection is loaded without it and marked with ⚠; enter the password again in the connection settings.</li>
-  <li>For connections without <b>Save password</b> checked, the password (the key, for encrypted SQLite) is not stored anywhere. You enter it when you connect, it is kept in memory only until the app closes, and it is left out of connection exports.</li>
+  <li id="data-no-password">For connections without <b>Save password</b> checked, the password (the key, for encrypted SQLite) is not stored anywhere. You enter it when you connect, it is kept in memory only until the app closes, and it is left out of connection exports.<a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a></li>
   <li>Passwords are never sent to the UI (the browser). The UI works with URLs without passwords, and the server adds the saved password when it connects.</li>
   <li>Files are written to a temporary file first and then renamed, so an existing file is not corrupted if the app stops halfway. If the connections file is damaged, it is kept as <code>connections.json.bad</code> and the app starts with an empty connection list.</li>
 </ul>
@@ -353,12 +366,12 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <h2 id="connect">3. Data sources (connections)</h2>
 <h3 id="ds-new">Creating a connection</h3>
 <p>Click <b>+</b> (Add data source) in the sidebar header to open the Connection Manager. The left side lists the saved connections (with groups; drag to reorder or to move between groups; duplicate and delete). The right side is the edit form.</p>
-<p>Type in the search field above the list to filter saved connections by name, database type, host and database name in the URL, environment or group name. Only connections that contain every space-separated word are shown, and groups with matches are expanded. <kbd>Enter</kbd> selects the first result and <kbd>Esc</kbd> clears the search. Drag and drop is disabled while you search.</p>
+<p id="ds-search">Type in the search field above the list to filter saved connections by name, database type, host and database name in the URL, environment or group name. Only connections that contain every space-separated word are shown, and groups with matches are expanded. <kbd>Enter</kbd> selects the first result and <kbd>Esc</kbd> clears the search. Drag and drop is disabled while you search.<a class="since" href="#v0.2.0-rc.1" title="Changed in v0.2.0-rc.1 (version history)">v0.2.0-rc.1</a></p>
 <figure>
   <img src="img/02-datasource.png" alt="Connection Manager: list of saved connections and the edit form for a PostgreSQL connection" width="1440" height="860">
   <figcaption>Figure 2. Connection Manager. If you leave the password field empty, the saved password is kept.</figcaption>
 </figure>
-<p><b>Save password</b> (<b>Save key</b> for encrypted SQLite): when checked, the password is saved in the OS credential store. New connections start unchecked; connections created before this option existed keep saving their passwords. If you uncheck it and save, the stored password is deleted from the credential store.</p>
+<p id="ds-save-password"><b>Save password</b> (<b>Save key</b> for encrypted SQLite): when checked, the password is saved in the OS credential store. New connections start unchecked; connections created before this option existed keep saving their passwords. If you uncheck it and save, the stored password is deleted from the credential store.<a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a></p>
 <ul>
   <li>When you select a connection whose password is not saved, or when such a connection is the current one as the app starts, a <b>login window</b> opens. The user name is filled in from the connection; enter the password (or key) and click <b>Connect</b>.</li>
   <li>The app makes a real connection attempt. If it fails, the window shows why. If it succeeds, the password is remembered until the app closes, so you are not asked again.</li>
@@ -373,10 +386,10 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
       <li>SQL Server: Use SSL, Trust server certificate, and the authentication method (SQL Server authentication, or Windows authentication with NTLM and a domain)</li>
       <li>Oracle: a Connection String (host, port and service name) or TNS (the location of tnsnames.ora and a TNS_NAME). With <b>Browse</b>, you can pick the tnsnames.ora file or the folder that contains it.</li>
       <li>SQLite: the path of the database file. With <b>Browse</b>, you can pick a file (<code>.db</code>, <code>.sqlite</code>, <code>.sqlite3</code> and so on; choose "All files" to see every file).</li>
-      <li>Encrypted SQLite: under <b>Encryption (SQLite3 Multiple Ciphers)</b>, choose the cipher the file was created with and enter the <b>Key</b>. Supported ciphers: ChaCha20-Poly1305 (sqleet), SQLCipher, AES-256/128 CBC (wxSQLite3), RC4 (System.Data.SQLite), Ascon-128 and AEGIS.
+      <li id="ds-sqlite-cipher">Encrypted SQLite: under <b>Encryption (SQLite3 Multiple Ciphers)</b>, choose the cipher the file was created with and enter the <b>Key</b>. Supported ciphers: ChaCha20-Poly1305 (sqleet), SQLCipher, AES-256/128 CBC (wxSQLite3), RC4 (System.Data.SQLite), Ascon-128 and AEGIS.<a class="since" href="#v0.2.0-rc.2" title="Changed in v0.2.0-rc.2 (version history)">v0.2.0-rc.2</a>
         <ul>
           <li>The key is a passphrase; written as <code>x'0011…'</code> it is used as a raw hexadecimal key. Like a password, the key is kept in the OS credential store and never written to the connections file. If you leave it empty while editing, the saved key is kept.</li>
-          <li>In <b>Extra parameters</b>, enter the cipher's settings as <code>name=value</code>, separated by spaces. Examples: <code>legacy=3</code> for files created with SQLCipher 3 or earlier; <code>kdf_iter=64000</code> for a file with a changed iteration count; <code>plaintext_header_size=32 cipher_salt=&lt;32-digit hex salt&gt;</code> for a file created with a plaintext header. Files created with SQLCipher 4 (the library or apps that use it) open without <code>legacy</code>; the right setting is chosen automatically. SQLCipher raw keys (<code>x'…'</code>) work as well.</li>
+          <li id="ds-sqlcipher-params">In <b>Extra parameters</b>, enter the cipher's settings as <code>name=value</code>, separated by spaces. Examples: <code>legacy=3</code> for files created with SQLCipher 3 or earlier; <code>kdf_iter=64000</code> for a file with a changed iteration count; <code>plaintext_header_size=32 cipher_salt=&lt;32-digit hex salt&gt;</code> for a file created with a plaintext header. Files created with SQLCipher 4 (the library or apps that use it) open without <code>legacy</code>; the right setting is chosen automatically. SQLCipher raw keys (<code>x'…'</code>) work as well.<a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a></li>
           <li>Only existing encrypted database files are opened; if the path is wrong, you get an error instead of a new file. If the key or the settings do not match, you get a "wrong key or cipher settings" error.</li>
           <li>For an unencrypted SQLite file, leave the cipher at "None (plain SQLite)"; it opens exactly as before.</li>
         </ul>
@@ -397,7 +410,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
   <thead><tr><th>Option</th><th>Description</th></tr></thead>
   <tbody>
     <tr><td>Group</td><td>The group the connection is listed under in the sidebar and the connection list</td></tr>
-    <tr><td>Schemas to cache</td><td>The schemas whose objects are cached (all schemas if empty)</td></tr>
+    <tr id="ds-cache-schemas"><td>Schemas to cache</td><td>The schemas whose objects are cached (all schemas if empty). Type them separated by commas, or pick them with the <b>…</b> button next to the field.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></td></tr>
     <tr><td>Shared cache</td><td>Connections with the same shared cache name use one schema cache (for several databases with the same structure).</td></tr>
     <tr><td>Connection pool</td><td>Maximum number of connections (default 5) and how long idle connections are kept (default 10 minutes). After the idle time, unused connections are closed, but the most recent one is kept and checked (ping) every 2 minutes. So a connection stays open until you click <b>Disconnect</b>, and a connection dropped by the database server or a firewall is reopened automatically on the next run. Manual-commit session connections are checked on the same schedule.</td></tr>
     <tr><td>Transaction mode</td><td>Default mode for new tabs: auto-commit or manual commit (<a href="#tx">5. Transactions</a>)</td></tr>
@@ -406,6 +419,14 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
     <tr><td>Warn when SELECT has no WITH (NOLOCK)</td><td>SQL Server only. When on, the editor draws an orange wavy underline under every table in a SELECT that has no <code>WITH (NOLOCK)</code> (<a href="#complete">5. Checks</a>).</td></tr>
   </tbody>
 </table></div>
+
+<p id="ds-pick-schemas"><b>Picking schemas to cache</b>: the <b>…</b> button connects with the details entered in the form and lists the schemas (accounts) you can see, with a check box for each. Schemas already in the field start checked. <b>OK</b> puts the checked schemas into the field in list order, separated by commas (click <b>Save</b> to keep them).<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></p>
+<ul>
+  <li>Type in the field at the top to filter by name. <b>Check all shown</b> and <b>Uncheck all shown</b> apply only to the items the filter shows.</li>
+  <li>The list depends on the database: Oracle lists accounts that own tables or views (Oracle system accounts excluded), PostgreSQL lists schemas you have USAGE on, MySQL/MariaDB lists databases, and SQL Server lists schemas with user objects. SQLite has a single schema, so it has no button.</li>
+  <li>A name in the field that is not in the database list is marked "(not in the database list)" and stays checked. Uncheck it to remove it from the field.</li>
+  <li>For a connection without a saved password, enter the password in the form first. If the connection fails, the error is shown in the window.</li>
+</ul>
 
 <h3 id="env">Environments (production, staging, development, local)</h3>
 <p>
@@ -813,7 +834,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <!-- ============================================================ 12 -->
 <h2 id="keys">12. Keyboard shortcuts</h2>
 <p>These are the defaults. Actions whose shortcut can be changed in Settings &gt; Keymap are marked with ⚙.</p>
-<p><b>macOS</b>: press <kbd>⌘</kbd> (Command) for <kbd>Ctrl</kbd> and <kbd>⌥</kbd> (Option) for <kbd>Alt</kbd> in this table. The app also shows shortcuts with Mac symbols, such as <kbd>⌘↩</kbd> and <kbd>⇧⌘P</kbd>.</p>
+<p id="keys-mac"><b>macOS</b>: press <kbd>⌘</kbd> (Command) for <kbd>Ctrl</kbd> and <kbd>⌥</kbd> (Option) for <kbd>Alt</kbd> in this table. The app also shows shortcuts with Mac symbols, such as <kbd>⌘↩</kbd> and <kbd>⇧⌘P</kbd>.<a class="since" href="#v0.2.0-rc.1" title="Changed in v0.2.0-rc.1 (version history)">v0.2.0-rc.1</a></p>
 <p>Browser shortcuts (<kbd>Ctrl+P</kbd> print, <kbd>Ctrl+S</kbd> save, <kbd>Ctrl+O</kbd>, <kbd>Ctrl+F</kbd> find, <kbd>Ctrl+H</kbd>, <kbd>Ctrl+J</kbd>, <kbd>F3</kbd>, <kbd>F7</kbd> and others) do not work inside the app. Outside input fields and the editor, <kbd>Ctrl+A</kbd> does not select the whole page. Reload (<kbd>F5</kbd>), developer tools (<kbd>F12</kbd>, outside the editor) and page zoom (<kbd>Ctrl</kbd> + <kbd>+</kbd>/<kbd>-</kbd>/<kbd>0</kbd>) still work.</p>
 <p><kbd>Ctrl+F</kbd>: moves the focus to the search field of the area you are in — object search in the left sidebar, the client filter in the result grid panel, JSON search in the right panel — and selects the text already in it. In the editor, it opens the editor's find box.</p>
 <div class="table-wrap"><table>
@@ -879,6 +900,37 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
     <tr><td>Connections disappear after a restart (web build)</td><td>Start the server with <code>--persist</code>.</td></tr>
   </tbody>
 </table></div>
+
+<!-- ============================================================ 15 -->
+<h2 id="versions">15. Version history</h2>
+<p>What changed in each version. Each link in an entry jumps to the paragraph that describes the feature and highlights it. In the other direction, the version tag next to a feature (for example <a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a>) links here. Versions with <code>-rc</code> in the name are pre-releases.</p>
+<h3 id="next" class="ver-entry">Next version (unreleased)<span class="meta">In development</span></h3>
+<ul>
+  <li><a href="#ds-pick-schemas">Picking schemas to cache</a>: a <b>…</b> button next to <a href="#ds-cache-schemas">Schemas to cache</a> connects to the database, lists the schemas (accounts) you can see, and fills the field with the ones you check, separated by commas.</li>
+  <li><a href="#app-version">Version in the title bar</a>: the desktop window title and the browser tab title show the version.</li>
+  <li>User manual: <a href="index.html">Korean edition</a>, version tags next to features and this <a href="#versions">version history</a>.</li>
+</ul>
+<h3 id="v0.2.0-rc.3" class="ver-entry">v0.2.0-rc.3<span class="meta">2026-12-08</span></h3>
+<ul>
+  <li>Choose <a href="#ds-save-password">Save password</a> for each connection. For a connection without a saved password, a login window asks for the user name and password (or key) when you connect and shows the error if the connection fails. Unsaved passwords are <a href="#data-no-password">not stored anywhere</a>.</li>
+  <li><a href="#ds-sqlcipher-params">Encrypted files created with SQLCipher</a>: files with SQLCipher 4 default settings open without <code>legacy</code>, and raw keys (<code>x'…'</code>) and plaintext-header files open.</li>
+</ul>
+<h3 id="v0.2.0-rc.2" class="ver-entry">v0.2.0-rc.2<span class="meta">2026-12-07</span></h3>
+<ul>
+  <li>Opens <a href="#ds-sqlite-cipher">encrypted SQLite databases</a> (SQLite3 Multiple Ciphers: ChaCha20, SQLCipher, AES-256/128 CBC, RC4, Ascon-128, AEGIS). Keys are kept in the OS credential store.</li>
+</ul>
+<h3 id="v0.2.0-rc.1" class="ver-entry">v0.2.0-rc.1<span class="meta">2026-12-07</span></h3>
+<ul>
+  <li><a href="#ds-search">Search saved connections</a> in the Connection Manager.</li>
+  <li>macOS: <a href="#keys-mac">shortcuts are shown with Mac symbols</a> (such as <kbd>⌘↩</kbd>), and the desktop app ships as a <a href="#download"><code>.dmg</code> (<code>db-on-rust.app</code>)</a> that starts without a Terminal window.</li>
+</ul>
+<h3 id="v0.1.0" class="ver-entry">v0.1.0<span class="meta">2026-12-07</span></h3>
+<ul>
+  <li>First public release. Connects to Oracle, SQL Server, MySQL/MariaDB, PostgreSQL and SQLite, with <a href="#env">environment colors</a> and <a href="#safety">safeguards</a>.</li>
+  <li><a href="#editor">SQL editor</a>: context-aware completion and checks, variable binding, quick definition, manual-commit transactions, split editors, and the <a href="#query-compare">command palette and query compare</a>.</li>
+  <li><a href="#grid">Result grid</a>: editing with a Dry-Run preview before Apply, copy and SQL generation, export, row compare, JSON View and multiple result grids.</li>
+  <li><a href="#multi">Multi-database tabs</a>, <a href="#history">query history</a>, the <a href="#cache">schema cache</a> (including shared caches), and web and desktop builds for Windows, macOS and Linux.</li>
+</ul>
 <p style="color:var(--muted);font-size:13px;margin-top:40px">The screenshots were taken with test databases — PostgreSQL (dev-postgres), MySQL (stg-mysql) and SQL Server (prod-mssql) — and demo objects (<code>doc_orders</code>, <code>doc_customers</code>, the view <code>doc_order_summary</code>, and the sequences <code>doc_order_seq</code> and <code>doc_invoice_seq</code>).</p>
 </main>
 </div>
@@ -909,7 +961,8 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
     // A user site (the <owner>.github.io repository) has no repository name in the path
     const first = location.pathname.split('/').filter(Boolean)[0];
     const repo = first && !first.includes('.') ? first : host;
-    document.getElementById('releases-link').href = `https://github.com/${owner}/${repo}/releases/latest`;
+    const base = `https://github.com/${owner}/${repo}`;
+    document.getElementById('releases-link').href = `${base}/releases/latest`;
   })();
 </script>
 </body>

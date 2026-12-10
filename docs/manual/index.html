@@ -131,6 +131,17 @@
     .grid2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     a { text-decoration: none; }
   }
+  /* 변경점 표시: 그 기능이 바뀐 버전 (버전 기록으로 가는 링크) */
+  a.since {
+    display: inline-block; margin-left: 6px; padding: 0 6px; border: 1px solid var(--border); border-radius: 4px;
+    color: var(--muted); font: 600 11px/18px var(--code); text-decoration: none; vertical-align: 2px; white-space: nowrap;
+  }
+  a.since:hover { color: var(--text); border-color: var(--accent); }
+  .ver-entry { margin: 0 0 6px; }
+  .ver-entry .meta { color: var(--muted); font-size: 13px; font-weight: 400; margin-left: 8px; }
+  /* 버전 기록이나 목차에서 링크로 이동한 문단을 잠깐 표시한다 */
+  :target:not(h2):not(h3) { background: rgba(51, 111, 230, 0.14); outline: 1px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+  @media print { :target { background: none; outline: none; } }
   .menu-btn { display: none; }
   @media (max-width: 900px) {
     .layout { grid-template-columns: minmax(0, 1fr); }
@@ -151,7 +162,7 @@
 <div class="layout">
 <nav class="toc" id="toc" aria-label="목차">
   <div class="brand">db-on-rust</div>
-  <div class="ver">사용 설명서 · 2026-12-07</div>
+  <div class="ver">사용 설명서 · 2026-12-10 · <a href="#versions">버전 기록</a></div>
   <div class="lang"><b>한국어</b> · <a href="index.en.html" hreflang="en" lang="en">English</a></div>
   <ol>
     <li><a href="#intro">1. 소개와 화면 구성</a></li>
@@ -208,6 +219,7 @@
     <li><a href="#keys">12. 단축키</a></li>
     <li><a href="#layout">13. 좁은 화면</a></li>
     <li><a href="#trouble">14. 문제 해결</a></li>
+    <li><a href="#versions">15. 버전 기록</a></li>
   </ol>
 </nav>
 
@@ -216,7 +228,7 @@
   <h1>db-on-rust 사용 설명서</h1>
   <button class="print-btn" type="button" onclick="savePdf()" title="인쇄 창에서 대상을 'PDF로 저장'으로 고르세요">PDF로 저장</button>
 </div>
-<p class="print-only">2026-12-07 판</p>
+<p class="print-only">2026-12-10 판</p>
 <p class="lead">Rust로 만든 멀티 DBMS 클라이언트입니다. Oracle, SQL Server, MySQL/MariaDB, PostgreSQL, SQLite에 접속해 SQL을 실행하고, 결과를 그리드에서 편집해 반영합니다.</p>
 
 <!-- ============================================================ 1 -->
@@ -252,8 +264,9 @@
     <tr><td>접속 정보 저장</td><td><code>--persist</code>를 줄 때만</td><td>항상</td></tr>
   </tbody>
 </table></div>
+<p id="app-version">앱의 버전은 제목 표시줄에 나옵니다 (예: <code>db-on-rust 0.2.0-rc.3</code>). 데스크톱 앱은 창 제목에, 웹 빌드는 브라우저 탭 제목에 표시합니다.<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></p>
 
-<h3 id="download">내려받기</h3>
+<h3 id="download">내려받기<a class="since" href="#v0.2.0-rc.1" title="v0.2.0-rc.1에서 바뀐 내용 (버전 기록)">v0.2.0-rc.1</a></h3>
 <p>빌드된 실행 파일은 <a id="releases-link" href="https://github.com/OnionStar0325/db-on-rust/releases/latest">GitHub 저장소의 Releases</a>에서 내려받습니다. Windows·Linux는 압축 파일 하나에 웹 서버(<code>db-server</code>)와 데스크톱 앱(<code>db-on-rust</code>)이 들어 있습니다. macOS는 데스크톱 앱이 <code>.dmg</code>로, 웹 서버가 <code>.tar.gz</code>로 따로 올라갑니다. <code>.dmg</code>를 열고 <code>db-on-rust.app</code>을 응용 프로그램 폴더로 끌어다 놓으면 터미널 창 없이 실행됩니다.</p>
 <div class="table-wrap"><table>
   <thead><tr><th>플랫폼</th><th>파일</th></tr></thead>
@@ -344,7 +357,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
   client-state.json       탭·설정 등 화면 상태</code></pre>
 <ul>
   <li><b>비밀번호</b>는 파일이 아니라 OS 자격 증명 저장소(Windows 자격 증명 관리자, macOS 키체인, Linux Secret Service)에 보관합니다. 찾지 못하면 비밀번호 없이 불러오고 ⚠로 표시합니다. 접속 편집에서 다시 입력하세요.</li>
-  <li><b>비밀번호 저장</b>을 체크하지 않은 접속은 비밀번호(암호화 SQLite는 키)를 어디에도 저장하지 않습니다. 접속할 때 입력받아 앱을 닫을 때까지만 메모리에 두며, 접속 내보내기에도 넣지 않습니다.</li>
+  <li id="data-no-password"><b>비밀번호 저장</b>을 체크하지 않은 접속은 비밀번호(암호화 SQLite는 키)를 어디에도 저장하지 않습니다. 접속할 때 입력받아 앱을 닫을 때까지만 메모리에 두며, 접속 내보내기에도 넣지 않습니다.<a class="since" href="#v0.2.0-rc.3" title="v0.2.0-rc.3에서 바뀐 내용 (버전 기록)">v0.2.0-rc.3</a></li>
   <li>화면(브라우저)에는 비밀번호를 보내지 않습니다. 화면은 비밀번호를 뺀 URL을 쓰고, 서버가 저장된 비밀번호를 붙여 접속합니다.</li>
   <li>파일은 임시 파일에 쓴 뒤 이름을 바꾸므로 중간에 종료되어도 기존 파일이 깨지지 않습니다. 접속 파일이 손상되면 <code>connections.json.bad</code>로 백업하고 빈 접속 목록으로 시작합니다.</li>
 </ul>
@@ -353,12 +366,12 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 <h2 id="connect">3. 데이터 소스 (접속)</h2>
 <h3 id="ds-new">접속 만들기</h3>
 <p>사이드바 머리글의 <b>+</b>(새 데이터 소스 추가)를 누르면 Connection Manager가 열립니다. 왼쪽은 저장된 접속 목록(그룹, 끌어서 순서·그룹 변경, 복제·삭제), 오른쪽은 편집 양식입니다.</p>
-<p>목록 위의 검색 칸에 입력하면 이름, DB 종류, 접속 URL의 호스트·DB 이름, 환경, 그룹 이름으로 저장된 접속을 거릅니다. 공백으로 나눈 단어가 모두 들어 있는 접속만 보이고, 결과가 있는 그룹은 펼쳐집니다. <kbd>Enter</kbd>는 첫 번째 결과를 고르고, <kbd>Esc</kbd>는 검색어를 지웁니다. 검색하는 동안에는 끌어서 옮기기를 쓸 수 없습니다.</p>
+<p id="ds-search">목록 위의 검색 칸에 입력하면 이름, DB 종류, 접속 URL의 호스트·DB 이름, 환경, 그룹 이름으로 저장된 접속을 거릅니다. 공백으로 나눈 단어가 모두 들어 있는 접속만 보이고, 결과가 있는 그룹은 펼쳐집니다. <kbd>Enter</kbd>는 첫 번째 결과를 고르고, <kbd>Esc</kbd>는 검색어를 지웁니다. 검색하는 동안에는 끌어서 옮기기를 쓸 수 없습니다.<a class="since" href="#v0.2.0-rc.1" title="v0.2.0-rc.1에서 바뀐 내용 (버전 기록)">v0.2.0-rc.1</a></p>
 <figure>
   <img src="img/02-datasource.png" alt="Connection Manager: 저장된 접속 목록과 PostgreSQL 접속 편집 양식" width="1440" height="860">
   <figcaption>그림 2. Connection Manager. 비밀번호 칸은 비워 두면 저장된 비밀번호를 유지합니다.</figcaption>
 </figure>
-<p><b>비밀번호 저장</b>(암호화 SQLite는 <b>키 저장</b>): 체크하면 비밀번호를 OS 자격 증명 저장소에 저장합니다. 새 접속은 체크하지 않은 상태로 시작하고, 예전에 만든 접속은 저장하는 상태 그대로입니다. 체크를 풀고 저장하면 저장소에 있던 비밀번호를 지웁니다.</p>
+<p id="ds-save-password"><b>비밀번호 저장</b>(암호화 SQLite는 <b>키 저장</b>): 체크하면 비밀번호를 OS 자격 증명 저장소에 저장합니다. 새 접속은 체크하지 않은 상태로 시작하고, 예전에 만든 접속은 저장하는 상태 그대로입니다. 체크를 풀고 저장하면 저장소에 있던 비밀번호를 지웁니다.<a class="since" href="#v0.2.0-rc.3" title="v0.2.0-rc.3에서 바뀐 내용 (버전 기록)">v0.2.0-rc.3</a></p>
 <ul>
   <li>비밀번호를 저장하지 않는 접속을 고르거나, 앱을 다시 열었을 때 그 접속이 현재 접속이면 <b>접속 창</b>이 뜹니다. 사용자 이름은 접속 정보의 값으로 채워 두고, 비밀번호(키)를 입력한 뒤 <b>접속</b>을 누릅니다.</li>
   <li>실제로 연결해 보고 실패하면 창에 실패 내용을 보여 줍니다. 성공하면 입력한 비밀번호를 앱을 닫을 때까지 기억하므로 다시 묻지 않습니다.</li>
@@ -373,10 +386,10 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
       <li>SQL Server: SSL 사용과 서버 인증서 신뢰, 인증 방식(SQL Server 인증 / Windows 인증 NTLM + 도메인)</li>
       <li>Oracle: Connection String(호스트·포트·서비스 이름) 또는 TNS(tnsnames.ora 위치 + TNS_NAME). TNS 파일 위치는 <b>찾아보기</b>로 tnsnames.ora 파일이나 그 폴더를 고를 수 있습니다.</li>
       <li>SQLite: DB 파일 경로. <b>찾아보기</b>로 파일을 고를 수 있습니다 (<code>.db</code>, <code>.sqlite</code>, <code>.sqlite3</code> 등, "모든 파일"로 전부 보기).</li>
-      <li>SQLite 암호화 DB: <b>암호화 (SQLite3 Multiple Ciphers)</b>에서 파일을 만들 때 쓴 암호 방식을 고르고 <b>키</b>를 입력합니다. 지원하는 방식은 ChaCha20-Poly1305(sqleet), SQLCipher, AES-256/128 CBC(wxSQLite3), RC4(System.Data.SQLite), Ascon-128, AEGIS입니다.
+      <li id="ds-sqlite-cipher">SQLite 암호화 DB: <b>암호화 (SQLite3 Multiple Ciphers)</b>에서 파일을 만들 때 쓴 암호 방식을 고르고 <b>키</b>를 입력합니다. 지원하는 방식은 ChaCha20-Poly1305(sqleet), SQLCipher, AES-256/128 CBC(wxSQLite3), RC4(System.Data.SQLite), Ascon-128, AEGIS입니다.<a class="since" href="#v0.2.0-rc.2" title="v0.2.0-rc.2에서 바뀐 내용 (버전 기록)">v0.2.0-rc.2</a>
         <ul>
           <li>키는 암호문으로 쓰고, <code>x'0011…'</code>처럼 쓰면 16진수 원시 키로 씁니다. 키는 비밀번호처럼 OS 자격 증명 저장소에 보관하고 접속 파일에는 남기지 않습니다. 편집할 때 비워 두면 저장된 키를 그대로 씁니다.</li>
-          <li><b>추가 매개변수</b>에는 그 암호 방식의 설정을 <code>이름=값</code>으로 공백으로 나눠 적습니다. 예: SQLCipher 3 이하로 만든 파일은 <code>legacy=3</code>, 반복 횟수를 바꾼 파일은 <code>kdf_iter=64000</code>, 평문 헤더로 만든 파일은 <code>plaintext_header_size=32 cipher_salt=&lt;32자리 16진수 솔트&gt;</code>. SQLCipher 4(라이브러리·앱)로 만든 파일은 <code>legacy</code>를 비워 두면 자동으로 맞춰 엽니다. SQLCipher의 원시 키(<code>x'…'</code>)도 그대로 씁니다.</li>
+          <li id="ds-sqlcipher-params"><b>추가 매개변수</b>에는 그 암호 방식의 설정을 <code>이름=값</code>으로 공백으로 나눠 적습니다. 예: SQLCipher 3 이하로 만든 파일은 <code>legacy=3</code>, 반복 횟수를 바꾼 파일은 <code>kdf_iter=64000</code>, 평문 헤더로 만든 파일은 <code>plaintext_header_size=32 cipher_salt=&lt;32자리 16진수 솔트&gt;</code>. SQLCipher 4(라이브러리·앱)로 만든 파일은 <code>legacy</code>를 비워 두면 자동으로 맞춰 엽니다. SQLCipher의 원시 키(<code>x'…'</code>)도 그대로 씁니다.<a class="since" href="#v0.2.0-rc.3" title="v0.2.0-rc.3에서 바뀐 내용 (버전 기록)">v0.2.0-rc.3</a></li>
           <li>이미 있는 암호화 DB 파일만 엽니다 (경로가 틀리면 새 파일을 만들지 않고 오류를 냅니다). 키나 설정이 맞지 않으면 "wrong key or cipher settings" 오류가 납니다.</li>
           <li>암호화하지 않은 SQLite 파일은 "없음 (일반 SQLite)"으로 두면 예전과 똑같이 열립니다.</li>
         </ul>
@@ -397,7 +410,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
   <thead><tr><th>옵션</th><th>설명</th></tr></thead>
   <tbody>
     <tr><td>그룹</td><td>사이드바·접속 목록에서 묶어 보일 그룹 이름</td></tr>
-    <tr><td>캐시 대상 스키마</td><td>오브젝트를 캐시할 스키마 (비우면 모두)</td></tr>
+    <tr id="ds-cache-schemas"><td>캐시 대상 스키마</td><td>오브젝트를 캐시할 스키마 (비우면 모두). 쉼표로 구분해 입력하거나, 옆의 <b>…</b> 버튼을 눌러 고릅니다.<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></td></tr>
     <tr><td>공용 캐시</td><td>같은 공용 캐시 이름을 지정한 접속끼리 스키마 캐시를 함께 씁니다 (같은 구조의 여러 DB).</td></tr>
     <tr><td>커넥션 풀</td><td>최대 연결 수(기본 5)와 유휴 연결 유지 시간(기본 10분). 유휴 시간이 지나면 쓰지 않는 연결은 정리하되 가장 최근 연결 하나는 남겨 2분마다 확인(ping)합니다. 그래서 접속은 <b>연결 끊기</b>를 누르기 전까지 유지되고, DB 서버나 방화벽이 끊은 연결은 다음 실행 때 자동으로 다시 엽니다. 수동 커밋 세션 연결도 같은 주기로 확인합니다.</td></tr>
     <tr><td>트랜잭션 모드</td><td>새 탭의 기본 모드: 자동 커밋 / 수동 커밋 (<a href="#tx">5. 트랜잭션</a>)</td></tr>
@@ -406,6 +419,14 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
     <tr><td>SELECT에 WITH (NOLOCK)이 없으면 경고</td><td>SQL Server 전용. 켜면 SELECT의 테이블마다 <code>WITH (NOLOCK)</code>이 없을 때 에디터에 주황색 물결선을 표시합니다 (<a href="#complete">5. 검사</a>).</td></tr>
   </tbody>
 </table></div>
+
+<p id="ds-pick-schemas"><b>캐시 대상 스키마 고르기</b>: <b>…</b> 버튼을 누르면 양식에 입력한 접속 정보로 접속해, 볼 수 있는 스키마(계정) 목록을 체크박스로 보여 줍니다. 입력란에 있던 스키마는 미리 체크되어 있고, <b>확인</b>을 누르면 체크한 스키마를 목록 순서대로 쉼표로 구분해 입력란에 넣습니다 (저장은 <b>Save</b>를 눌러야 합니다).<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></p>
+<ul>
+  <li>위쪽 칸에 입력하면 이름으로 거르고, <b>보이는 항목 모두 선택</b>·<b>모두 해제</b>는 걸러서 보이는 항목에만 적용합니다.</li>
+  <li>목록은 DB마다 다릅니다: Oracle은 테이블이나 뷰를 가진 계정(Oracle 시스템 계정 제외), PostgreSQL은 USAGE 권한이 있는 스키마, MySQL/MariaDB는 데이터베이스, SQL Server는 사용자 오브젝트가 있는 스키마입니다. SQLite는 스키마가 하나뿐이라 버튼이 없습니다.</li>
+  <li>입력란에 있지만 DB 목록에 없는 이름은 "(DB 목록에 없음)"으로 표시하고 체크된 채로 둡니다. 체크를 풀면 입력란에서 빠집니다.</li>
+  <li>비밀번호를 저장하지 않는 접속은 비밀번호 칸에 입력한 뒤 누르세요. 접속에 실패하면 창에 오류를 보여 줍니다.</li>
+</ul>
 
 <h3 id="env">환경 (운영·스테이징·개발·로컬)</h3>
 <p>
@@ -813,7 +834,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 <!-- ============================================================ 12 -->
 <h2 id="keys">12. 단축키</h2>
 <p>아래는 기본값입니다. 설정 &gt; 키맵에서 바꿀 수 있는 동작은 ⚙로 표시했습니다.</p>
-<p><b>macOS</b>: 표의 <kbd>Ctrl</kbd>은 <kbd>⌘</kbd>(Command), <kbd>Alt</kbd>는 <kbd>⌥</kbd>(Option)로 누릅니다. 앱 화면의 단축키 표시도 <kbd>⌘↩</kbd>, <kbd>⇧⌘P</kbd>처럼 Mac 기호로 나옵니다.</p>
+<p id="keys-mac"><b>macOS</b>: 표의 <kbd>Ctrl</kbd>은 <kbd>⌘</kbd>(Command), <kbd>Alt</kbd>는 <kbd>⌥</kbd>(Option)로 누릅니다. 앱 화면의 단축키 표시도 <kbd>⌘↩</kbd>, <kbd>⇧⌘P</kbd>처럼 Mac 기호로 나옵니다.<a class="since" href="#v0.2.0-rc.1" title="v0.2.0-rc.1에서 바뀐 내용 (버전 기록)">v0.2.0-rc.1</a></p>
 <p>앱 화면에서는 브라우저 단축키(<kbd>Ctrl+P</kbd> 인쇄, <kbd>Ctrl+S</kbd> 저장, <kbd>Ctrl+O</kbd>, <kbd>Ctrl+F</kbd> 찾기, <kbd>Ctrl+H</kbd>, <kbd>Ctrl+J</kbd>, <kbd>F3</kbd>, <kbd>F7</kbd> 등)가 동작하지 않습니다. 입력란과 에디터 밖에서는 <kbd>Ctrl+A</kbd>가 페이지 전체를 선택하지 않습니다. 새로고침(<kbd>F5</kbd>), 개발자 도구(<kbd>F12</kbd>, 에디터 밖에서), 화면 확대/축소(<kbd>Ctrl</kbd> + <kbd>+</kbd>/<kbd>-</kbd>/<kbd>0</kbd>)는 그대로입니다.</p>
 <p><kbd>Ctrl+F</kbd>: 왼쪽 사이드바에서는 오브젝트 검색, 결과 그리드 패널에서는 클라이언트 필터, 오른쪽 패널에서는 JSON 검색 입력란으로 포커스를 옮기고 기존에 입력된 검색어를 전체 선택합니다. 에디터에서는 에디터의 찾기를 엽니다.</p>
 <div class="table-wrap"><table>
@@ -879,6 +900,37 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
     <tr><td>접속 정보가 재시작 후 사라짐 (웹 빌드)</td><td><code>--persist</code>로 실행하세요.</td></tr>
   </tbody>
 </table></div>
+
+<!-- ============================================================ 15 -->
+<h2 id="versions">15. 버전 기록</h2>
+<p>버전마다 바뀐 내용입니다. 항목의 링크를 누르면 그 기능을 설명한 문단으로 가고, 그 문단이 표시됩니다. 거꾸로 본문에서 기능 옆의 버전 표시(예: <a class="since" href="#v0.2.0-rc.3" title="v0.2.0-rc.3에서 바뀐 내용 (버전 기록)">v0.2.0-rc.3</a>)를 누르면 여기로 옵니다. 버전 이름에 <code>-rc</code>가 붙은 것은 시험판입니다.</p>
+<h3 id="next" class="ver-entry">다음 버전 (출시 전)<span class="meta">개발 중</span></h3>
+<ul>
+  <li><a href="#ds-pick-schemas">캐시 대상 스키마 고르기</a>: <a href="#ds-cache-schemas">캐시 대상 스키마</a> 옆 <b>…</b> 버튼으로 접속해서 볼 수 있는 스키마(계정) 목록을 띄우고, 체크박스로 골라 쉼표로 구분해 넣습니다.</li>
+  <li><a href="#app-version">제목 표시줄의 버전</a>: 데스크톱 창 제목과 브라우저 탭 제목에 버전을 표시합니다.</li>
+  <li>사용 설명서: <a href="index.en.html">영문판</a>, 기능 옆 버전 표시와 이 <a href="#versions">버전 기록</a>.</li>
+</ul>
+<h3 id="v0.2.0-rc.3" class="ver-entry">v0.2.0-rc.3<span class="meta">2026-12-08</span></h3>
+<ul>
+  <li><a href="#ds-save-password">비밀번호 저장</a>을 접속마다 고릅니다. 저장하지 않는 접속은 접속할 때 접속 창에서 사용자 이름과 비밀번호(키)를 입력하고, 실패하면 그 내용을 창에 보여 줍니다. 저장하지 않은 비밀번호는 <a href="#data-no-password">어디에도 기록하지 않습니다</a>.</li>
+  <li><a href="#ds-sqlcipher-params">SQLCipher로 만든 암호화 파일</a>: SQLCipher 4 기본 설정 파일을 <code>legacy</code> 없이 열고, 원시 키(<code>x'…'</code>)와 평문 헤더 파일을 엽니다.</li>
+</ul>
+<h3 id="v0.2.0-rc.2" class="ver-entry">v0.2.0-rc.2<span class="meta">2026-12-07</span></h3>
+<ul>
+  <li><a href="#ds-sqlite-cipher">암호화 SQLite DB</a>를 엽니다 (SQLite3 Multiple Ciphers: ChaCha20, SQLCipher, AES-256/128 CBC, RC4, Ascon-128, AEGIS). 키는 OS 자격 증명 저장소에 보관합니다.</li>
+</ul>
+<h3 id="v0.2.0-rc.1" class="ver-entry">v0.2.0-rc.1<span class="meta">2026-12-07</span></h3>
+<ul>
+  <li>Connection Manager에서 <a href="#ds-search">저장된 접속을 검색</a>합니다.</li>
+  <li>macOS: <a href="#keys-mac">단축키를 Mac 기호</a>(<kbd>⌘↩</kbd> 등)로 표시하고, 데스크톱 앱을 <a href="#download"><code>.dmg</code>(<code>db-on-rust.app</code>)</a>로 배포해 터미널 창 없이 실행합니다.</li>
+</ul>
+<h3 id="v0.1.0" class="ver-entry">v0.1.0<span class="meta">2026-12-07</span></h3>
+<ul>
+  <li>첫 공개 릴리스. Oracle, SQL Server, MySQL/MariaDB, PostgreSQL, SQLite 접속과 <a href="#env">환경 색</a>·<a href="#safety">안전 장치</a>.</li>
+  <li><a href="#editor">SQL 에디터</a>: 문맥 자동 완성과 검사, 변수 바인딩, 정의 보기, 수동 커밋 트랜잭션, 에디터 분할, <a href="#query-compare">명령 팔레트와 쿼리 비교</a>.</li>
+  <li><a href="#grid">결과 그리드</a>: 편집과 Dry-Run 후 Apply, 복사·SQL 생성, 내보내기, 행 비교, JSON View, 여러 결과 그리드.</li>
+  <li><a href="#multi">멀티 DB 탭</a>, <a href="#history">실행 기록</a>, <a href="#cache">스키마 캐시</a>(공용 캐시 포함), Windows·macOS·Linux용 웹 빌드와 데스크톱 앱.</li>
+</ul>
 <p style="color:var(--muted);font-size:13px;margin-top:40px">스크린샷은 테스트용 PostgreSQL(dev-postgres), MySQL(stg-mysql), SQL Server(prod-mssql)와 데모 오브젝트(<code>doc_orders</code>, <code>doc_customers</code>, 뷰 <code>doc_order_summary</code>, 시퀀스 <code>doc_order_seq</code>·<code>doc_invoice_seq</code>)로 촬영했습니다.</p>
 </main>
 </div>
@@ -909,7 +961,8 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
     // 사용자 사이트(<owner>.github.io 저장소)는 경로에 저장소 이름이 없다
     const first = location.pathname.split('/').filter(Boolean)[0];
     const repo = first && !first.includes('.') ? first : host;
-    document.getElementById('releases-link').href = `https://github.com/${owner}/${repo}/releases/latest`;
+    const base = `https://github.com/${owner}/${repo}`;
+    document.getElementById('releases-link').href = `${base}/releases/latest`;
   })();
 </script>
 </body>

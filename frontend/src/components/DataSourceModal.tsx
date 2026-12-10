@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { useMessage } from './MessageDialog';
 import { FileBrowser } from './FileBrowser';
-import { X, Plus, Trash2, Copy, Link2, PlugZap, CheckCircle2, AlertCircle, Eye, EyeOff, Database, Folder, FolderPlus, FolderOpen, ChevronDown, ChevronRight, Pencil, Search } from 'lucide-react';
+import { X, Plus, Trash2, Copy, Link2, PlugZap, CheckCircle2, AlertCircle, Eye, EyeOff, Database, Folder, FolderPlus, FolderOpen, ChevronDown, ChevronRight, Pencil, Search, MoreHorizontal } from 'lucide-react';
+import { SchemaPicker } from './SchemaPicker';
 import { ConnectionProfile } from '../types';
 import {
   Section, addGroup, buildSections, deleteGroup, moveConnection, moveGroup, renameGroup, toLayout, LayoutItem,
@@ -373,6 +374,8 @@ export const DataSourceModal: React.FC<Props> = ({
   const [showPw, setShowPw] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  /** 스키마 고르기 창에서 쓸 접속 URL (null 이면 닫힘) */
+  const [pickUrl, setPickUrl] = useState<string | null>(null);
 
   const select = (p: ConnectionProfile | null) => {
     setSelectedId(p?.id ?? null);
@@ -448,6 +451,14 @@ export const DataSourceModal: React.FC<Props> = ({
       setMsg(err ? { ok: false, text: err } : { ok: true, text: t('ds.testOk') });
     });
 
+  // 캐시 대상 스키마 고르기: 지금 입력한 접속 정보로 접속해 스키마 목록을 읽는다
+  const openSchemaPicker = () => {
+    const v = validate();
+    if (v) return setMsg({ ok: false, text: v });
+    setMsg(null);
+    setPickUrl(url);
+  };
+
   const handleSave = (thenConnect: boolean) =>
     run(async () => {
       const res = await onSave(toInput(), selectedId);
@@ -492,6 +503,16 @@ export const DataSourceModal: React.FC<Props> = ({
           onClose={() => setBrowse(null)}
         />
       )}
+      <SchemaPicker
+        connectionUrl={pickUrl}
+        kind={effectiveType}
+        selected={form.cacheSchemas.split(/[\s,;]+/).filter(Boolean)}
+        onApply={(list) => {
+          set('cacheSchemas', list.join(', '));
+          setPickUrl(null);
+        }}
+        onClose={() => setPickUrl(null)}
+      />
       <div className="bg-jb-panel border border-jb-border rounded-lg w-full max-w-4xl h-[600px] max-h-full shadow-2xl overflow-hidden text-xs text-jb-text flex flex-col">
         <div className="flex items-center justify-between px-4 py-2.5 border-b border-jb-border bg-jb-header shrink-0">
           <h3 className="text-sm font-semibold">{t('ds.title')}</h3>
@@ -959,13 +980,29 @@ export const DataSourceModal: React.FC<Props> = ({
                   <p className="mt-1 text-[10px] text-jb-muted leading-relaxed">{t('group.fieldHint')}</p>
                 </div>
                 <div>
-                  <label className={labelCls}>{t('ds.cacheSchemas')}</label>
-                  <input
-                    value={form.cacheSchemas}
-                    onChange={(e) => set('cacheSchemas', e.target.value)}
-                    className={inputCls}
-                    placeholder="HR, SCOTT"
-                  />
+                  <label className={labelCls} htmlFor="ds-cache-schemas">{t('ds.cacheSchemas')}</label>
+                  <div className="flex space-x-1.5">
+                    <input
+                      id="ds-cache-schemas"
+                      value={form.cacheSchemas}
+                      onChange={(e) => set('cacheSchemas', e.target.value)}
+                      className={inputCls}
+                      placeholder="HR, SCOTT"
+                    />
+                    {/* 접속해서 볼 수 있는 스키마(계정) 목록에서 고르기. SQLite 는 스키마가 하나뿐이라 없다 */}
+                    {effectiveType !== 'sqlite' && (
+                      <button
+                        type="button"
+                        onClick={openSchemaPicker}
+                        title={t('ds.pickSchemas')}
+                        aria-label={t('ds.pickSchemas')}
+                        className={browseBtnCls}
+                        data-testid="pick-schemas"
+                      >
+                        <MoreHorizontal className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                   <p className="mt-1 text-[10px] text-jb-muted leading-relaxed">{t('ds.cacheSchemasHint')}</p>
                 </div>
                 <div>

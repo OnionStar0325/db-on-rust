@@ -64,7 +64,8 @@ db-on-rust/
 │   ├── ARCHITECTURE.md           # 전체 시스템 아키텍처 및 계층 설계
 │   ├── DATABASE_DRIVERS.md       # 드라이버 구현 및 확장 가이드
 │   ├── ADDING_A_DRIVER.md        # 새 드라이버 추가 절차
-│   └── FEATURES_GUIDE.md         # 핵심 기능별 상세 구현 명세
+│   ├── FEATURES_GUIDE.md         # 핵심 기능별 상세 구현 명세
+│   └── MANUAL_GUIDE.md           # 사용 설명서 작성 가이드 (버전 표시·버전 기록 포함)
 ├── frontend/                     # 웹 UI (React + Monaco 에디터, Vite)
 ├── scripts/                      # 웹/데스크톱 빌드 스크립트
 ├── crates/

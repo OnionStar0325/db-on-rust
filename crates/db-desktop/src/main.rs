@@ -136,7 +136,7 @@ fn main() {
     #[cfg(windows)]
     let key_proxy = event_loop.create_proxy();
     let window = WindowBuilder::new()
-        .with_title("db-on-rust")
+        .with_title(concat!("db-on-rust ", env!("CARGO_PKG_VERSION")))
         .with_window_icon(window_icon())
         .with_inner_size(LogicalSize::new(1440.0, 900.0))
         .with_min_inner_size(LogicalSize::new(960.0, 600.0))
