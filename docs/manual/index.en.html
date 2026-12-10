@@ -264,7 +264,7 @@
     <tr><td>Saves connections</td><td>Only with <code>--persist</code></td><td>Always</td></tr>
   </tbody>
 </table></div>
-<p id="app-version">The title bar shows the app version (for example <code>db-on-rust 0.2.0-rc.4</code>): the window title in the desktop app and the browser tab title in the web build.<a class="since" href="#v0.2.0-rc.4" title="Changed in v0.2.0-rc.4 (version history)">v0.2.0-rc.4</a></p>
+<p id="app-version">The title bar shows the app version (for example <code>db-on-rust 0.2.0-rc.5</code>): the window title in the desktop app and the browser tab title in the web build.<a class="since" href="#v0.2.0-rc.4" title="Changed in v0.2.0-rc.4 (version history)">v0.2.0-rc.4</a></p>
 
 <h3 id="download">Download<a class="since" href="#v0.2.0-rc.1" title="Changed in v0.2.0-rc.1 (version history)">v0.2.0-rc.1</a></h3>
 <p>Download the built executables from the <a id="releases-link" href="https://github.com/OnionStar0325/db-on-rust/releases/latest">Releases page of the GitHub repository</a>. For Windows and Linux, one archive contains both the web server (<code>db-server</code>) and the desktop app (<code>db-on-rust</code>). For macOS, the desktop app is published as a <code>.dmg</code> and the web server as a separate <code>.tar.gz</code>. Open the <code>.dmg</code> and drag <code>db-on-rust.app</code> into the Applications folder; it then starts without a Terminal window.</p>
@@ -426,7 +426,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
   <li>The list depends on the database: Oracle lists accounts that own tables or views (Oracle system accounts excluded), PostgreSQL lists schemas you have USAGE on, MySQL/MariaDB lists databases, and SQL Server lists schemas with user objects. SQLite has a single schema, so it has no button.</li>
   <li>A name in the field that is not in the database list is marked "(not in the database list)" and stays checked. Uncheck it to remove it from the field.</li>
   <li>For a connection without a saved password, enter the password in the form first. If the connection fails, the error is shown in the window.</li>
-  <li id="ds-pick-schemas-reuse">The list is remembered for each set of connection details. Opening the window again with the same details shows the last list at once without reading the database; it is read again only when you click the reload button (<b>Reload the list</b>). Opening it with different details clears the previous list and reads a new one.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
+  <li id="ds-pick-schemas-reuse">The list is remembered for each set of connection details. Opening the window again with the same details shows the last list at once without reading the database; it is read again only when you click the reload button (<b>Reload the list</b>). Opening it with different details clears the previous list and reads a new one.<a class="since" href="#v0.2.0-rc.5" title="Changed in v0.2.0-rc.5 (version history)">v0.2.0-rc.5</a></li>
 </ul>
 
 <h3 id="env">Environments (production, staging, development, local)</h3>
@@ -456,7 +456,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
   <li><b>Object search</b>: filters by part of a name. The filter applies 0.3 seconds after you stop typing; <kbd>Esc</kbd> or <b>X</b> clears it immediately.</li>
   <li><b>Expand all / collapse all</b>: the two icons below the search field act on every tree; the icons that appear when you hover over a root row act on that tree only. Expanding opens schemas and folders (not columns).</li>
   <li><b>Expand on select</b> (on by default): selecting a connection expands its tree. <b>Active DB only</b> (off by default): selecting a connection collapses the trees of the other connections.</li>
-  <li id="tree-by-group"><b>Groups</b> (off by default): shows the root nodes in folders by connection group (set in the Connection Manager). Groups are in the same order as in the Connection Manager, and connections without a group go in the <b>Ungrouped</b> folder. Groups with no open connection are not shown. Click a folder to expand or collapse it; selecting a connection expands its folder.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
+  <li id="tree-by-group"><b>Groups</b> (off by default): shows the root nodes in folders by connection group (set in the Connection Manager). Groups are in the same order as in the Connection Manager, and connections without a group go in the <b>Ungrouped</b> folder. Groups with no open connection are not shown. Click a folder to expand or collapse it; selecting a connection expands its folder.<a class="since" href="#v0.2.0-rc.5" title="Changed in v0.2.0-rc.5 (version history)">v0.2.0-rc.5</a></li>
   <li>Expanding a table shows its columns and types; primary key columns are marked with a key icon.</li>
   <li><b>sequences</b> folder (Oracle, PostgreSQL, SQL Server): shows the schema's sequences and their last values. Hover over a sequence to see its increment, range, CACHE and CYCLE settings. Right-click to copy its name.</li>
   <li><b>Double-click</b>: on a table, opens a Quick Query (the top rows) in a new tab; on a procedure or function, opens its definition in a new tab.</li>
@@ -906,7 +906,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. Version history</h2>
 <p>What changed in each version. Each link in an entry jumps to the paragraph that describes the feature and highlights it. In the other direction, the version tag next to a feature (for example <a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a>) links here. Versions with <code>-rc</code> in the name are pre-releases.</p>
-<h3 id="next" class="ver-entry">Next version (unreleased)<span class="meta">In development</span></h3>
+<h3 id="v0.2.0-rc.5" class="ver-entry">v0.2.0-rc.5<span class="meta">2026-12-10</span></h3>
 <ul>
   <li><a href="#tree-by-group">Sidebar group view</a>: turn on the <b>Groups</b> check box in the tree tools to show the root nodes in folders by connection group.</li>
   <li><a href="#ds-pick-schemas-reuse">Schema list for the cache</a>: opening it with different connection details shows only the newly read list, without the previous results; opening it again with the same details shows the last list at once. Click reload to read it again.</li>
