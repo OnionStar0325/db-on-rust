@@ -162,7 +162,7 @@
 <div class="layout">
 <nav class="toc" id="toc" aria-label="목차">
   <div class="brand">db-on-rust</div>
-  <div class="ver">사용 설명서 · 2026-12-10 · <a href="#versions">버전 기록</a></div>
+  <div class="ver">사용 설명서 · 2026-12-13 · <a href="#versions">버전 기록</a></div>
   <div class="lang"><b>한국어</b> · <a href="index.en.html" hreflang="en" lang="en">English</a></div>
   <ol>
     <li><a href="#intro">1. 소개와 화면 구성</a></li>
@@ -228,7 +228,7 @@
   <h1>db-on-rust 사용 설명서</h1>
   <button class="print-btn" type="button" onclick="savePdf()" title="인쇄 창에서 대상을 'PDF로 저장'으로 고르세요">PDF로 저장</button>
 </div>
-<p class="print-only">2026-12-10 판</p>
+<p class="print-only">2026-12-13 판</p>
 <p class="lead">Rust로 만든 멀티 DBMS 클라이언트입니다. Oracle, SQL Server, MySQL/MariaDB, PostgreSQL, SQLite에 접속해 SQL을 실행하고, 결과를 그리드에서 편집해 반영합니다.</p>
 
 <!-- ============================================================ 1 -->
@@ -264,7 +264,7 @@
     <tr><td>접속 정보 저장</td><td><code>--persist</code>를 줄 때만</td><td>항상</td></tr>
   </tbody>
 </table></div>
-<p id="app-version">앱의 버전은 제목 표시줄에 나옵니다 (예: <code>db-on-rust 0.2.0-rc.5</code>). 데스크톱 앱은 창 제목에, 웹 빌드는 브라우저 탭 제목에 표시합니다.<a class="since" href="#v0.2.0-rc.4" title="v0.2.0-rc.4에서 바뀐 내용 (버전 기록)">v0.2.0-rc.4</a></p>
+<p id="app-version">앱의 버전은 제목 표시줄에 나옵니다 (예: <code>db-on-rust 0.2.0-rc.6</code>). 데스크톱 앱은 창 제목에, 웹 빌드는 브라우저 탭 제목에 표시합니다.<a class="since" href="#v0.2.0-rc.4" title="v0.2.0-rc.4에서 바뀐 내용 (버전 기록)">v0.2.0-rc.4</a></p>
 
 <h3 id="download">내려받기<a class="since" href="#v0.2.0-rc.1" title="v0.2.0-rc.1에서 바뀐 내용 (버전 기록)">v0.2.0-rc.1</a></h3>
 <p>빌드된 실행 파일은 <a id="releases-link" href="https://github.com/OnionStar0325/db-on-rust/releases/latest">GitHub 저장소의 Releases</a>에서 내려받습니다. Windows·Linux는 압축 파일 하나에 웹 서버(<code>db-server</code>)와 데스크톱 앱(<code>db-on-rust</code>)이 들어 있습니다. macOS는 데스크톱 앱이 <code>.dmg</code>로, 웹 서버가 <code>.tar.gz</code>로 따로 올라갑니다. <code>.dmg</code>를 열고 <code>db-on-rust.app</code>을 응용 프로그램 폴더로 끌어다 놓으면 터미널 창 없이 실행됩니다.</p>
@@ -306,7 +306,7 @@ cargo run -p db-server</code></pre>
 <pre><code>scripts/build-desktop.ps1      # 또는 cargo build -p db-desktop --release
 release/desktop/db-on-rust.exe</code></pre>
 <p><code>cargo build</code> / <code>cargo test</code>의 기본 대상에는 데스크톱 셸이 빠져 있습니다(WebView 의존성). 데스크톱은 <code>-p db-desktop</code>으로 빌드합니다.</p>
-<p id="desktop-mac-menu"><b>macOS 메뉴 막대</b>: 데스크톱 앱에는 앱 메뉴(가리기 <kbd>⌘H</kbd>, 다른 앱 가리기 <kbd>⌥⌘H</kbd>, 종료 <kbd>⌘Q</kbd>), 편집 메뉴(실행 취소, 잘라내기·복사·붙여넣기, 모두 선택), 윈도우 메뉴(최소화 <kbd>⌘M</kbd>, 확대/축소, 전체 화면)가 있습니다. <kbd>⌘Q</kbd>로 끝내면 창을 닫을 때처럼 화면 상태(탭, 설정)를 저장한 뒤 종료합니다. <kbd>⌘W</kbd>는 창이 아니라 앱의 탭을 닫습니다.<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></p>
+<p id="desktop-mac-menu"><b>macOS 메뉴 막대</b>: 데스크톱 앱에는 앱 메뉴(가리기 <kbd>⌘H</kbd>, 다른 앱 가리기 <kbd>⌥⌘H</kbd>, 종료 <kbd>⌘Q</kbd>), 편집 메뉴(실행 취소, 잘라내기·복사·붙여넣기, 모두 선택), 윈도우 메뉴(최소화 <kbd>⌘M</kbd>, 확대/축소, 전체 화면)가 있습니다. <kbd>⌘Q</kbd>로 끝내면 창을 닫을 때처럼 화면 상태(탭, 설정)를 저장한 뒤 종료합니다. <kbd>⌘W</kbd>는 창이 아니라 앱의 탭을 닫습니다.<a class="since" href="#v0.2.0-rc.6" title="v0.2.0-rc.6에서 바뀐 내용 (버전 기록)">v0.2.0-rc.6</a></p>
 
 <h3 id="dev">개발 모드</h3>
 <pre><code># 터미널 1: API 서버
@@ -838,10 +838,10 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 <h2 id="keys">12. 단축키</h2>
 <p>아래는 기본값입니다. 설정 &gt; 키맵에서 바꿀 수 있는 동작은 ⚙로 표시했습니다.</p>
 <p id="keys-mac"><b>macOS</b>: 표의 <kbd>Ctrl</kbd>은 <kbd>⌘</kbd>(Command), <kbd>Alt</kbd>는 <kbd>⌥</kbd>(Option)로 누릅니다. 앱 화면의 단축키 표시도 <kbd>⌘↩</kbd>, <kbd>⇧⌘P</kbd>처럼 Mac 기호로 나옵니다.<a class="since" href="#v0.2.0-rc.1" title="v0.2.0-rc.1에서 바뀐 내용 (버전 기록)">v0.2.0-rc.1</a></p>
-<p id="keys-mac-defaults"><b>macOS 기본 키</b>: macOS나 브라우저의 단축키와 겹치는 키는 macOS에서 기본값이 다릅니다 (표의 macOS 열). 정의 보기 <kbd>⌥Space</kbd>(<kbd>⌘Q</kbd>는 앱 종료), 쿼리 비교 <kbd>⌥⇧⌘D</kbd>(<kbd>⌥⌘D</kbd>는 Dock 가리기), 탭 닫기 <kbd>⌘W</kbd>, 선택 영역 넓히기/좁히기 <kbd>⌥⇧↑</kbd>/<kbd>⌥⇧↓</kbd>(<kbd>⌘W</kbd>·<kbd>⇧⌘W</kbd>는 닫기), 쿼리 취소 <kbd>⌘.</kbd>, 실행 기록 <kbd>⌥⌘Y</kbd>(<kbd>⌥⌘H</kbd>는 다른 앱 가리기)입니다. 쿼리 비교 창의 차이 복사는 <kbd>⌥⌘→</kbd>/<kbd>⌥⌘←</kbd>입니다 (<kbd>⌥←</kbd>/<kbd>⌥→</kbd>는 단어 단위 이동).<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></p>
+<p id="keys-mac-defaults"><b>macOS 기본 키</b>: macOS나 브라우저의 단축키와 겹치는 키는 macOS에서 기본값이 다릅니다 (표의 macOS 열). 정의 보기 <kbd>⌥Space</kbd>(<kbd>⌘Q</kbd>는 앱 종료), 쿼리 비교 <kbd>⌥⇧⌘D</kbd>(<kbd>⌥⌘D</kbd>는 Dock 가리기), 탭 닫기 <kbd>⌘W</kbd>, 선택 영역 넓히기/좁히기 <kbd>⌥⇧↑</kbd>/<kbd>⌥⇧↓</kbd>(<kbd>⌘W</kbd>·<kbd>⇧⌘W</kbd>는 닫기), 쿼리 취소 <kbd>⌘.</kbd>, 실행 기록 <kbd>⌥⌘Y</kbd>(<kbd>⌥⌘H</kbd>는 다른 앱 가리기)입니다. 쿼리 비교 창의 차이 복사는 <kbd>⌥⌘→</kbd>/<kbd>⌥⌘←</kbd>입니다 (<kbd>⌥←</kbd>/<kbd>⌥→</kbd>는 단어 단위 이동).<a class="since" href="#v0.2.0-rc.6" title="v0.2.0-rc.6에서 바뀐 내용 (버전 기록)">v0.2.0-rc.6</a></p>
 <ul>
   <li>이전 버전에서 쓰던 설정은 처음 실행할 때 기본값 그대로인 키만 macOS 키로 바뀝니다. 직접 바꾼 키와, 다른 동작이 이미 쓰고 있는 키는 그대로 둡니다. 설정 &gt; 키맵의 <b>기본 키맵 복원</b>도 macOS 키로 돌립니다.</li>
-  <li id="keys-fn">Mac 키보드의 <kbd>F1</kbd>~<kbd>F12</kbd>는 밝기·미디어 키여서 <kbd>F2</kbd>, <kbd>F7</kbd>, <kbd>F8</kbd>, <kbd>F12</kbd> 같은 기능 키는 <kbd>fn</kbd>을 함께 누릅니다. 시스템 설정 &gt; 키보드에서 "F1, F2 등의 키를 표준 기능 키로 사용"을 켜면 <kbd>fn</kbd> 없이 됩니다. 쿼리 취소(<kbd>⌘.</kbd>)와 차이 이동(<kbd>⌥⌘↓</kbd>/<kbd>⌥⌘↑</kbd>)은 <kbd>fn</kbd>이 필요 없습니다.<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></li>
+  <li id="keys-fn">Mac 키보드의 <kbd>F1</kbd>~<kbd>F12</kbd>는 밝기·미디어 키여서 <kbd>F2</kbd>, <kbd>F7</kbd>, <kbd>F8</kbd>, <kbd>F12</kbd> 같은 기능 키는 <kbd>fn</kbd>을 함께 누릅니다. 시스템 설정 &gt; 키보드에서 "F1, F2 등의 키를 표준 기능 키로 사용"을 켜면 <kbd>fn</kbd> 없이 됩니다. 쿼리 취소(<kbd>⌘.</kbd>)와 차이 이동(<kbd>⌥⌘↓</kbd>/<kbd>⌥⌘↑</kbd>)은 <kbd>fn</kbd>이 필요 없습니다.<a class="since" href="#v0.2.0-rc.6" title="v0.2.0-rc.6에서 바뀐 내용 (버전 기록)">v0.2.0-rc.6</a></li>
   <li>웹 빌드를 브라우저에서 쓰면 <kbd>⌘W</kbd>는 브라우저가 먼저 탭 닫기로 처리합니다. 앱의 탭은 <kbd>⌥⌘W</kbd>로 닫으세요 (Safari는 <kbd>⌥⌘W</kbd>도 다른 탭 모두 닫기로 처리하므로 탭의 <b>X</b>를 누르세요).</li>
 </ul>
 <p>앱 화면에서는 브라우저 단축키(<kbd>Ctrl+P</kbd> 인쇄, <kbd>Ctrl+S</kbd> 저장, <kbd>Ctrl+O</kbd>, <kbd>Ctrl+F</kbd> 찾기, <kbd>Ctrl+H</kbd>, <kbd>Ctrl+J</kbd>, <kbd>F3</kbd>, <kbd>F7</kbd> 등)가 동작하지 않습니다. 입력란과 에디터 밖에서는 <kbd>Ctrl+A</kbd>가 페이지 전체를 선택하지 않습니다. 새로고침(<kbd>F5</kbd>), 개발자 도구(<kbd>F12</kbd>, 에디터 밖에서), 화면 확대/축소(<kbd>Ctrl</kbd> + <kbd>+</kbd>/<kbd>-</kbd>/<kbd>0</kbd>)는 그대로입니다.</p>
@@ -913,7 +913,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. 버전 기록</h2>
 <p>버전마다 바뀐 내용입니다. 항목의 링크를 누르면 그 기능을 설명한 문단으로 가고, 그 문단이 표시됩니다. 거꾸로 본문에서 기능 옆의 버전 표시(예: <a class="since" href="#v0.2.0-rc.3" title="v0.2.0-rc.3에서 바뀐 내용 (버전 기록)">v0.2.0-rc.3</a>)를 누르면 여기로 옵니다. 버전 이름에 <code>-rc</code>가 붙은 것은 시험판입니다.</p>
-<h3 id="next" class="ver-entry">다음 버전 (출시 전)<span class="meta">개발 중</span></h3>
+<h3 id="v0.2.0-rc.6" class="ver-entry">v0.2.0-rc.6<span class="meta">2026-12-13</span></h3>
 <ul>
   <li><a href="#keys-mac-defaults">macOS 기본 단축키</a>: macOS·브라우저 단축키와 겹치던 키(정의 보기 <kbd>⌘Q</kbd>, 쿼리 비교 <kbd>⌥⌘D</kbd>, 선택 영역 넓히기 <kbd>⌘W</kbd>, 실행 기록 <kbd>⌥⌘H</kbd> 등)를 바꿨습니다. 단축키 표에 macOS 열을 더하고 <a href="#keys-fn">fn 키 안내</a>를 넣었습니다.</li>
   <li><a href="#desktop-mac-menu">macOS 데스크톱 앱 메뉴 막대</a>: <kbd>⌘Q</kbd> 종료(화면 상태 저장 후), 가리기, 최소화, 편집 메뉴의 복사·붙여넣기.</li>

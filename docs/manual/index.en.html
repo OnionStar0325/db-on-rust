@@ -161,7 +161,7 @@
 <div class="layout">
 <nav class="toc" id="toc" aria-label="Contents">
   <div class="brand">db-on-rust</div>
-  <div class="ver">User manual · 2026-12-10 · <a href="#versions">Version history</a></div>
+  <div class="ver">User manual · 2026-12-13 · <a href="#versions">Version history</a></div>
   <div class="lang"><a href="index.html" hreflang="ko" lang="ko">한국어</a> · <b>English</b></div>
   <ol>
     <li><a href="#intro">1. Introduction and screen layout</a></li>
@@ -227,7 +227,7 @@
   <h1>db-on-rust User Manual</h1>
   <button class="print-btn" type="button" onclick="savePdf()" title="In the print dialog, choose 'Save as PDF' as the destination">Save as PDF</button>
 </div>
-<p class="print-only">Edition of 2026-12-10</p>
+<p class="print-only">Edition of 2026-12-13</p>
 <p class="lead">A SQL client for multiple database systems, written in Rust. It connects to Oracle, SQL Server, MySQL/MariaDB, PostgreSQL and SQLite, runs SQL, and lets you edit results in a grid and apply the changes back to the database.</p>
 <div class="note"><p>The screenshots in this manual show the Korean UI. You can switch the UI to English from the language menu in the status bar.</p></div>
 
@@ -264,7 +264,7 @@
     <tr><td>Saves connections</td><td>Only with <code>--persist</code></td><td>Always</td></tr>
   </tbody>
 </table></div>
-<p id="app-version">The title bar shows the app version (for example <code>db-on-rust 0.2.0-rc.5</code>): the window title in the desktop app and the browser tab title in the web build.<a class="since" href="#v0.2.0-rc.4" title="Changed in v0.2.0-rc.4 (version history)">v0.2.0-rc.4</a></p>
+<p id="app-version">The title bar shows the app version (for example <code>db-on-rust 0.2.0-rc.6</code>): the window title in the desktop app and the browser tab title in the web build.<a class="since" href="#v0.2.0-rc.4" title="Changed in v0.2.0-rc.4 (version history)">v0.2.0-rc.4</a></p>
 
 <h3 id="download">Download<a class="since" href="#v0.2.0-rc.1" title="Changed in v0.2.0-rc.1 (version history)">v0.2.0-rc.1</a></h3>
 <p>Download the built executables from the <a id="releases-link" href="https://github.com/OnionStar0325/db-on-rust/releases/latest">Releases page of the GitHub repository</a>. For Windows and Linux, one archive contains both the web server (<code>db-server</code>) and the desktop app (<code>db-on-rust</code>). For macOS, the desktop app is published as a <code>.dmg</code> and the web server as a separate <code>.tar.gz</code>. Open the <code>.dmg</code> and drag <code>db-on-rust.app</code> into the Applications folder; it then starts without a Terminal window.</p>
@@ -306,7 +306,7 @@ cargo run -p db-server</code></pre>
 <pre><code>scripts/build-desktop.ps1      # or: cargo build -p db-desktop --release
 release/desktop/db-on-rust.exe</code></pre>
 <p>The desktop app is left out of the default <code>cargo build</code> / <code>cargo test</code> targets because it depends on a system WebView. Build it with <code>-p db-desktop</code>.</p>
-<p id="desktop-mac-menu"><b>macOS menu bar</b>: the desktop app has an app menu (Hide <kbd>⌘H</kbd>, Hide Others <kbd>⌥⌘H</kbd>, Quit <kbd>⌘Q</kbd>), an Edit menu (undo, cut, copy, paste, select all) and a Window menu (Minimize <kbd>⌘M</kbd>, Zoom, Full Screen). Quitting with <kbd>⌘Q</kbd> saves the screen state (tabs, settings) first, the same as closing the window. <kbd>⌘W</kbd> closes the app's tab, not the window.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></p>
+<p id="desktop-mac-menu"><b>macOS menu bar</b>: the desktop app has an app menu (Hide <kbd>⌘H</kbd>, Hide Others <kbd>⌥⌘H</kbd>, Quit <kbd>⌘Q</kbd>), an Edit menu (undo, cut, copy, paste, select all) and a Window menu (Minimize <kbd>⌘M</kbd>, Zoom, Full Screen). Quitting with <kbd>⌘Q</kbd> saves the screen state (tabs, settings) first, the same as closing the window. <kbd>⌘W</kbd> closes the app's tab, not the window.<a class="since" href="#v0.2.0-rc.6" title="Changed in v0.2.0-rc.6 (version history)">v0.2.0-rc.6</a></p>
 
 <h3 id="dev">Development mode</h3>
 <pre><code># Terminal 1: API server
@@ -838,10 +838,10 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <h2 id="keys">12. Keyboard shortcuts</h2>
 <p>These are the defaults. Actions whose shortcut can be changed in Settings &gt; Keymap are marked with ⚙.</p>
 <p id="keys-mac"><b>macOS</b>: press <kbd>⌘</kbd> (Command) for <kbd>Ctrl</kbd> and <kbd>⌥</kbd> (Option) for <kbd>Alt</kbd> in this table. The app also shows shortcuts with Mac symbols, such as <kbd>⌘↩</kbd> and <kbd>⇧⌘P</kbd>.<a class="since" href="#v0.2.0-rc.1" title="Changed in v0.2.0-rc.1 (version history)">v0.2.0-rc.1</a></p>
-<p id="keys-mac-defaults"><b>macOS default keys</b>: keys that clash with macOS or browser shortcuts have different defaults on macOS (the macOS column of the table). Quick definition is <kbd>⌥Space</kbd> (<kbd>⌘Q</kbd> quits the app), query compare is <kbd>⌥⇧⌘D</kbd> (<kbd>⌥⌘D</kbd> hides the Dock), close tab is <kbd>⌘W</kbd>, extend/shrink selection is <kbd>⌥⇧↑</kbd>/<kbd>⌥⇧↓</kbd> (<kbd>⌘W</kbd> and <kbd>⇧⌘W</kbd> close), cancel query is <kbd>⌘.</kbd>, and query history is <kbd>⌥⌘Y</kbd> (<kbd>⌥⌘H</kbd> hides other apps). In the query compare window, copying a difference is <kbd>⌥⌘→</kbd>/<kbd>⌥⌘←</kbd> (<kbd>⌥←</kbd>/<kbd>⌥→</kbd> move by word).<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></p>
+<p id="keys-mac-defaults"><b>macOS default keys</b>: keys that clash with macOS or browser shortcuts have different defaults on macOS (the macOS column of the table). Quick definition is <kbd>⌥Space</kbd> (<kbd>⌘Q</kbd> quits the app), query compare is <kbd>⌥⇧⌘D</kbd> (<kbd>⌥⌘D</kbd> hides the Dock), close tab is <kbd>⌘W</kbd>, extend/shrink selection is <kbd>⌥⇧↑</kbd>/<kbd>⌥⇧↓</kbd> (<kbd>⌘W</kbd> and <kbd>⇧⌘W</kbd> close), cancel query is <kbd>⌘.</kbd>, and query history is <kbd>⌥⌘Y</kbd> (<kbd>⌥⌘H</kbd> hides other apps). In the query compare window, copying a difference is <kbd>⌥⌘→</kbd>/<kbd>⌥⌘←</kbd> (<kbd>⌥←</kbd>/<kbd>⌥→</kbd> move by word).<a class="since" href="#v0.2.0-rc.6" title="Changed in v0.2.0-rc.6 (version history)">v0.2.0-rc.6</a></p>
 <ul>
   <li>Settings saved by an earlier version are updated on first start: only keys still at the old default change to the macOS keys. Keys you changed, and keys another action already uses, stay as they are. <b>Restore default keymap</b> in Settings &gt; Keymap also restores the macOS keys.</li>
-  <li id="keys-fn">On a Mac keyboard, <kbd>F1</kbd>–<kbd>F12</kbd> are brightness and media keys, so hold <kbd>fn</kbd> for function keys such as <kbd>F2</kbd>, <kbd>F7</kbd>, <kbd>F8</kbd> and <kbd>F12</kbd>. Turn on "Use F1, F2, etc. keys as standard function keys" in System Settings &gt; Keyboard to use them without <kbd>fn</kbd>. Cancel query (<kbd>⌘.</kbd>) and moving between differences (<kbd>⌥⌘↓</kbd>/<kbd>⌥⌘↑</kbd>) need no <kbd>fn</kbd>.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
+  <li id="keys-fn">On a Mac keyboard, <kbd>F1</kbd>–<kbd>F12</kbd> are brightness and media keys, so hold <kbd>fn</kbd> for function keys such as <kbd>F2</kbd>, <kbd>F7</kbd>, <kbd>F8</kbd> and <kbd>F12</kbd>. Turn on "Use F1, F2, etc. keys as standard function keys" in System Settings &gt; Keyboard to use them without <kbd>fn</kbd>. Cancel query (<kbd>⌘.</kbd>) and moving between differences (<kbd>⌥⌘↓</kbd>/<kbd>⌥⌘↑</kbd>) need no <kbd>fn</kbd>.<a class="since" href="#v0.2.0-rc.6" title="Changed in v0.2.0-rc.6 (version history)">v0.2.0-rc.6</a></li>
   <li>When you use the web build in a browser, the browser takes <kbd>⌘W</kbd> to close its own tab. Close app tabs with <kbd>⌥⌘W</kbd> (Safari also takes <kbd>⌥⌘W</kbd> to close all other tabs, so click the tab's <b>X</b> there).</li>
 </ul>
 <p>Browser shortcuts (<kbd>Ctrl+P</kbd> print, <kbd>Ctrl+S</kbd> save, <kbd>Ctrl+O</kbd>, <kbd>Ctrl+F</kbd> find, <kbd>Ctrl+H</kbd>, <kbd>Ctrl+J</kbd>, <kbd>F3</kbd>, <kbd>F7</kbd> and others) do not work inside the app. Outside input fields and the editor, <kbd>Ctrl+A</kbd> does not select the whole page. Reload (<kbd>F5</kbd>), developer tools (<kbd>F12</kbd>, outside the editor) and page zoom (<kbd>Ctrl</kbd> + <kbd>+</kbd>/<kbd>-</kbd>/<kbd>0</kbd>) still work.</p>
@@ -913,7 +913,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. Version history</h2>
 <p>What changed in each version. Each link in an entry jumps to the paragraph that describes the feature and highlights it. In the other direction, the version tag next to a feature (for example <a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a>) links here. Versions with <code>-rc</code> in the name are pre-releases.</p>
-<h3 id="next" class="ver-entry">Next version (unreleased)<span class="meta">In development</span></h3>
+<h3 id="v0.2.0-rc.6" class="ver-entry">v0.2.0-rc.6<span class="meta">2026-12-13</span></h3>
 <ul>
   <li><a href="#keys-mac-defaults">macOS default shortcuts</a>: keys that clashed with macOS or browser shortcuts changed (quick definition <kbd>⌘Q</kbd>, query compare <kbd>⌥⌘D</kbd>, extend selection <kbd>⌘W</kbd>, query history <kbd>⌥⌘H</kbd> and others). The shortcut table has a macOS column, and a <a href="#keys-fn">note on the fn key</a>.</li>
   <li><a href="#desktop-mac-menu">Menu bar in the macOS desktop app</a>: <kbd>⌘Q</kbd> quits (after saving the screen state), plus Hide, Minimize, and copy and paste from the Edit menu.</li>
