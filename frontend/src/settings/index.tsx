@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { setStoredItem } from '../utils/clientState';
-import { DEFAULT_EDITOR, DEFAULT_EXEC, DEFAULT_KEYMAP, DEFAULT_TEMPLATES } from './defaults';
+import { DEFAULT_EDITOR, DEFAULT_EXEC, DEFAULT_KEYMAP, DEFAULT_TEMPLATES, KEYMAP_REV, defaultKeymap, migrateKeymapForMac } from './defaults';
+import { isMac } from '../utils/keyLabel';
 import type { ActionId, EditorOptions, ExecOptions, Keymap, LiveTemplate, Settings } from './types';
 
 export type { ActionId, EditorOptions, ExecOptions, Keymap, LiveTemplate, Settings };
@@ -11,8 +12,9 @@ const STORAGE_KEY = 'dbms.settings.v1';
 const defaults = (): Settings => ({
   templates: DEFAULT_TEMPLATES.map((t) => ({ ...t })),
   exec: { ...DEFAULT_EXEC },
-  keymap: { ...DEFAULT_KEYMAP },
+  keymap: defaultKeymap(isMac()),
   editor: { ...DEFAULT_EDITOR },
+  keymapRev: KEYMAP_REV,
 });
 
 /** 저장된 값과 기본값을 병합 (새 옵션/액션이 추가돼도 깨지지 않도록) */
@@ -22,11 +24,15 @@ const load = (): Settings => {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return base;
     const saved = JSON.parse(raw) as Partial<Settings>;
+    let keymap = { ...base.keymap, ...(saved.keymap ?? {}) };
+    // 예전 판으로 저장된 macOS 설정: 옛 기본값 그대로인 키를 Mac 기본 키로 (한 번만)
+    if ((saved.keymapRev ?? 1) < KEYMAP_REV && isMac()) keymap = migrateKeymapForMac({ ...DEFAULT_KEYMAP, ...(saved.keymap ?? {}) });
     return {
       templates: Array.isArray(saved.templates) ? saved.templates : base.templates,
       exec: { ...base.exec, ...(saved.exec ?? {}) },
-      keymap: { ...base.keymap, ...(saved.keymap ?? {}) },
+      keymap,
       editor: { ...base.editor, ...(saved.editor ?? {}) },
+      keymapRev: KEYMAP_REV,
     };
   } catch {
     return base;
@@ -64,7 +70,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     () => setSettings((s) => ({ ...s, templates: DEFAULT_TEMPLATES.map((t) => ({ ...t })) })),
     [],
   );
-  const resetKeymap = useCallback(() => setSettings((s) => ({ ...s, keymap: { ...DEFAULT_KEYMAP } })), []);
+  const resetKeymap = useCallback(() => setSettings((s) => ({ ...s, keymap: defaultKeymap(isMac()) })), []);
 
   const value = useMemo(
     () => ({ settings, setTemplates, setExec, setKeymap, setEditor, resetTemplates, resetKeymap }),

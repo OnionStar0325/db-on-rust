@@ -95,4 +95,9 @@ export interface Settings {
   exec: ExecOptions;
   keymap: Keymap;
   editor: EditorOptions;
+  /**
+   * 키맵 기본값 판. 2: macOS 전용 기본 키(MAC_KEYMAP)를 들인 판.
+   * 없거나 1 이면 불러올 때 macOS 에서 옛 기본값 그대로인 키만 Mac 기본 키로 바꾼다 (사용자가 바꾼 키는 그대로)
+   */
+  keymapRev?: number;
 }

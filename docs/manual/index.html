@@ -306,6 +306,7 @@ cargo run -p db-server</code></pre>
 <pre><code>scripts/build-desktop.ps1      # 또는 cargo build -p db-desktop --release
 release/desktop/db-on-rust.exe</code></pre>
 <p><code>cargo build</code> / <code>cargo test</code>의 기본 대상에는 데스크톱 셸이 빠져 있습니다(WebView 의존성). 데스크톱은 <code>-p db-desktop</code>으로 빌드합니다.</p>
+<p id="desktop-mac-menu"><b>macOS 메뉴 막대</b>: 데스크톱 앱에는 앱 메뉴(가리기 <kbd>⌘H</kbd>, 다른 앱 가리기 <kbd>⌥⌘H</kbd>, 종료 <kbd>⌘Q</kbd>), 편집 메뉴(실행 취소, 잘라내기·복사·붙여넣기, 모두 선택), 윈도우 메뉴(최소화 <kbd>⌘M</kbd>, 확대/축소, 전체 화면)가 있습니다. <kbd>⌘Q</kbd>로 끝내면 창을 닫을 때처럼 화면 상태(탭, 설정)를 저장한 뒤 종료합니다. <kbd>⌘W</kbd>는 창이 아니라 앱의 탭을 닫습니다.<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></p>
 
 <h3 id="dev">개발 모드</h3>
 <pre><code># 터미널 1: API 서버
@@ -837,42 +838,48 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 <h2 id="keys">12. 단축키</h2>
 <p>아래는 기본값입니다. 설정 &gt; 키맵에서 바꿀 수 있는 동작은 ⚙로 표시했습니다.</p>
 <p id="keys-mac"><b>macOS</b>: 표의 <kbd>Ctrl</kbd>은 <kbd>⌘</kbd>(Command), <kbd>Alt</kbd>는 <kbd>⌥</kbd>(Option)로 누릅니다. 앱 화면의 단축키 표시도 <kbd>⌘↩</kbd>, <kbd>⇧⌘P</kbd>처럼 Mac 기호로 나옵니다.<a class="since" href="#v0.2.0-rc.1" title="v0.2.0-rc.1에서 바뀐 내용 (버전 기록)">v0.2.0-rc.1</a></p>
+<p id="keys-mac-defaults"><b>macOS 기본 키</b>: macOS나 브라우저의 단축키와 겹치는 키는 macOS에서 기본값이 다릅니다 (표의 macOS 열). 정의 보기 <kbd>⌥Space</kbd>(<kbd>⌘Q</kbd>는 앱 종료), 쿼리 비교 <kbd>⌥⇧⌘D</kbd>(<kbd>⌥⌘D</kbd>는 Dock 가리기), 탭 닫기 <kbd>⌘W</kbd>, 선택 영역 넓히기/좁히기 <kbd>⌥⇧↑</kbd>/<kbd>⌥⇧↓</kbd>(<kbd>⌘W</kbd>·<kbd>⇧⌘W</kbd>는 닫기), 쿼리 취소 <kbd>⌘.</kbd>, 실행 기록 <kbd>⌥⌘Y</kbd>(<kbd>⌥⌘H</kbd>는 다른 앱 가리기)입니다. 쿼리 비교 창의 차이 복사는 <kbd>⌥⌘→</kbd>/<kbd>⌥⌘←</kbd>입니다 (<kbd>⌥←</kbd>/<kbd>⌥→</kbd>는 단어 단위 이동).<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></p>
+<ul>
+  <li>이전 버전에서 쓰던 설정은 처음 실행할 때 기본값 그대로인 키만 macOS 키로 바뀝니다. 직접 바꾼 키와, 다른 동작이 이미 쓰고 있는 키는 그대로 둡니다. 설정 &gt; 키맵의 <b>기본 키맵 복원</b>도 macOS 키로 돌립니다.</li>
+  <li id="keys-fn">Mac 키보드의 <kbd>F1</kbd>~<kbd>F12</kbd>는 밝기·미디어 키여서 <kbd>F2</kbd>, <kbd>F7</kbd>, <kbd>F8</kbd>, <kbd>F12</kbd> 같은 기능 키는 <kbd>fn</kbd>을 함께 누릅니다. 시스템 설정 &gt; 키보드에서 "F1, F2 등의 키를 표준 기능 키로 사용"을 켜면 <kbd>fn</kbd> 없이 됩니다. 쿼리 취소(<kbd>⌘.</kbd>)와 차이 이동(<kbd>⌥⌘↓</kbd>/<kbd>⌥⌘↑</kbd>)은 <kbd>fn</kbd>이 필요 없습니다.<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></li>
+  <li>웹 빌드를 브라우저에서 쓰면 <kbd>⌘W</kbd>는 브라우저가 먼저 탭 닫기로 처리합니다. 앱의 탭은 <kbd>⌥⌘W</kbd>로 닫으세요 (Safari는 <kbd>⌥⌘W</kbd>도 다른 탭 모두 닫기로 처리하므로 탭의 <b>X</b>를 누르세요).</li>
+</ul>
 <p>앱 화면에서는 브라우저 단축키(<kbd>Ctrl+P</kbd> 인쇄, <kbd>Ctrl+S</kbd> 저장, <kbd>Ctrl+O</kbd>, <kbd>Ctrl+F</kbd> 찾기, <kbd>Ctrl+H</kbd>, <kbd>Ctrl+J</kbd>, <kbd>F3</kbd>, <kbd>F7</kbd> 등)가 동작하지 않습니다. 입력란과 에디터 밖에서는 <kbd>Ctrl+A</kbd>가 페이지 전체를 선택하지 않습니다. 새로고침(<kbd>F5</kbd>), 개발자 도구(<kbd>F12</kbd>, 에디터 밖에서), 화면 확대/축소(<kbd>Ctrl</kbd> + <kbd>+</kbd>/<kbd>-</kbd>/<kbd>0</kbd>)는 그대로입니다.</p>
 <p><kbd>Ctrl+F</kbd>: 왼쪽 사이드바에서는 오브젝트 검색, 결과 그리드 패널에서는 클라이언트 필터, 오른쪽 패널에서는 JSON 검색 입력란으로 포커스를 옮기고 기존에 입력된 검색어를 전체 선택합니다. 에디터에서는 에디터의 찾기를 엽니다.</p>
 <div class="table-wrap"><table>
-  <thead><tr><th>동작</th><th>키</th><th></th></tr></thead>
+  <thead><tr><th>동작</th><th>Windows·Linux</th><th>macOS</th><th></th></tr></thead>
   <tbody>
-    <tr><td>실행 / 스크립트 실행 / Explain</td><td><kbd>Ctrl+Enter</kbd> / <kbd>Ctrl+Shift+F10</kbd> / <kbd>Ctrl+Alt+Shift+E</kbd></td><td>⚙</td></tr>
-    <tr><td>새 결과 그리드에 실행</td><td><kbd>Ctrl+\</kbd></td><td>⚙</td></tr>
-    <tr><td>실행 중인 쿼리 취소</td><td><kbd>Ctrl+F2</kbd></td><td>⚙</td></tr>
-    <tr><td>SQL 포맷팅</td><td><kbd>Ctrl+Alt+L</kbd></td><td>⚙</td></tr>
-    <tr><td>줄 복제 / 줄 삭제</td><td><kbd>Ctrl+D</kbd> / <kbd>Ctrl+Y</kbd></td><td>⚙</td></tr>
-    <tr><td>다음 항목 선택 추가 / 마지막 선택 빼기</td><td><kbd>Alt+J</kbd> / <kbd>Alt+Shift+J</kbd></td><td>⚙</td></tr>
-    <tr><td>다음 오류 위치로 이동 (반복하면 순환)</td><td><kbd>F2</kbd></td><td>⚙</td></tr>
-    <tr><td>선택 영역 넓히기 / 좁히기</td><td><kbd>Ctrl+W</kbd> / <kbd>Ctrl+Shift+W</kbd> (웹: <kbd>Alt+Shift+↑</kbd> / <kbd>Alt+Shift+↓</kbd>)</td><td>⚙</td></tr>
-    <tr><td>컬럼 선택 모드 (에디터 세로 편집)</td><td><kbd>Ctrl+Shift+I</kbd></td><td>⚙</td></tr>
-    <tr><td>설정</td><td><kbd>Ctrl+Alt+S</kbd></td><td>⚙</td></tr>
-    <tr><td>탭 전환 / 접속 전환 / 실행 기록</td><td><kbd>Ctrl+E</kbd> / <kbd>Ctrl+Shift+E</kbd> / <kbd>Ctrl+Alt+H</kbd></td><td>⚙</td></tr>
-    <tr><td>명령 팔레트</td><td><kbd>Ctrl+Shift+P</kbd></td><td>⚙</td></tr>
-    <tr><td>쿼리 비교 (선택 영역 ↔ 클립보드)</td><td><kbd>Ctrl+Alt+D</kbd></td><td>⚙</td></tr>
-    <tr><td>새 콘솔 탭 / 탭 닫기</td><td><kbd>Ctrl+Alt+N</kbd> / <kbd>Ctrl+F4</kbd> (보조 키 <kbd>Ctrl+Alt+W</kbd>)</td><td>⚙</td></tr>
-    <tr><td>정의 보기 (커서 위치의 테이블·뷰·프로시저·함수·시퀀스·시노님·별칭)</td><td><kbd>Ctrl+Q</kbd></td><td>⚙</td></tr>
-    <tr><td>별칭·CTE 정의로 이동 (에디터 안: FROM 절의 테이블 이름 / 인라인 뷰)</td><td><kbd>Ctrl</kbd>+클릭 · <kbd>F12</kbd></td><td></td></tr>
-    <tr><td>자동 완성</td><td><kbd>Ctrl+Space</kbd></td><td></td></tr>
-    <tr><td>에디터 다시 실행</td><td><kbd>Ctrl+Shift+Z</kbd></td><td></td></tr>
-    <tr><td colspan="3"><b>결과 그리드</b> (그리드에 포커스가 있을 때)</td></tr>
-    <tr><td>복사 / 붙여넣기</td><td><kbd>Ctrl+C</kbd> / <kbd>Ctrl+V</kbd></td><td></td></tr>
-    <tr><td>셀 편집 / NULL</td><td><kbd>Enter</kbd>·<kbd>F2</kbd> / <kbd>Ctrl+Alt+N</kbd></td><td></td></tr>
-    <tr><td>행 삭제 표시 / 선택 행 복제</td><td><kbd>Ctrl+Y</kbd> / <kbd>Ctrl+D</kbd></td><td></td></tr>
-    <tr><td>되돌리기 / 다시 실행</td><td><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Shift+Z</kbd></td><td></td></tr>
-    <tr><td>행 전체 / 컬럼 전체 선택 / 모두 선택</td><td><kbd>Shift+Space</kbd> / <kbd>Ctrl+Shift+I</kbd> / <kbd>Ctrl+A</kbd></td><td></td></tr>
-    <tr><td>선택한 행 비교 / 컬럼 이동</td><td><kbd>Ctrl+Shift+D</kbd> / <kbd>Ctrl+O</kbd></td><td></td></tr>
-    <tr><td colspan="3"><b>쿼리 비교 창</b></td></tr>
-    <tr><td>다음 차이 / 이전 차이</td><td><kbd>F7</kbd> / <kbd>F8</kbd></td><td></td></tr>
-    <tr><td>현재 차이를 오른쪽으로 / 왼쪽으로 복사</td><td><kbd>Alt+→</kbd> / <kbd>Alt+←</kbd></td><td></td></tr>
-    <tr><td colspan="3"><b>팔레트</b></td></tr>
-    <tr><td>오른쪽 새 창에 열기</td><td><kbd>Shift+Enter</kbd> / Shift+클릭</td><td></td></tr>
-    <tr><td>탭 닫기 / 창 닫기 (Ctrl+E 목록)</td><td><kbd>Delete</kbd> / <kbd>Shift+Delete</kbd></td><td></td></tr>
+    <tr><td>실행 / 스크립트 실행 / Explain</td><td><kbd>Ctrl+Enter</kbd> / <kbd>Ctrl+Shift+F10</kbd> / <kbd>Ctrl+Alt+Shift+E</kbd></td><td><kbd>⌘↩</kbd> / <kbd>⇧⌘F10</kbd> / <kbd>⌥⇧⌘E</kbd></td><td>⚙</td></tr>
+    <tr><td>새 결과 그리드에 실행</td><td><kbd>Ctrl+\</kbd></td><td><kbd>⌘\</kbd></td><td>⚙</td></tr>
+    <tr><td>실행 중인 쿼리 취소</td><td><kbd>Ctrl+F2</kbd></td><td><kbd>⌘.</kbd></td><td>⚙</td></tr>
+    <tr><td>SQL 포맷팅</td><td><kbd>Ctrl+Alt+L</kbd></td><td><kbd>⌥⌘L</kbd></td><td>⚙</td></tr>
+    <tr><td>줄 복제 / 줄 삭제</td><td><kbd>Ctrl+D</kbd> / <kbd>Ctrl+Y</kbd></td><td><kbd>⌘D</kbd> / <kbd>⌘Y</kbd></td><td>⚙</td></tr>
+    <tr><td>다음 항목 선택 추가 / 마지막 선택 빼기</td><td><kbd>Alt+J</kbd> / <kbd>Alt+Shift+J</kbd></td><td><kbd>⌥J</kbd> / <kbd>⌥⇧J</kbd></td><td>⚙</td></tr>
+    <tr><td>다음 오류 위치로 이동 (반복하면 순환)</td><td><kbd>F2</kbd></td><td><kbd>F2</kbd></td><td>⚙</td></tr>
+    <tr><td>선택 영역 넓히기 / 좁히기</td><td><kbd>Ctrl+W</kbd> / <kbd>Ctrl+Shift+W</kbd> (웹: <kbd>Alt+Shift+↑</kbd> / <kbd>Alt+Shift+↓</kbd>)</td><td><kbd>⌥⇧↑</kbd> / <kbd>⌥⇧↓</kbd></td><td>⚙</td></tr>
+    <tr><td>컬럼 선택 모드 (에디터 세로 편집)</td><td><kbd>Ctrl+Shift+I</kbd></td><td><kbd>⇧⌘I</kbd></td><td>⚙</td></tr>
+    <tr><td>설정</td><td><kbd>Ctrl+Alt+S</kbd></td><td><kbd>⌥⌘S</kbd></td><td>⚙</td></tr>
+    <tr><td>탭 전환 / 접속 전환 / 실행 기록</td><td><kbd>Ctrl+E</kbd> / <kbd>Ctrl+Shift+E</kbd> / <kbd>Ctrl+Alt+H</kbd></td><td><kbd>⌘E</kbd> / <kbd>⇧⌘E</kbd> / <kbd>⌥⌘Y</kbd></td><td>⚙</td></tr>
+    <tr><td>명령 팔레트</td><td><kbd>Ctrl+Shift+P</kbd></td><td><kbd>⇧⌘P</kbd></td><td>⚙</td></tr>
+    <tr><td>쿼리 비교 (선택 영역 ↔ 클립보드)</td><td><kbd>Ctrl+Alt+D</kbd></td><td><kbd>⌥⇧⌘D</kbd></td><td>⚙</td></tr>
+    <tr><td>새 콘솔 탭 / 탭 닫기</td><td><kbd>Ctrl+Alt+N</kbd> / <kbd>Ctrl+F4</kbd> (보조 키 <kbd>Ctrl+Alt+W</kbd>)</td><td><kbd>⌥⌘N</kbd> / <kbd>⌘W</kbd> (보조 키 <kbd>⌥⌘W</kbd>)</td><td>⚙</td></tr>
+    <tr><td>정의 보기 (커서 위치의 테이블·뷰·프로시저·함수·시퀀스·시노님·별칭)</td><td><kbd>Ctrl+Q</kbd></td><td><kbd>⌥Space</kbd></td><td>⚙</td></tr>
+    <tr><td>별칭·CTE 정의로 이동 (에디터 안: FROM 절의 테이블 이름 / 인라인 뷰)</td><td><kbd>Ctrl</kbd>+클릭 · <kbd>F12</kbd></td><td><kbd>⌘</kbd>+클릭 · <kbd>F12</kbd></td><td></td></tr>
+    <tr><td>자동 완성</td><td><kbd>Ctrl+Space</kbd></td><td><kbd>⌥Esc</kbd> · <kbd>⌘I</kbd> (<kbd>⌃Space</kbd>는 macOS 입력 소스 전환과 겹침)</td><td></td></tr>
+    <tr><td>에디터 다시 실행</td><td><kbd>Ctrl+Shift+Z</kbd></td><td><kbd>⇧⌘Z</kbd></td><td></td></tr>
+    <tr><td colspan="4"><b>결과 그리드</b> (그리드에 포커스가 있을 때)</td></tr>
+    <tr><td>복사 / 붙여넣기</td><td><kbd>Ctrl+C</kbd> / <kbd>Ctrl+V</kbd></td><td><kbd>⌘C</kbd> / <kbd>⌘V</kbd></td><td></td></tr>
+    <tr><td>셀 편집 / NULL</td><td><kbd>Enter</kbd>·<kbd>F2</kbd> / <kbd>Ctrl+Alt+N</kbd></td><td><kbd>↩</kbd>·<kbd>F2</kbd> / <kbd>⌥⌘N</kbd></td><td></td></tr>
+    <tr><td>행 삭제 표시 / 선택 행 복제</td><td><kbd>Ctrl+Y</kbd> / <kbd>Ctrl+D</kbd></td><td><kbd>⌘Y</kbd> / <kbd>⌘D</kbd></td><td></td></tr>
+    <tr><td>되돌리기 / 다시 실행</td><td><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Shift+Z</kbd></td><td><kbd>⌘Z</kbd> / <kbd>⇧⌘Z</kbd></td><td></td></tr>
+    <tr><td>행 전체 / 컬럼 전체 선택 / 모두 선택</td><td><kbd>Shift+Space</kbd> / <kbd>Ctrl+Shift+I</kbd> / <kbd>Ctrl+A</kbd></td><td><kbd>⇧Space</kbd> / <kbd>⇧⌘I</kbd> / <kbd>⌘A</kbd></td><td></td></tr>
+    <tr><td>선택한 행 비교 / 컬럼 이동</td><td><kbd>Ctrl+Shift+D</kbd> / <kbd>Ctrl+O</kbd></td><td><kbd>⇧⌘D</kbd> / <kbd>⌘O</kbd></td><td></td></tr>
+    <tr><td colspan="4"><b>쿼리 비교 창</b></td></tr>
+    <tr><td>다음 차이 / 이전 차이</td><td><kbd>F7</kbd> / <kbd>F8</kbd></td><td><kbd>F7</kbd>·<kbd>⌥⌘↓</kbd> / <kbd>F8</kbd>·<kbd>⌥⌘↑</kbd></td><td></td></tr>
+    <tr><td>현재 차이를 오른쪽으로 / 왼쪽으로 복사</td><td><kbd>Alt+→</kbd> / <kbd>Alt+←</kbd></td><td><kbd>⌥⌘→</kbd> / <kbd>⌥⌘←</kbd></td><td></td></tr>
+    <tr><td colspan="4"><b>팔레트</b></td></tr>
+    <tr><td>오른쪽 새 창에 열기</td><td><kbd>Shift+Enter</kbd> / Shift+클릭</td><td><kbd>⇧↩</kbd> / ⇧+클릭</td><td></td></tr>
+    <tr><td>탭 닫기 / 창 닫기 (Ctrl+E 목록)</td><td><kbd>Delete</kbd> / <kbd>Shift+Delete</kbd></td><td><kbd>⌘⌫</kbd> / <kbd>⇧⌘⌫</kbd></td><td></td></tr>
   </tbody>
 </table></div>
 
@@ -906,6 +913,11 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. 버전 기록</h2>
 <p>버전마다 바뀐 내용입니다. 항목의 링크를 누르면 그 기능을 설명한 문단으로 가고, 그 문단이 표시됩니다. 거꾸로 본문에서 기능 옆의 버전 표시(예: <a class="since" href="#v0.2.0-rc.3" title="v0.2.0-rc.3에서 바뀐 내용 (버전 기록)">v0.2.0-rc.3</a>)를 누르면 여기로 옵니다. 버전 이름에 <code>-rc</code>가 붙은 것은 시험판입니다.</p>
+<h3 id="next" class="ver-entry">다음 버전 (출시 전)<span class="meta">개발 중</span></h3>
+<ul>
+  <li><a href="#keys-mac-defaults">macOS 기본 단축키</a>: macOS·브라우저 단축키와 겹치던 키(정의 보기 <kbd>⌘Q</kbd>, 쿼리 비교 <kbd>⌥⌘D</kbd>, 선택 영역 넓히기 <kbd>⌘W</kbd>, 실행 기록 <kbd>⌥⌘H</kbd> 등)를 바꿨습니다. 단축키 표에 macOS 열을 더하고 <a href="#keys-fn">fn 키 안내</a>를 넣었습니다.</li>
+  <li><a href="#desktop-mac-menu">macOS 데스크톱 앱 메뉴 막대</a>: <kbd>⌘Q</kbd> 종료(화면 상태 저장 후), 가리기, 최소화, 편집 메뉴의 복사·붙여넣기.</li>
+</ul>
 <h3 id="v0.2.0-rc.5" class="ver-entry">v0.2.0-rc.5<span class="meta">2026-12-10</span></h3>
 <ul>
   <li><a href="#tree-by-group">사이드바 그룹 보기</a>: 트리 도구의 <b>그룹</b> 체크박스를 켜면 루트 노드를 접속 그룹 폴더로 묶어 보여 줍니다.</li>

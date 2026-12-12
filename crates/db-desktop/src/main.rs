@@ -10,6 +10,7 @@
 //! - Windows: WebView2 는 Ctrl+F4 를 브라우저 단축키(탭 닫기)로 먹어 페이지에 전달하지 않는다.
 //!   그 키를 네이티브에서 받아 페이지의 키맵(`window.__dbtoolKey`)으로 넘긴다 (앱의 탭 닫기 등).
 //!   Alt+F4(창 닫기)는 그대로 둔다.
+//! - macOS: 메뉴 막대(앱·편집·윈도우)를 건다 (`mac_menu`). ⌘Q 는 창 닫기와 같은 흐름으로 저장 후 종료한다.
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
 use db_server::{build_app, prepend_instantclient_to_path, serve, ServerConfig};
@@ -21,6 +22,9 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::{Icon, WindowBuilder};
 use wry::{WebContext, WebViewBuilder};
 
+#[cfg(target_os = "macos")]
+mod mac_menu;
+
 /// 페이지 → 앱 알림
 enum UserEvent {
     /// 종료 전 화면 상태 저장 완료
@@ -28,6 +32,9 @@ enum UserEvent {
     /// WebView2 가 먹은 단축키를 페이지 키맵으로 넘긴다 (예: "Ctrl+F4")
     #[cfg_attr(not(windows), allow(dead_code))]
     Key(&'static str),
+    /// 메뉴의 종료(⌘Q): 창 닫기와 같이 저장 후 종료 (macOS)
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Quit,
 }
 
 /// WebView2 가 브라우저 단축키로 처리해 페이지에 오지 않는 키를 받아 앱 이벤트로 보낸다 (Windows)
@@ -161,37 +168,58 @@ fn main() {
     #[cfg(windows)]
     forward_reserved_keys(&webview, key_proxy);
 
+    // macOS 메뉴는 NSApp 이 만들어진 뒤(이벤트 루프 시작) 건다. 메뉴는 앱이 끝날 때까지 들고 있는다
+    #[cfg(target_os = "macos")]
+    let mut menu_proxy = Some(event_loop.create_proxy());
+    #[cfg(target_os = "macos")]
+    let mut app_menu = None;
+
     let mut closing = false;
-    event_loop.run(move |event, _, control_flow| match event {
-        Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
-            if closing {
-                *control_flow = ControlFlow::Exit;
-                return;
+    event_loop.run(move |event, _, control_flow| {
+        #[cfg(target_os = "macos")]
+        if let Event::NewEvents(StartCause::Init) = &event {
+            if let Some(proxy) = menu_proxy.take() {
+                let proxy = std::sync::Mutex::new(proxy);
+                app_menu = Some(mac_menu::install(move || {
+                    if let Ok(proxy) = proxy.lock() {
+                        let _ = proxy.send_event(UserEvent::Quit);
+                    }
+                }));
             }
-            // 창은 바로 숨기고, 페이지에 화면 상태 저장을 요청한 뒤 끝나면(또는 시간 초과 시) 종료
-            closing = true;
-            window.set_visible(false);
-            let flushed = webview.evaluate_script(
-                concat!(
-                    "(window.__dbtoolFlush ? window.__dbtoolFlush() : Promise.resolve())",
-                    ".catch(() => undefined)",
-                    ".finally(() => window.ipc && window.ipc.postMessage('flushed'))",
-                ),
-            );
-            *control_flow = if flushed.is_ok() {
-                ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(1500))
-            } else {
-                ControlFlow::Exit
-            };
         }
-        Event::UserEvent(UserEvent::Flushed) if closing => *control_flow = ControlFlow::Exit,
-        Event::UserEvent(UserEvent::Key(combo)) if !closing => {
-            let _ = webview.evaluate_script(&format!("window.__dbtoolKey && window.__dbtoolKey({combo:?})"));
-            *control_flow = ControlFlow::Wait;
+        #[cfg(target_os = "macos")]
+        let _ = &app_menu;
+        match event {
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } | Event::UserEvent(UserEvent::Quit) => {
+                if closing {
+                    *control_flow = ControlFlow::Exit;
+                    return;
+                }
+                // 창은 바로 숨기고, 페이지에 화면 상태 저장을 요청한 뒤 끝나면(또는 시간 초과 시) 종료
+                closing = true;
+                window.set_visible(false);
+                let flushed = webview.evaluate_script(
+                    concat!(
+                        "(window.__dbtoolFlush ? window.__dbtoolFlush() : Promise.resolve())",
+                        ".catch(() => undefined)",
+                        ".finally(() => window.ipc && window.ipc.postMessage('flushed'))",
+                    ),
+                );
+                *control_flow = if flushed.is_ok() {
+                    ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(1500))
+                } else {
+                    ControlFlow::Exit
+                };
+            }
+            Event::UserEvent(UserEvent::Flushed) if closing => *control_flow = ControlFlow::Exit,
+            Event::UserEvent(UserEvent::Key(combo)) if !closing => {
+                let _ = webview.evaluate_script(&format!("window.__dbtoolKey && window.__dbtoolKey({combo:?})"));
+                *control_flow = ControlFlow::Wait;
+            }
+            Event::NewEvents(StartCause::ResumeTimeReached { .. }) if closing => *control_flow = ControlFlow::Exit,
+            _ if !closing => *control_flow = ControlFlow::Wait,
+            _ => {}
         }
-        Event::NewEvents(StartCause::ResumeTimeReached { .. }) if closing => *control_flow = ControlFlow::Exit,
-        _ if !closing => *control_flow = ControlFlow::Wait,
-        _ => {}
     });
 }
 

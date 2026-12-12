@@ -306,6 +306,7 @@ cargo run -p db-server</code></pre>
 <pre><code>scripts/build-desktop.ps1      # or: cargo build -p db-desktop --release
 release/desktop/db-on-rust.exe</code></pre>
 <p>The desktop app is left out of the default <code>cargo build</code> / <code>cargo test</code> targets because it depends on a system WebView. Build it with <code>-p db-desktop</code>.</p>
+<p id="desktop-mac-menu"><b>macOS menu bar</b>: the desktop app has an app menu (Hide <kbd>⌘H</kbd>, Hide Others <kbd>⌥⌘H</kbd>, Quit <kbd>⌘Q</kbd>), an Edit menu (undo, cut, copy, paste, select all) and a Window menu (Minimize <kbd>⌘M</kbd>, Zoom, Full Screen). Quitting with <kbd>⌘Q</kbd> saves the screen state (tabs, settings) first, the same as closing the window. <kbd>⌘W</kbd> closes the app's tab, not the window.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></p>
 
 <h3 id="dev">Development mode</h3>
 <pre><code># Terminal 1: API server
@@ -837,42 +838,48 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <h2 id="keys">12. Keyboard shortcuts</h2>
 <p>These are the defaults. Actions whose shortcut can be changed in Settings &gt; Keymap are marked with ⚙.</p>
 <p id="keys-mac"><b>macOS</b>: press <kbd>⌘</kbd> (Command) for <kbd>Ctrl</kbd> and <kbd>⌥</kbd> (Option) for <kbd>Alt</kbd> in this table. The app also shows shortcuts with Mac symbols, such as <kbd>⌘↩</kbd> and <kbd>⇧⌘P</kbd>.<a class="since" href="#v0.2.0-rc.1" title="Changed in v0.2.0-rc.1 (version history)">v0.2.0-rc.1</a></p>
+<p id="keys-mac-defaults"><b>macOS default keys</b>: keys that clash with macOS or browser shortcuts have different defaults on macOS (the macOS column of the table). Quick definition is <kbd>⌥Space</kbd> (<kbd>⌘Q</kbd> quits the app), query compare is <kbd>⌥⇧⌘D</kbd> (<kbd>⌥⌘D</kbd> hides the Dock), close tab is <kbd>⌘W</kbd>, extend/shrink selection is <kbd>⌥⇧↑</kbd>/<kbd>⌥⇧↓</kbd> (<kbd>⌘W</kbd> and <kbd>⇧⌘W</kbd> close), cancel query is <kbd>⌘.</kbd>, and query history is <kbd>⌥⌘Y</kbd> (<kbd>⌥⌘H</kbd> hides other apps). In the query compare window, copying a difference is <kbd>⌥⌘→</kbd>/<kbd>⌥⌘←</kbd> (<kbd>⌥←</kbd>/<kbd>⌥→</kbd> move by word).<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></p>
+<ul>
+  <li>Settings saved by an earlier version are updated on first start: only keys still at the old default change to the macOS keys. Keys you changed, and keys another action already uses, stay as they are. <b>Restore default keymap</b> in Settings &gt; Keymap also restores the macOS keys.</li>
+  <li id="keys-fn">On a Mac keyboard, <kbd>F1</kbd>–<kbd>F12</kbd> are brightness and media keys, so hold <kbd>fn</kbd> for function keys such as <kbd>F2</kbd>, <kbd>F7</kbd>, <kbd>F8</kbd> and <kbd>F12</kbd>. Turn on "Use F1, F2, etc. keys as standard function keys" in System Settings &gt; Keyboard to use them without <kbd>fn</kbd>. Cancel query (<kbd>⌘.</kbd>) and moving between differences (<kbd>⌥⌘↓</kbd>/<kbd>⌥⌘↑</kbd>) need no <kbd>fn</kbd>.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
+  <li>When you use the web build in a browser, the browser takes <kbd>⌘W</kbd> to close its own tab. Close app tabs with <kbd>⌥⌘W</kbd> (Safari also takes <kbd>⌥⌘W</kbd> to close all other tabs, so click the tab's <b>X</b> there).</li>
+</ul>
 <p>Browser shortcuts (<kbd>Ctrl+P</kbd> print, <kbd>Ctrl+S</kbd> save, <kbd>Ctrl+O</kbd>, <kbd>Ctrl+F</kbd> find, <kbd>Ctrl+H</kbd>, <kbd>Ctrl+J</kbd>, <kbd>F3</kbd>, <kbd>F7</kbd> and others) do not work inside the app. Outside input fields and the editor, <kbd>Ctrl+A</kbd> does not select the whole page. Reload (<kbd>F5</kbd>), developer tools (<kbd>F12</kbd>, outside the editor) and page zoom (<kbd>Ctrl</kbd> + <kbd>+</kbd>/<kbd>-</kbd>/<kbd>0</kbd>) still work.</p>
 <p><kbd>Ctrl+F</kbd>: moves the focus to the search field of the area you are in — object search in the left sidebar, the client filter in the result grid panel, JSON search in the right panel — and selects the text already in it. In the editor, it opens the editor's find box.</p>
 <div class="table-wrap"><table>
-  <thead><tr><th>Action</th><th>Keys</th><th></th></tr></thead>
+  <thead><tr><th>Action</th><th>Windows and Linux</th><th>macOS</th><th></th></tr></thead>
   <tbody>
-    <tr><td>Run / run script / Explain</td><td><kbd>Ctrl+Enter</kbd> / <kbd>Ctrl+Shift+F10</kbd> / <kbd>Ctrl+Alt+Shift+E</kbd></td><td>⚙</td></tr>
-    <tr><td>Run in a new result grid</td><td><kbd>Ctrl+\</kbd></td><td>⚙</td></tr>
-    <tr><td>Cancel the running query</td><td><kbd>Ctrl+F2</kbd></td><td>⚙</td></tr>
-    <tr><td>Format SQL</td><td><kbd>Ctrl+Alt+L</kbd></td><td>⚙</td></tr>
-    <tr><td>Duplicate line / delete line</td><td><kbd>Ctrl+D</kbd> / <kbd>Ctrl+Y</kbd></td><td>⚙</td></tr>
-    <tr><td>Add the next occurrence to the selection / remove the last one</td><td><kbd>Alt+J</kbd> / <kbd>Alt+Shift+J</kbd></td><td>⚙</td></tr>
-    <tr><td>Go to the next error (wraps around)</td><td><kbd>F2</kbd></td><td>⚙</td></tr>
-    <tr><td>Expand / shrink selection</td><td><kbd>Ctrl+W</kbd> / <kbd>Ctrl+Shift+W</kbd> (web: <kbd>Alt+Shift+↑</kbd> / <kbd>Alt+Shift+↓</kbd>)</td><td>⚙</td></tr>
-    <tr><td>Column selection mode (vertical editing)</td><td><kbd>Ctrl+Shift+I</kbd></td><td>⚙</td></tr>
-    <tr><td>Settings</td><td><kbd>Ctrl+Alt+S</kbd></td><td>⚙</td></tr>
-    <tr><td>Switch tab / switch connection / query history</td><td><kbd>Ctrl+E</kbd> / <kbd>Ctrl+Shift+E</kbd> / <kbd>Ctrl+Alt+H</kbd></td><td>⚙</td></tr>
-    <tr><td>Command palette</td><td><kbd>Ctrl+Shift+P</kbd></td><td>⚙</td></tr>
-    <tr><td>Compare queries (selection ↔ clipboard)</td><td><kbd>Ctrl+Alt+D</kbd></td><td>⚙</td></tr>
-    <tr><td>New console tab / close tab</td><td><kbd>Ctrl+Alt+N</kbd> / <kbd>Ctrl+F4</kbd> (alternative key <kbd>Ctrl+Alt+W</kbd>)</td><td>⚙</td></tr>
-    <tr><td>Quick definition (table, view, procedure, function, sequence, synonym or alias at the cursor)</td><td><kbd>Ctrl+Q</kbd></td><td>⚙</td></tr>
-    <tr><td>Go to the alias or CTE definition (in the editor: the table name in the FROM clause / the inline view)</td><td><kbd>Ctrl</kbd>+click · <kbd>F12</kbd></td><td></td></tr>
-    <tr><td>Auto-completion</td><td><kbd>Ctrl+Space</kbd></td><td></td></tr>
-    <tr><td>Redo in the editor</td><td><kbd>Ctrl+Shift+Z</kbd></td><td></td></tr>
-    <tr><td colspan="3"><b>Result grid</b> (when the grid has focus)</td></tr>
-    <tr><td>Copy / paste</td><td><kbd>Ctrl+C</kbd> / <kbd>Ctrl+V</kbd></td><td></td></tr>
-    <tr><td>Edit cell / NULL</td><td><kbd>Enter</kbd>·<kbd>F2</kbd> / <kbd>Ctrl+Alt+N</kbd></td><td></td></tr>
-    <tr><td>Mark row for deletion / duplicate selected rows</td><td><kbd>Ctrl+Y</kbd> / <kbd>Ctrl+D</kbd></td><td></td></tr>
-    <tr><td>Undo / redo</td><td><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Shift+Z</kbd></td><td></td></tr>
-    <tr><td>Select row / select column / select all</td><td><kbd>Shift+Space</kbd> / <kbd>Ctrl+Shift+I</kbd> / <kbd>Ctrl+A</kbd></td><td></td></tr>
-    <tr><td>Compare selected rows / go to column</td><td><kbd>Ctrl+Shift+D</kbd> / <kbd>Ctrl+O</kbd></td><td></td></tr>
-    <tr><td colspan="3"><b>Query compare window</b></td></tr>
-    <tr><td>Next difference / previous difference</td><td><kbd>F7</kbd> / <kbd>F8</kbd></td><td></td></tr>
-    <tr><td>Copy the current difference to the right / to the left</td><td><kbd>Alt+→</kbd> / <kbd>Alt+←</kbd></td><td></td></tr>
-    <tr><td colspan="3"><b>Palettes</b></td></tr>
-    <tr><td>Open in a new pane on the right</td><td><kbd>Shift+Enter</kbd> / Shift+click</td><td></td></tr>
-    <tr><td>Close tab / close pane (Ctrl+E list)</td><td><kbd>Delete</kbd> / <kbd>Shift+Delete</kbd></td><td></td></tr>
+    <tr><td>Run / run script / Explain</td><td><kbd>Ctrl+Enter</kbd> / <kbd>Ctrl+Shift+F10</kbd> / <kbd>Ctrl+Alt+Shift+E</kbd></td><td><kbd>⌘↩</kbd> / <kbd>⇧⌘F10</kbd> / <kbd>⌥⇧⌘E</kbd></td><td>⚙</td></tr>
+    <tr><td>Run in a new result grid</td><td><kbd>Ctrl+\</kbd></td><td><kbd>⌘\</kbd></td><td>⚙</td></tr>
+    <tr><td>Cancel the running query</td><td><kbd>Ctrl+F2</kbd></td><td><kbd>⌘.</kbd></td><td>⚙</td></tr>
+    <tr><td>Format SQL</td><td><kbd>Ctrl+Alt+L</kbd></td><td><kbd>⌥⌘L</kbd></td><td>⚙</td></tr>
+    <tr><td>Duplicate line / delete line</td><td><kbd>Ctrl+D</kbd> / <kbd>Ctrl+Y</kbd></td><td><kbd>⌘D</kbd> / <kbd>⌘Y</kbd></td><td>⚙</td></tr>
+    <tr><td>Add the next occurrence to the selection / remove the last one</td><td><kbd>Alt+J</kbd> / <kbd>Alt+Shift+J</kbd></td><td><kbd>⌥J</kbd> / <kbd>⌥⇧J</kbd></td><td>⚙</td></tr>
+    <tr><td>Go to the next error (wraps around)</td><td><kbd>F2</kbd></td><td><kbd>F2</kbd></td><td>⚙</td></tr>
+    <tr><td>Expand / shrink selection</td><td><kbd>Ctrl+W</kbd> / <kbd>Ctrl+Shift+W</kbd> (web: <kbd>Alt+Shift+↑</kbd> / <kbd>Alt+Shift+↓</kbd>)</td><td><kbd>⌥⇧↑</kbd> / <kbd>⌥⇧↓</kbd></td><td>⚙</td></tr>
+    <tr><td>Column selection mode (vertical editing)</td><td><kbd>Ctrl+Shift+I</kbd></td><td><kbd>⇧⌘I</kbd></td><td>⚙</td></tr>
+    <tr><td>Settings</td><td><kbd>Ctrl+Alt+S</kbd></td><td><kbd>⌥⌘S</kbd></td><td>⚙</td></tr>
+    <tr><td>Switch tab / switch connection / query history</td><td><kbd>Ctrl+E</kbd> / <kbd>Ctrl+Shift+E</kbd> / <kbd>Ctrl+Alt+H</kbd></td><td><kbd>⌘E</kbd> / <kbd>⇧⌘E</kbd> / <kbd>⌥⌘Y</kbd></td><td>⚙</td></tr>
+    <tr><td>Command palette</td><td><kbd>Ctrl+Shift+P</kbd></td><td><kbd>⇧⌘P</kbd></td><td>⚙</td></tr>
+    <tr><td>Compare queries (selection ↔ clipboard)</td><td><kbd>Ctrl+Alt+D</kbd></td><td><kbd>⌥⇧⌘D</kbd></td><td>⚙</td></tr>
+    <tr><td>New console tab / close tab</td><td><kbd>Ctrl+Alt+N</kbd> / <kbd>Ctrl+F4</kbd> (alternative key <kbd>Ctrl+Alt+W</kbd>)</td><td><kbd>⌥⌘N</kbd> / <kbd>⌘W</kbd> (second key <kbd>⌥⌘W</kbd>)</td><td>⚙</td></tr>
+    <tr><td>Quick definition (table, view, procedure, function, sequence, synonym or alias at the cursor)</td><td><kbd>Ctrl+Q</kbd></td><td><kbd>⌥Space</kbd></td><td>⚙</td></tr>
+    <tr><td>Go to the alias or CTE definition (in the editor: the table name in the FROM clause / the inline view)</td><td><kbd>Ctrl</kbd>+click · <kbd>F12</kbd></td><td><kbd>⌘</kbd>+click · <kbd>F12</kbd></td><td></td></tr>
+    <tr><td>Auto-completion</td><td><kbd>Ctrl+Space</kbd></td><td><kbd>⌥Esc</kbd> · <kbd>⌘I</kbd> (<kbd>⌃Space</kbd> switches the macOS input source)</td><td></td></tr>
+    <tr><td>Redo in the editor</td><td><kbd>Ctrl+Shift+Z</kbd></td><td><kbd>⇧⌘Z</kbd></td><td></td></tr>
+    <tr><td colspan="4"><b>Result grid</b> (when the grid has focus)</td></tr>
+    <tr><td>Copy / paste</td><td><kbd>Ctrl+C</kbd> / <kbd>Ctrl+V</kbd></td><td><kbd>⌘C</kbd> / <kbd>⌘V</kbd></td><td></td></tr>
+    <tr><td>Edit cell / NULL</td><td><kbd>Enter</kbd>·<kbd>F2</kbd> / <kbd>Ctrl+Alt+N</kbd></td><td><kbd>↩</kbd>·<kbd>F2</kbd> / <kbd>⌥⌘N</kbd></td><td></td></tr>
+    <tr><td>Mark row for deletion / duplicate selected rows</td><td><kbd>Ctrl+Y</kbd> / <kbd>Ctrl+D</kbd></td><td><kbd>⌘Y</kbd> / <kbd>⌘D</kbd></td><td></td></tr>
+    <tr><td>Undo / redo</td><td><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Shift+Z</kbd></td><td><kbd>⌘Z</kbd> / <kbd>⇧⌘Z</kbd></td><td></td></tr>
+    <tr><td>Select row / select column / select all</td><td><kbd>Shift+Space</kbd> / <kbd>Ctrl+Shift+I</kbd> / <kbd>Ctrl+A</kbd></td><td><kbd>⇧Space</kbd> / <kbd>⇧⌘I</kbd> / <kbd>⌘A</kbd></td><td></td></tr>
+    <tr><td>Compare selected rows / go to column</td><td><kbd>Ctrl+Shift+D</kbd> / <kbd>Ctrl+O</kbd></td><td><kbd>⇧⌘D</kbd> / <kbd>⌘O</kbd></td><td></td></tr>
+    <tr><td colspan="4"><b>Query compare window</b></td></tr>
+    <tr><td>Next difference / previous difference</td><td><kbd>F7</kbd> / <kbd>F8</kbd></td><td><kbd>F7</kbd>·<kbd>⌥⌘↓</kbd> / <kbd>F8</kbd>·<kbd>⌥⌘↑</kbd></td><td></td></tr>
+    <tr><td>Copy the current difference to the right / to the left</td><td><kbd>Alt+→</kbd> / <kbd>Alt+←</kbd></td><td><kbd>⌥⌘→</kbd> / <kbd>⌥⌘←</kbd></td><td></td></tr>
+    <tr><td colspan="4"><b>Palettes</b></td></tr>
+    <tr><td>Open in a new pane on the right</td><td><kbd>Shift+Enter</kbd> / Shift+click</td><td><kbd>⇧↩</kbd> / ⇧+click</td><td></td></tr>
+    <tr><td>Close tab / close pane (Ctrl+E list)</td><td><kbd>Delete</kbd> / <kbd>Shift+Delete</kbd></td><td><kbd>⌘⌫</kbd> / <kbd>⇧⌘⌫</kbd></td><td></td></tr>
   </tbody>
 </table></div>
 
@@ -906,6 +913,11 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. Version history</h2>
 <p>What changed in each version. Each link in an entry jumps to the paragraph that describes the feature and highlights it. In the other direction, the version tag next to a feature (for example <a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a>) links here. Versions with <code>-rc</code> in the name are pre-releases.</p>
+<h3 id="next" class="ver-entry">Next version (unreleased)<span class="meta">In development</span></h3>
+<ul>
+  <li><a href="#keys-mac-defaults">macOS default shortcuts</a>: keys that clashed with macOS or browser shortcuts changed (quick definition <kbd>⌘Q</kbd>, query compare <kbd>⌥⌘D</kbd>, extend selection <kbd>⌘W</kbd>, query history <kbd>⌥⌘H</kbd> and others). The shortcut table has a macOS column, and a <a href="#keys-fn">note on the fn key</a>.</li>
+  <li><a href="#desktop-mac-menu">Menu bar in the macOS desktop app</a>: <kbd>⌘Q</kbd> quits (after saving the screen state), plus Hide, Minimize, and copy and paste from the Edit menu.</li>
+</ul>
 <h3 id="v0.2.0-rc.5" class="ver-entry">v0.2.0-rc.5<span class="meta">2026-12-10</span></h3>
 <ul>
   <li><a href="#tree-by-group">Sidebar group view</a>: turn on the <b>Groups</b> check box in the tree tools to show the root nodes in folders by connection group.</li>

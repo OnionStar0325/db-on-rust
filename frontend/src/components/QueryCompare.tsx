@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { DiffEditor, DiffOnMount } from '@monaco-editor/react';
 import { ArrowLeft, ArrowRight, ChevronDown, ChevronUp, Check, X } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { isMac } from '../utils/keyLabel';
 import { SQL_LANGUAGE_ID } from './sqlLanguage';
 import { codeOf, commentRanges, isCommentChange, syncLinesEdit, type LineSpan, type SideRange, type TextSpan } from '../utils/sqlCompare';
 
@@ -60,12 +61,22 @@ const clampFrame = (f: Frame): Frame => {
   return { x, y, w, h };
 };
 
+/**
+ * macOS: ⌥←/⌥→ 는 단어 단위 커서 이동이고 Mac 키보드의 F7/F8 은 미디어 키(Fn 필요)라
+ * 차이 복사는 ⌥⌘←/⌥⌘→, 차이 이동은 F7/F8 과 함께 ⌥⌘↓/⌥⌘↑ 도 쓴다 (키 표기는 키맵 형식: Ctrl = ⌘)
+ */
+const MAC = isMac();
+const KEYS = MAC
+  ? { next: 'F7 · Ctrl+Alt+Down', prev: 'F8 · Ctrl+Alt+Up', toRight: 'Ctrl+Alt+→', toLeft: 'Ctrl+Alt+←' }
+  : { next: 'F7', prev: 'F8', toRight: 'Alt+→', toLeft: 'Alt+←' };
+
 const span = (r: { startLineNumber: number; endLineNumberExclusive: number }): LineSpan => ({ start: r.startLineNumber, endExclusive: r.endLineNumberExclusive });
 
 /**
  * 쿼리 비교 창: 왼쪽(에디터 선택 영역/문장)과 오른쪽(클립보드)을 나란히 비교한다. 두 쪽 모두 편집할 수 있다.
  * - 코드가 다른 곳은 강조 색, 주석(·공백)만 다른 곳은 회색으로 칠한다
  * - F7 다음 차이 / F8 이전 차이, Alt+→ 현재 차이를 오른쪽으로 복사, Alt+← 왼쪽으로 복사 (Ctrl+Z 로 되돌림)
+ *   macOS 는 차이 복사가 ⌥⌘→ / ⌥⌘←, 차이 이동은 ⌥⌘↓ / ⌥⌘↑ 도 된다 (KEYS)
  * - 제목 줄을 끌어 옮기고, 오른쪽 아래 모서리를 끌어 크기를 바꾼다. 모달이 아니어서 열어 둔 채 에디터를 쓸 수 있다
  */
 export const QueryCompare: React.FC<QueryCompareProps> = ({ input, canApply, onApply, onClose }) => {
@@ -276,8 +287,14 @@ export const QueryCompare: React.FC<QueryCompareProps> = ({ input, canApply, onA
       });
       ed.addCommand(monaco.KeyCode.F7, () => handlers.current.next());
       ed.addCommand(monaco.KeyCode.F8, () => handlers.current.prev());
-      ed.addCommand(monaco.KeyMod.Alt | monaco.KeyCode.RightArrow, () => handlers.current.toRight());
-      ed.addCommand(monaco.KeyMod.Alt | monaco.KeyCode.LeftArrow, () => handlers.current.toLeft());
+      // macOS 는 ⌥⌘ (⌥←/⌥→ 는 단어 이동으로 둔다), 그 밖은 Alt
+      const copyMods = MAC ? monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt : monaco.KeyMod.Alt;
+      ed.addCommand(copyMods | monaco.KeyCode.RightArrow, () => handlers.current.toRight());
+      ed.addCommand(copyMods | monaco.KeyCode.LeftArrow, () => handlers.current.toLeft());
+      if (MAC) {
+        ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.DownArrow, () => handlers.current.next());
+        ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.UpArrow, () => handlers.current.prev());
+      }
       ed.addCommand(monaco.KeyCode.Escape, () => handlers.current.close(), whenFree);
     }
     original.focus();
@@ -287,10 +304,13 @@ export const QueryCompare: React.FC<QueryCompareProps> = ({ input, canApply, onA
   const onKeyDown = (e: React.KeyboardEvent) => {
     if ((e.target as HTMLElement).closest('.monaco-editor')) return;
     const plain = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
-    const alt = e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
+    // 차이 복사 키: macOS 는 ⌥⌘, 그 밖은 Alt
+    const alt = MAC ? e.altKey && e.metaKey && !e.ctrlKey && !e.shiftKey : e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
     let run: (() => void) | null = null;
     if (plain && e.key === 'F7') run = handlers.current.next;
     else if (plain && e.key === 'F8') run = handlers.current.prev;
+    else if (MAC && alt && e.key === 'ArrowDown') run = handlers.current.next;
+    else if (MAC && alt && e.key === 'ArrowUp') run = handlers.current.prev;
     else if (alt && e.key === 'ArrowRight') run = handlers.current.toRight;
     else if (alt && e.key === 'ArrowLeft') run = handlers.current.toLeft;
     else if (plain && e.key === 'Escape') run = handlers.current.close;
@@ -366,18 +386,18 @@ export const QueryCompare: React.FC<QueryCompareProps> = ({ input, canApply, onA
         <span className="font-semibold mr-2 truncate">{t('qcompare.title')}</span>
         <span className="text-jb-muted truncate" aria-live="polite">{status}</span>
         <div className="flex-1" />
-        <button type="button" className={btn} onClick={() => handlers.current.prev()} disabled={count === 0} title={t('qcompare.prev')}>
+        <button type="button" className={btn} onClick={() => handlers.current.prev()} disabled={count === 0} title={t('qcompare.prev', { key: KEYS.prev })}>
           <ChevronUp className="w-3.5 h-3.5" />
           <span className="hidden sm:inline">F8</span>
         </button>
-        <button type="button" className={btn} onClick={() => handlers.current.next()} disabled={count === 0} title={t('qcompare.next')}>
+        <button type="button" className={btn} onClick={() => handlers.current.next()} disabled={count === 0} title={t('qcompare.next', { key: KEYS.next })}>
           <ChevronDown className="w-3.5 h-3.5" />
           <span className="hidden sm:inline">F7</span>
         </button>
-        <button type="button" className={btn} onClick={() => handlers.current.toRight()} disabled={count === 0} title={t('qcompare.toRight')}>
+        <button type="button" className={btn} onClick={() => handlers.current.toRight()} disabled={count === 0} title={t('qcompare.toRight', { key: KEYS.toRight })}>
           <ArrowRight className="w-3.5 h-3.5" />
         </button>
-        <button type="button" className={btn} onClick={() => handlers.current.toLeft()} disabled={count === 0} title={t('qcompare.toLeft')}>
+        <button type="button" className={btn} onClick={() => handlers.current.toLeft()} disabled={count === 0} title={t('qcompare.toLeft', { key: KEYS.toLeft })}>
           <ArrowLeft className="w-3.5 h-3.5" />
         </button>
         <button type="button" className={btn} onClick={apply} disabled={!canApply} title={canApply ? t('qcompare.applyTitle') : t('qcompare.applyUnavailable')}>

@@ -2,7 +2,11 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FileCode } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { comboFromEvent } from '../settings/keymap';
+import { isMac } from '../utils/keyLabel';
 import { TabItem } from './TabBar';
+
+/** 탭 닫기 키 표기: macOS 는 ⌘⌫ (Mac 키보드에는 앞으로 지우기 키가 없다) */
+const DEL_KEY = isMac() ? 'Ctrl+Backspace' : 'Delete';
 
 interface TabSwitcherProps {
   isOpen: boolean;
@@ -73,7 +77,9 @@ export const TabSwitcher: React.FC<TabSwitcherProps> = ({ isOpen, tabs, activeId
       setCursor((c) => (matches.length ? (c + 1) % matches.length : 0));
       return;
     }
-    switch (e.key) {
+    // macOS: Mac 키보드에는 앞으로 지우기(Delete) 키가 없어 ⌘⌫ / ⇧⌘⌫ 도 Delete 로 받는다. ⌘ 없는 ⌫ 은 검색어 지우기
+    const key = e.key === 'Backspace' && e.metaKey ? 'Delete' : e.key;
+    switch (key) {
       case 'Escape':
         e.preventDefault();
         onDismiss();
@@ -152,8 +158,8 @@ export const TabSwitcher: React.FC<TabSwitcherProps> = ({ isOpen, tabs, activeId
           )}
         </div>
         <div className="px-3 py-1.5 border-t border-jb-border bg-jb-header text-[10px] text-jb-muted">
-          {t('tab.switcher.hint', { key: switchKey })}
-          {onClosePane && ` · ${t('tab.switcher.closePaneHint')}`}
+          {t('tab.switcher.hint', { key: switchKey, del: DEL_KEY })}
+          {onClosePane && ` · ${t('tab.switcher.closePaneHint', { del: DEL_KEY })}`}
         </div>
       </div>
     </div>

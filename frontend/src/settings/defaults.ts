@@ -69,6 +69,46 @@ export const DEFAULT_KEYMAP: Keymap = {
   compareQueries: 'Ctrl+Alt+D',
 };
 
+/**
+ * macOS 기본 키맵에서 바꾸는 키. 키맵의 Ctrl 은 macOS 에서 ⌘, Alt 는 ⌥ 이다.
+ * 기본 키가 macOS·브라우저 단축키와 겹치는 동작만 바꾼다.
+ */
+export const MAC_KEYMAP: Partial<Keymap> = {
+  // ⌘Q 는 앱 종료 (웹 빌드에서는 브라우저가 끝난다). JetBrains macOS 키맵의 Quick Definition ⌥Space
+  quickDefinition: 'Alt+Space',
+  // ⌥⌘D 는 macOS 의 Dock 가리기 (시스템 전체 단축키)
+  compareQueries: 'Ctrl+Alt+Shift+D',
+  // ⌘W / ⇧⌘W 는 탭·창 닫기: 선택 영역 넓히기/좁히기는 보조 키(⌥⇧↑ / ⌥⇧↓)만 쓰고, ⌘W 는 탭 닫기로.
+  // migrateKeymapForMac 은 이 순서대로 옮긴다: expandSelection 이 ⌘W 를 비운 뒤 closeTab 이 받는다
+  expandSelection: '',
+  shrinkSelection: '',
+  closeTab: 'Ctrl+W',
+  // ⌘. 은 macOS 의 취소 관례 (Mac 키보드의 F2 는 Fn 을 함께 눌러야 한다)
+  cancel: 'Ctrl+.',
+  // ⌥⌘H 는 macOS 의 다른 앱 가리기
+  queryHistory: 'Ctrl+Alt+Y',
+};
+
+/** 이 플랫폼의 기본 키맵 (macOS 는 MAC_KEYMAP 을 덮어쓴다) */
+export const defaultKeymap = (mac: boolean): Keymap => (mac ? { ...DEFAULT_KEYMAP, ...MAC_KEYMAP } : { ...DEFAULT_KEYMAP });
+
+/** 지금 키맵 기본값 판 (Settings.keymapRev) */
+export const KEYMAP_REV = 2;
+
+/**
+ * 저장된 키맵을 macOS 기본 키로 옮긴다 (keymapRev 2 이전에 저장된 설정, macOS 에서만).
+ * 옛 기본값 그대로인 동작만 바꾸고, 사용자가 바꾼 키는 그대로 둔다. 바꿀 키를 다른 동작이 이미 쓰고 있으면 바꾸지 않는다.
+ */
+export const migrateKeymapForMac = (keymap: Keymap): Keymap => {
+  const next = { ...keymap };
+  for (const [id, mac] of Object.entries(MAC_KEYMAP) as [keyof Keymap, string][]) {
+    if (next[id] !== DEFAULT_KEYMAP[id]) continue;
+    if (mac && Object.entries(next).some(([other, combo]) => other !== id && combo === mac)) continue;
+    next[id] = mac;
+  }
+  return next;
+};
+
 const tpl = (abbr: string, description: string, text: string): LiveTemplate => ({
   id: `default-${abbr}`,
   abbr,
