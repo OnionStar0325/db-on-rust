@@ -143,7 +143,7 @@ export const TabSwitcher: React.FC<TabSwitcherProps> = ({ isOpen, tabs, activeId
                   <FileCode className="w-3.5 h-3.5 text-jb-accent shrink-0" />
                   <div className="min-w-0">
                     <div className="flex items-center space-x-1.5">
-                      <span className={`font-semibold truncate ${tab.id === activeId ? 'text-jb-accent' : ''}`}>{tab.name}.sql</span>
+                      <span className={`font-semibold truncate ${tab.id === activeId ? 'text-jb-accent' : ''}`}>{tab.table ? tab.name : `${tab.name}.sql`}</span>
                       {tab.dirty && <span className="text-jb-warn text-[10px]">●</span>}
                     </div>
                     <div className="text-[10px] text-jb-muted font-mono truncate">{tab.preview || '—'}</div>

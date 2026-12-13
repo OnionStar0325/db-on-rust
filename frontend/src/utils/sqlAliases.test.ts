@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findAliases, nameAt, resolveAlias } from './sqlAliases';
+import { findAliases, nameAt, resolveAlias, tableRefAt } from './sqlAliases';
 
 const at = (sql: string, marker: string, nth = 0) => {
   let i = -1;
@@ -66,5 +66,20 @@ describe('nameAt', () => {
     expect(nameAt(sql, at(sql, 'e.name'))).toMatchObject({ name: 'e', followedByDot: true });
     expect(nameAt(sql, at(sql, 'emp'))).toMatchObject({ name: 'emp', qualifier: 'hr' });
     expect(nameAt('SELECT  1', 7)).toBeNull();
+  });
+});
+
+describe('tableRefAt', () => {
+  it('returns the table name under the offset, not aliases or CTE names', () => {
+    const sql = 'WITH c AS (SELECT 1 FROM dual) SELECT e.id FROM hr.emp e JOIN dept ON dept.id = e.dept_id JOIN c ON 1 = 1';
+    expect(tableRefAt(sql, at(sql, 'emp e'))).toMatchObject({ parts: ['hr', 'emp'] });
+    expect(tableRefAt(sql, at(sql, 'hr.emp'))).toMatchObject({ parts: ['hr', 'emp'] });
+    expect(tableRefAt(sql, at(sql, 'dept ON'))).toMatchObject({ parts: ['dept'] });
+    // 별칭 선언과 별칭 사용, 컬럼, CTE 이름은 아니다
+    expect(tableRefAt(sql, at(sql, 'e JOIN'))).toBeNull();
+    expect(tableRefAt(sql, at(sql, 'e.id'))).toBeNull();
+    expect(tableRefAt(sql, at(sql, 'dept.id') + 5)).toBeNull();
+    expect(tableRefAt(sql, at(sql, 'c ON'))).toBeNull();
+    expect(tableRefAt('UPDATE "Emp" SET x = 1', 8)).toMatchObject({ parts: ['Emp'] });
   });
 });

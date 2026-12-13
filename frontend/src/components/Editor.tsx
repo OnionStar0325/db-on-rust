@@ -14,7 +14,8 @@ import { nameOccurrences, nextOccurrence } from '../utils/sqlOccurrences';
 import { expandSelection } from '../utils/sqlExpandSelection';
 import { postJson } from '../utils/api';
 import { limitSuggestWidth, SUGGEST_MAX_WIDTH_RATIO } from '../utils/suggestWidth';
-import { AliasDef, findAliases, nameAt, resolveAlias } from '../utils/sqlAliases';
+import { AliasDef, findAliases, nameAt, resolveAlias, tableRefAt } from '../utils/sqlAliases';
+import { isMac } from '../utils/keyLabel';
 
 /** 에디터마다 다른 자동 완성 선택 명령 id 를 만들기 위한 번호 */
 let acceptCommandSeq = 0;
@@ -78,6 +79,8 @@ interface SqlEditorProps {
   /** 단축키/메뉴 액션 */
   onAction: (action: ActionId) => void;
   onSelectionChange: (info: SelectionInfo) => void;
+  /** FROM/JOIN/UPDATE/INTO 자리의 테이블 이름(별칭 아님) Ctrl+클릭: 테이블 정의 탭을 연다 */
+  onOpenTable?: (ref: { schema: string | null; name: string }) => void;
   /** 실행 오류 마킹: 실패한 문장의 문서 오프셋과 오류 메시지 */
   errorMarks?: { offset: number; message: string }[] | null;
   /** 실행 표시: 실행 중(회전)/완료(녹색)인 문장의 문서 오프셋 */
@@ -95,6 +98,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
   validateKey,
   onAction,
   onSelectionChange,
+  onOpenTable,
   errorMarks = null,
   runMarks = null,
   columnMode = false,
@@ -116,6 +120,8 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
   onActionRef.current = onAction;
   const onSelectionRef = useRef(onSelectionChange);
   onSelectionRef.current = onSelectionChange;
+  const onOpenTableRef = useRef(onOpenTable);
+  onOpenTableRef.current = onOpenTable;
   const tRef = useRef(t);
   tRef.current = t;
   const connectionUrlRef = useRef(connectionUrl);
@@ -602,6 +608,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
   }, [ready]);
 
   // ---- 별칭/인라인 뷰: Ctrl+클릭(정의로 이동), 마우스 hover(테이블 이름 또는 인라인 뷰 정의).
+  // ---- 테이블 이름(별칭 아님): Ctrl+클릭으로 테이블 정의 탭을 연다 (Ctrl 을 누르고 올리면 밑줄).
   // ---- Ctrl+Q(quickDefinition): 커서 위치 오브젝트의 정의를 hover 로 보여 준다
   useEffect(() => {
     if (!ready) return;
@@ -649,9 +656,28 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
         if (model !== editorRef.current?.getModel()) return null;
         const { text, base, rel } = statementAt(model, position);
         const hit = aliasAt(text, rel);
-        if (!hit) return null;
-        return { uri: model.uri, range: rangeOf(model, base, hit.def.target.start, hit.def.target.end) };
+        if (hit) return { uri: model.uri, range: rangeOf(model, base, hit.def.target.start, hit.def.target.end) };
+        // 테이블 이름 위: 제자리를 정의로 돌려 Ctrl 밑줄만 보이게 한다 (탭 열기는 아래 마우스 처리)
+        const table = onOpenTableRef.current ? tableRefAt(text, rel) : null;
+        if (table) return { uri: model.uri, range: rangeOf(model, base, table.start, table.end) };
+        return null;
       },
+    });
+
+    // Ctrl(macOS ⌘)+클릭한 자리가 테이블 이름이면 테이블 정의 탭
+    const mac = isMac();
+    const mouse = editorRef.current.onMouseUp((e: any) => {
+      const ev = e.event;
+      if (!(mac ? ev.metaKey : ev.ctrlKey) || ev.altKey || ev.shiftKey || !e.target?.position) return;
+      if (e.target.type !== monaco.editor.MouseTargetType.CONTENT_TEXT) return;
+      const model = editorRef.current?.getModel();
+      const open = onOpenTableRef.current;
+      if (!model || !open) return;
+      const { text, rel } = statementAt(model, e.target.position);
+      const table = tableRefAt(text, rel);
+      if (!table) return;
+      const parts = table.parts;
+      open({ schema: parts.length > 1 ? parts[parts.length - 2] : null, name: parts[parts.length - 1] });
     });
 
     const hover = monaco.languages.registerHoverProvider(SQL_LANGUAGE_ID, {
@@ -705,6 +731,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
     return () => {
       definition.dispose();
       hover.dispose();
+      mouse.dispose();
     };
   }, [ready]);
 

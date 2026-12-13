@@ -1,5 +1,6 @@
 import { createTab, multiSessionId, nextTabName, persistTabs } from '../tabs/tabs';
 import type { TabState } from '../tabs/tabs';
+import { dropTableDef, fetchTableDefinition, putTableDef } from '../tabs/tableDef';
 import { closeSlot, openCursorsOf, slotHasPending, switchSlot } from '../tabs/resultSlots';
 import type { ConnectionProfile } from '../types';
 import { postJson } from '../utils/api';
@@ -221,7 +222,7 @@ export function createTabActions(
   /** 접속의 탭(가장 최근 탭, 없으면 새 콘솔)을 지금 창의 오른쪽 새 창에 연다 (접속 전환 팔레트의 Shift+Enter) */
   const openConnectionInNewPane = (conn: ConnectionProfile) => {
     const base = syncedTabs();
-    const own = base.filter((x) => x.kind !== 'multi' && x.connectionId === conn.id);
+    const own = base.filter((x) => x.kind === 'sql' && x.connectionId === conn.id);
     if (own.length > 0) {
       splitTab(mru(own).id, 'right', layout.focusedPaneId);
       return;
@@ -242,7 +243,7 @@ export function createTabActions(
     }
     if (currentConnRef.current?.id === conn.id) return;
     const base = syncedTabs();
-    const own = base.filter((x) => x.kind !== 'multi' && x.connectionId === conn.id);
+    const own = base.filter((x) => x.kind === 'sql' && x.connectionId === conn.id);
     if (own.length > 0) {
       switchTab(mru(own).id);
       return;
@@ -383,6 +384,7 @@ export function createTabActions(
       if (target.kind === 'multi') {
         for (const c of target.multiTargets) void txRequest('close', { session_id: multiSessionId(target.id, c) });
       }
+      if (target.kind === 'table') dropTableDef(target.id);
     }
 
     const closed = new Set(closing.map((x) => x.id));
@@ -451,7 +453,52 @@ export function createTabActions(
     activate(fresh, [...base, fresh], conn);
   };
 
+  /**
+   * 테이블 정의 탭을 연다 (에디터에서 테이블 이름 Ctrl+클릭, 사이드바 컨텍스트 메뉴).
+   * 서버가 이름(스키마 생략, 시노님 포함)을 실제 테이블로 찾은 뒤, 같은 접속에 그 테이블의 탭이 있으면 그 탭으로 전환하고 없으면 새 탭을 연다.
+   * onConn: 사이드바에서 현재 접속이 아닌 접속의 트리에서 열 때
+   */
+  const openTableDefinition = async (ref: { schema: string | null; name: string }, onConn?: ConnectionProfile) => {
+    const conn = onConn ?? currentConnection;
+    if (!conn) return;
+    const label = ref.schema ? `${ref.schema}.${ref.name}` : ref.name;
+    let def;
+    try {
+      def = await fetchTableDefinition(conn, ref.schema, ref.name);
+    } catch (err) {
+      message.error(t('tabledef.openFailed', { name: label }), String(err));
+      return;
+    }
+    if (def.error || !def.name) {
+      message.error(t('tabledef.openFailed', { name: label }), def.error ?? '');
+      return;
+    }
+    const target = { schema: def.schema ?? '', name: def.name };
+    // 읽는 동안 상태가 바뀌었을 수 있으므로 최신 동작으로 이어서 한다
+    tabActionsRef.current?.showTableDefinition(target, def, conn);
+  };
+
+  /** openTableDefinition 의 두 번째 단계: 읽은 정의로 탭을 열거나 전환한다 */
+  const showTableDefinition = (target: { schema: string; name: string }, def: Awaited<ReturnType<typeof fetchTableDefinition>>, conn: ConnectionProfile) => {
+    const base = syncedTabs();
+    const existing = base.find((x) => x.kind === 'table' && x.connectionId === conn.id && x.tableRef?.schema === target.schema && x.tableRef?.name === target.name);
+    if (existing) {
+      putTableDef(existing.id, def);
+      // 새로 읽은 정의를 그 탭에 보여 준다 (switchTab 이 실행 중인 쿼리 취소를 묻는다)
+      switchTab(existing.id);
+      return;
+    }
+    if (!confirmRunCancel(true, (a) => a.showTableDefinition(target, def, conn))) return;
+    const used = new Set(base.map((x) => x.name));
+    let name = target.name;
+    for (let i = 1; used.has(name); i++) name = `${target.name}_${i}`;
+    const fresh = { ...createTab(name, '', conn.id, 'table'), tableRef: target };
+    putTableDef(fresh.id, def);
+    activate(fresh, [...base, fresh], conn);
+  };
+
   return {
+    openTableDefinition, showTableDefinition,
     liveOf, loadTab, syncedTabs, activate, switchTab, addTab, addMultiTab, openRoutineDefinition, selectConnection,
     closeTabs, closeTab, renameTab, persistNow, handleTableDoubleClick, focusPane, splitTab, openConnectionInNewPane, openConnectionTab,
     closePaneOf, switchResult, closeResult, closeResultNow, resultLocked,

@@ -53,6 +53,14 @@ export interface TabState {
   runMarks: RunMark[] | null;
   /** 다른 탭을 보는 동안 백그라운드 실행이 끝나 새 결과가 들어왔는지 (다시 열 때 결과 그리드로 전환). 저장하지 않는다 */
   freshResult?: boolean;
+  /** 테이블 정의 탭이 보여 주는 테이블 (kind = 'table') */
+  tableRef?: TableRef | null;
+}
+
+/** 테이블 정의 탭의 대상: 서버가 찾은 실제 스키마와 이름 */
+export interface TableRef {
+  schema: string;
+  name: string;
 }
 
 /** 실행한 문장 하나의 표시: 문서 내 시작 오프셋과 상태 (실행 중 = 회전, 완료 = 녹색) */
@@ -69,7 +77,8 @@ export interface RunError {
   offset?: number;
 }
 
-export type TabKind = 'sql' | 'multi';
+/** 일반 콘솔 / 멀티 DB 탭 / 테이블 정의 탭 (SQL 없이 테이블의 컬럼·제약조건·인덱스 등을 보여 준다) */
+export type TabKind = 'sql' | 'multi' | 'table';
 
 /** 멀티 DB 탭의 대상별 수동 커밋 세션 ID (일반 탭은 탭 ID 를 그대로 쓴다) */
 export const multiSessionId = (tabId: string, connectionId: string) => `${tabId}::${connectionId}`;
@@ -138,6 +147,8 @@ interface PersistedTab {
   multiView?: MultiView;
   /** 마지막 커서 위치 [offset, start, end] (이전 저장값에는 없음) */
   cursor?: [number, number, number];
+  /** 테이블 정의 탭의 대상 */
+  tableRef?: TableRef;
 }
 
 /** 저장된 탭(이름/SQL/접속)과 에디터 분할 배치를 복원. 없으면 기본 탭 하나 (배치가 없거나 깨졌으면 layout = null: 창 하나) */
@@ -150,7 +161,8 @@ export const loadInitialTabs = (
       const saved = JSON.parse(raw) as { tabs: PersistedTab[]; activeId: string; layout?: unknown };
       if (Array.isArray(saved.tabs) && saved.tabs.length > 0) {
         const tabs = saved.tabs.map((p) => ({
-          ...createTab(p.name, p.sql, p.connectionId, p.kind === 'multi' ? 'multi' : 'sql'),
+          ...createTab(p.name, p.sql, p.connectionId, p.kind === 'multi' ? 'multi' : p.kind === 'table' && validRef(p.tableRef) ? 'table' : 'sql'),
+          ...(p.kind === 'table' && validRef(p.tableRef) ? { tableRef: { schema: p.tableRef.schema, name: p.tableRef.name } } : {}),
           id: p.id,
           lastUsed: p.lastUsed ?? 0,
           txMode: p.txMode ?? null,
@@ -171,6 +183,9 @@ export const loadInitialTabs = (
   return { tabs: [first], activeId: first.id, persisted: false, layout: null };
 };
 
+const validRef = (r: unknown): r is TableRef =>
+  !!r && typeof (r as TableRef).schema === 'string' && typeof (r as TableRef).name === 'string' && !!(r as TableRef).name;
+
 export const persistTabs = (tabs: TabState[], activeId: string, layout?: PaneLayout) => {
   try {
     const meta: PersistedTab[] = tabs.map((t) => ({
@@ -182,6 +197,7 @@ export const persistTabs = (tabs: TabState[], activeId: string, layout?: PaneLay
       txMode: t.txMode,
       cursor: [t.selection.offset, t.selection.start ?? t.selection.offset, t.selection.end ?? t.selection.offset] as [number, number, number],
       ...(t.kind === 'multi' ? { kind: t.kind, multiTargets: t.multiTargets, multiView: t.multiView } : {}),
+      ...(t.kind === 'table' && t.tableRef ? { kind: t.kind, tableRef: t.tableRef } : {}),
     }));
     // 데스크톱 앱 재시작에도 남도록 서버 데이터 폴더에도 보관 (clientState)
     // 창이 하나면 배치는 저장하지 않는다 (이전 형식과 같게)

@@ -270,6 +270,18 @@ export const resolveAlias = (sql: string, name: string, offset: number, defs: Al
   return def;
 };
 
+/**
+ * offset 이 FROM / JOIN / UPDATE / INTO 자리의 테이블 이름(`HR.EMP` 전체, 별칭 제외) 위이면 그 이름.
+ * CTE 이름을 가리키면 테이블이 아니므로 null
+ */
+export const tableRefAt = (sql: string, offset: number, defs: AliasDef[] = findAliases(sql)): { parts: string[]; start: number; end: number } | null => {
+  const def = defs.find((d) => !d.cte && d.target.kind === 'table' && offset >= d.target.start && offset <= d.target.end);
+  if (!def) return null;
+  const parts = def.target.parts!;
+  if (parts.length === 1 && defs.some((d) => d.cte && d.alias.toLowerCase() === parts[0].toLowerCase())) return null;
+  return { parts, start: def.target.start, end: def.target.end };
+};
+
 /** offset 위치의 이름과 그 앞의 한정자 (`HR.EMP` 에서 EMP 위 → { name: 'EMP', qualifier: 'HR' }) */
 export const nameAt = (sql: string, offset: number): { name: string; start: number; end: number; qualifier?: string; followedByDot: boolean } | null => {
   const tokens = tokenize(sql);

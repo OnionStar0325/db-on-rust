@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { EditorArea } from './components/EditorArea';
+import { TableDefinitionView } from './components/TableDefinitionView';
 import { EditorPanes } from './components/EditorPanes';
 import { RightPanel } from './components/RightPanel';
 import { BottomPanel, ResultTabInfo } from './components/BottomPanel';
@@ -296,7 +297,7 @@ export default function App() {
   const { editMultiTargets, setMultiTargets } = multiDbActions;
   const { handleFormat, handleCheckVariables, resolveRunText, handleRun, runResolved, setTabRunError, handleCancel } = queryActions;
   const { triggerApplySqlGeneration, handleConfirmApply, handleCancelApply } = gridActions;
-  const { switchTab, addTab, addMultiTab, openRoutineDefinition, selectConnection, closeTabs, closeTab, renameTab, persistNow, handleTableDoubleClick } = tabActions;
+  const { switchTab, addTab, addMultiTab, openRoutineDefinition, openTableDefinition, selectConnection, closeTabs, closeTab, renameTab, persistNow, handleTableDoubleClick } = tabActions;
   const { focusPane, splitTab, openConnectionInNewPane, openConnectionTab, closePaneOf } = tabActions;
   const { handleSaveDataSource, reloadConnections, saveLayout, saveCacheSchemas, handleDeleteDataSource, handleTestDataSource, disconnectConnection } = connectionActions;
 
@@ -566,8 +567,9 @@ export default function App() {
         x.kind === 'multi'
           ? multiTargetsOf(x).map((c) => c.name).join(', ') || t('multi.noTargets')
           : conn?.name ?? '-',
-      preview: firstLine(live ? sql : x.sql),
+      preview: x.kind === 'table' && x.tableRef ? `TABLE ${x.tableRef.schema ? `${x.tableRef.schema}.` : ''}${x.tableRef.name}` : firstLine(live ? sql : x.sql),
       multi: x.kind === 'multi',
+      table: x.kind === 'table',
     };
   });
   // 탭 줄은 창마다 그린다 (renderPane): 접속별 세트 모드에서는 창의 활성 탭과 같은 접속의 탭만 표시 (Ctrl+E 목록은 전체)
@@ -604,18 +606,7 @@ export default function App() {
     const ifActive = <A,>(fn: (a: A) => void) => (a: A) => {
       if (activeTabIdRef.current === tab.id) fn(a);
     };
-    return (
-      <div
-        className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
-        onMouseDownCapture={focused ? undefined : () => focusPane(pane.id)}
-        onFocusCapture={focused ? undefined : () => focusPane(pane.id)}
-      >
-        <EditorArea
-          key={pane.id}
-          doc={focused ? editorDoc : docOf(tab)}
-          onSqlChange={focused ? handleSqlChange : ifActive(handleSqlChange)}
-          currentConnection={conn}
-          tabBar={
+    const tabBar = (
             <TabBar
               tabs={items}
               activeId={pane.activeTabId}
@@ -632,7 +623,23 @@ export default function App() {
               onSplit={(id, side) => splitTab(id, side)}
               onClosePane={layout.root.kind === 'split' ? () => closePaneOf(pane.activeTabId) : undefined}
             />
-          }
+    );
+    return (
+      <div
+        className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
+        onMouseDownCapture={focused ? undefined : () => focusPane(pane.id)}
+        onFocusCapture={focused ? undefined : () => focusPane(pane.id)}
+      >
+        {tab.kind === 'table' && tab.tableRef ? (
+          <TableDefinitionView key={pane.id} tabId={tab.id} tableRef={tab.tableRef} connection={conn} tabBar={tabBar} />
+        ) : (
+        <EditorArea
+          key={pane.id}
+          doc={focused ? editorDoc : docOf(tab)}
+          onSqlChange={focused ? handleSqlChange : ifActive(handleSqlChange)}
+          currentConnection={conn}
+          tabBar={tabBar}
+          onOpenTable={focused ? (ref) => void openTableDefinition(ref) : noop}
           // 컬럼 선택 모드(Ctrl+Shift+I)는 Monaco 가 마지막에 만든 에디터의 명령으로 실행하므로 어느 창에서 와도 받는다
           onAction={focused ? handleAction : (a) => a === 'toggleColumnMode' && handleAction(a)}
           onSelectionChange={
@@ -660,6 +667,7 @@ export default function App() {
           onDismissError={() => setTabRunError(tab.id, null)}
           columnMode={columnMode}
         />
+        )}
       </div>
     );
   };
@@ -697,6 +705,7 @@ export default function App() {
             onSelectConnection={(c) => pickConnection(c)}
             onTableDoubleClick={handleTableDoubleClick}
             onRoutineOpen={openRoutineDefinition}
+            onTableOpen={(ref, c) => void openTableDefinition(ref, c)}
             connectedIds={connectedIds}
             onOpenConnection={openConnectionTab}
             onAddConnection={() => setDsModal({ isOpen: true, editing: null })}

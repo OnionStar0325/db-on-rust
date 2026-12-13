@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ChevronDown, Columns2, FileCode, Layers, ListFilter, Pencil, Plus, Rows2, SquareX, X } from 'lucide-react';
+import { ChevronDown, Columns2, FileCode, Layers, ListFilter, Pencil, Plus, Rows2, SquareX, TableProperties, X } from 'lucide-react';
 import { ContextMenu, ContextMenuState } from './ContextMenu';
 import { useI18n } from '../i18n';
 
@@ -17,6 +17,8 @@ export interface TabItem {
   preview: string;
   /** 멀티 DB 탭인지 */
   multi?: boolean;
+  /** 테이블 정의 탭인지 (SQL 이 없어 .sql 을 붙이지 않는다) */
+  table?: boolean;
 }
 
 interface TabBarProps {
@@ -120,8 +122,14 @@ export const TabBar: React.FC<TabBarProps> = ({
                   : 'text-jb-muted hover:text-jb-text hover:bg-jb-hover'
               }`}
             >
-              {tab.multi ? <Layers className="w-3.5 h-3.5 text-jb-accent" /> : <FileCode className="w-3.5 h-3.5 text-jb-accent" />}
-              <span className="max-w-[140px] truncate">{tab.name}.sql</span>
+              {tab.multi ? (
+                <Layers className="w-3.5 h-3.5 text-jb-accent" />
+              ) : tab.table ? (
+                <TableProperties className="w-3.5 h-3.5 text-jb-accent" />
+              ) : (
+                <FileCode className="w-3.5 h-3.5 text-jb-accent" />
+              )}
+              <span className="max-w-[140px] truncate">{tab.table ? tab.name : `${tab.name}.sql`}</span>
               {!tab.multi && <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: tab.color }} />}
               {tab.dirty && <span className="text-jb-warn text-[10px]">●</span>}
               {tab.txPending && (

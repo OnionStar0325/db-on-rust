@@ -29,6 +29,8 @@ interface EditorAreaProps {
   tabBar: React.ReactNode;
   onAction: (action: ActionId) => void;
   onSelectionChange: (info: SelectionInfo) => void;
+  /** 테이블 이름 Ctrl+클릭: 테이블 정의 탭을 연다 */
+  onOpenTable?: (ref: { schema: string | null; name: string }) => void;
   onCheckVariables: () => void;
   /** 멀티 DB 탭의 대상 접속 (일반 탭이면 null) */
   multiTargets: ConnectionProfile[] | null;
@@ -62,6 +64,7 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
   tabBar,
   onAction,
   onSelectionChange,
+  onOpenTable,
   onCheckVariables,
   multiTargets,
   onEditTargets,
@@ -297,6 +300,7 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
           validateKey={currentConnection?.warn_nolock ? 'nolock' : ''}
           onAction={onAction}
           onSelectionChange={onSelectionChange}
+          onOpenTable={onOpenTable}
           errorMarks={errorMarks}
           runMarks={runMarks}
           columnMode={columnMode}

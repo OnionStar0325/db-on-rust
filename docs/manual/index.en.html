@@ -462,6 +462,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
   <li><b>sequences</b> folder (Oracle, PostgreSQL, SQL Server): shows the schema's sequences and their last values. Hover over a sequence to see its increment, range, CACHE and CYCLE settings. Right-click to copy its name.</li>
   <li><b>Double-click</b>: on a table, opens a Quick Query (the top rows) in a new tab; on a procedure or function, opens its definition in a new tab.</li>
   <li><b>Right-click</b>: copy name, copy qualified name, refresh the cache of the selected objects, refresh everything, disconnect. Select several nodes with Ctrl/Shift+click to refresh them together.</li>
+  <li id="tree-table-def">Right-click a table or view &gt; <b>Open Table Definition</b>: opens the <a href="#table-definition">table definition tab</a> with columns, constraints, indexes, triggers, referencing foreign keys, table info and DDL.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
 </ul>
 
 <!-- ============================================================ 5 -->
@@ -547,6 +548,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <ul>
   <li><b>Alias hover</b>: hover over a table alias (the <code>o</code> in <code>o.</code> or in <code>FROM doc_orders o</code>) to see the table it refers to; for an inline view alias, the subquery is shown. For a CTE name, its <code>WITH</code> clause definition is shown.</li>
   <li><b>Ctrl+click</b> (or <kbd>F12</kbd>): moves the cursor from an alias to the table name in the <code>FROM</code> or <code>JOIN</code> clause, or to the inline view. If several subqueries use the same alias, it goes to the innermost definition that encloses the position.</li>
+  <li id="table-def-click"><b>Ctrl+click</b> on a table name (<kbd>⌘</kbd>+click on macOS): click the table name itself (not an alias; a schema prefix such as <code>HR.EMP</code> is fine) in a <code>FROM</code>, <code>JOIN</code>, <code>UPDATE</code> or <code>INTO</code> position to open the <a href="#table-definition">table definition tab</a>. Hold <kbd>Ctrl</kbd> and hover to see the underline. Aliases and CTE names still go to their definitions as above.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
   <li><b><kbd>Ctrl+Q</kbd></b>: shows the definition of the object at the cursor in a popup. Change the shortcut in Settings &gt; Keymap (Quick definition).
     <ul>
       <li>Table: a <code>CREATE TABLE</code> built from the columns, types, NOT NULL and primary key</li>
@@ -574,11 +576,36 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
   <figcaption>Figure 13. <kbd>Ctrl+Q</kbd> on a view. It shows the view definition read from the database.</figcaption>
 </figure>
 
+<h3 id="table-definition">Table definition tab<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></h3>
+<p>An editor tab that shows the definition of a table (or view), split into sub-tabs. Open it by <a href="#table-def-click">Ctrl+clicking</a> a table name in the editor, or by right-clicking a table in the sidebar &gt; <a href="#tree-table-def"><b>Open Table Definition</b></a>. The tab is named after the table, and each table of a connection opens in one tab only (if the tab exists, it switches to it and reloads).</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>Sub-tab</th><th>Contents</th></tr></thead>
+  <tbody>
+    <tr><td>Columns</td><td>Position, name, type, nullable, default (including SQL Server IDENTITY and MySQL auto_increment), position in the primary key (key icon), the triggers linked to the column, comment</td></tr>
+    <tr><td>Constraints</td><td>PRIMARY KEY, UNIQUE, FOREIGN KEY (referenced table and columns, ON DELETE), CHECK (condition) and status. The system CHECK constraints Oracle creates for NOT NULL are left out, because the Null column of the Columns tab shows them. For SQLite, see CHECK constraints in the DDL tab.</td></tr>
+    <tr><td>Indexes</td><td>Name, unique, columns (<code>DESC</code> for descending), index type, status</td></tr>
+    <tr><td>Triggers</td><td>Every trigger on the table, with timing (BEFORE/AFTER/INSTEAD OF), event, level (ROW/STATEMENT), linked columns and status. Click a row to see the trigger definition below. Linked columns come from the <code>UPDATE OF</code> list, <code>NEW.</code>/<code>OLD.</code> references in the body (<code>:NEW.</code> in Oracle), and in SQL Server <code>UPDATE(column)</code> and <code>inserted.</code>/<code>deleted.</code> references. For Oracle, <code>ALL_TRIGGER_COLS</code> is also used.</td></tr>
+    <tr><td>Referenced By</td><td>Foreign keys in other tables that reference this table: the referencing table and its columns, the columns in this table, ON DELETE</td></tr>
+    <tr><td>Table Info</td><td>Values the database provides, such as schema, object type, row count (statistics estimate), size, created and modified times, and comment. Oracle also shows the tablespace and last analyzed time; MySQL shows the engine and collation.</td></tr>
+    <tr><td>DDL</td><td>A statement that recreates the table: <code>DBMS_METADATA</code> for Oracle (with indexes and comments), <code>SHOW CREATE TABLE</code> for MySQL, the stored text for SQLite. For PostgreSQL and SQL Server the DDL is built from the catalog, and the tab says so. Use <b>Copy</b> to copy it.</td></tr>
+  </tbody>
+</table></div>
+<ul>
+  <li>The reload button on the top bar reads the definition again. Tabs stay after the app restarts and are read again when first shown.</li>
+  <li>If one section cannot be read (for example, missing privileges), its sub-tab shows an error icon and message; the other sections are still shown.</li>
+  <li>Names without a schema, and synonyms, are looked up in the same order as <a href="#definition"><kbd>Ctrl+Q</kbd></a>. When the table is found through a synonym, the synonym name is shown next to the title and in Table Info.</li>
+  <li>Views open too (columns, triggers, definition).</li>
+</ul>
+<figure>
+  <img src="img/37-table-definition.png" alt="Table definition tab for doc_orders: the Triggers sub-tab with the trigger list, linked columns and the selected trigger definition" width="1440" height="860">
+  <figcaption>Figure 14. The Triggers sub-tab of the table definition tab. Click a row to see its definition below.</figcaption>
+</figure>
+
 <h3 id="tx">Transactions (auto/manual commit)</h3>
 <p>Click <b>Tx</b> on the right side of the toolbar to switch the tab's mode. A manual-commit tab uses its own dedicated connection, separate from the connection pool. When it has changes, the tab shows <b>TX</b> and the toolbar shows <b>● Pending commit</b>. Finish with the <b>Commit</b> or <b>Rollback</b> button.</p>
 <figure>
   <img src="img/13-manual-commit.png" alt="Manual-commit tab: Commit and Rollback buttons and the pending-commit indicator" width="1190" height="140">
-  <figcaption>Figure 14. After running an UPDATE in manual-commit mode</figcaption>
+  <figcaption>Figure 15. After running an UPDATE in manual-commit mode</figcaption>
 </figure>
 <ul>
   <li>If you close a tab or switch connections while there are uncommitted changes, you are asked whether to roll back.</li>
@@ -598,7 +625,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <h3 id="split">Split editor</h3>
 <figure>
   <img src="img/16-split.png" alt="Editor split into three columns, with the right column split again top and bottom" width="1440" height="860">
-  <figcaption>Figure 15. Split editor. There is one result grid; it shows the result of the tab in the focused pane.</figcaption>
+  <figcaption>Figure 16. Split editor. There is one result grid; it shows the result of the tab in the focused pane.</figcaption>
 </figure>
 <ul>
   <li>Right-click a tab &gt; <b>Split right</b> / <b>Split down</b>: moves the tab into a new pane. If it was the only tab in its pane, an empty console tab is left behind. You can split as often as you like and drag the borders to resize the panes.</li>
@@ -610,11 +637,11 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <div class="grid2">
   <figure>
     <img src="img/17-tab-switcher.png" alt="Tab switcher list opened with Ctrl+E" width="1440" height="860">
-    <figcaption>Figure 16. Tab switcher (<kbd>Ctrl+E</kbd>)</figcaption>
+    <figcaption>Figure 17. Tab switcher (<kbd>Ctrl+E</kbd>)</figcaption>
   </figure>
   <figure>
     <img src="img/18-conn-switcher.png" alt="Connection switcher list opened with Ctrl+Shift+E" width="1440" height="860">
-    <figcaption>Figure 17. Connection switcher (<kbd>Ctrl+Shift+E</kbd>)</figcaption>
+    <figcaption>Figure 18. Connection switcher (<kbd>Ctrl+Shift+E</kbd>)</figcaption>
   </figure>
 </div>
 <ul>
@@ -658,7 +685,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <p>Running with <kbd>Ctrl+\</kbd> keeps the result you are viewing and puts the new result in a new result grid. The bottom panel gets tabs <b>Result 1</b>, <b>Result 2</b> and so on, each showing the table name and the number of rows received (<code>+</code> if there are more). <kbd>Ctrl+Enter</kbd> replaces the result grid you are viewing with the new result.</p>
 <figure>
   <img src="img/35-multi-results.png" alt="Bottom panel with tabs Result 1, Result 2 and Result 3. Result 2 is selected, and each tab shows the table name and row count" width="1440" height="860">
-  <figcaption>Figure 18. Multiple result grids. Three statements were run one after another with <kbd>Ctrl+\</kbd>, and Result 2 is shown.</figcaption>
+  <figcaption>Figure 19. Multiple result grids. Three statements were run one after another with <kbd>Ctrl+\</kbd>, and Result 2 is shown.</figcaption>
 </figure>
 <ul>
   <li>Click a tab to switch to that result. Cell edits, added and deleted rows, the selected cell and the scroll position are kept separately for each result. A result tab with unapplied changes is marked with <code>*</code>.</li>
@@ -675,7 +702,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 </ul>
 <figure>
   <img src="img/36-extra-connection.png" alt="Dialog asking whether to add a temporary connection: both available connections of PG-X are in use, with Cancel and Add connection buttons" width="1440" height="860">
-  <figcaption>Figure 19. Pressing <kbd>Ctrl+\</kbd> on a connection with a maximum pool size of 2 while two results hold cursors</figcaption>
+  <figcaption>Figure 20. Pressing <kbd>Ctrl+\</kbd> on a connection with a maximum pool size of 2 while two results hold cursors</figcaption>
 </figure>
 
 <h3 id="grid-edit">Editing and Apply</h3>
@@ -683,7 +710,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <p>The primary key is looked up in the schema cache first, and read directly from the database if it is not there (so the first run, before the cache is loaded, is editable too). Tables without a schema are looked up in the current schema (PostgreSQL search_path, the current MySQL database, the SQL Server default schema). For Oracle, the lookup order is the connected user's schema → that user's synonyms → public synonyms, so tables in other schemas used through a public synonym can be edited too. The generated SQL uses the name you wrote (the synonym).</p>
 <figure>
   <img src="img/06-grid-edit.png" alt="Edited cells highlighted in yellow, with a preview of the UPDATE statements in Apply SQL on the right" width="1440" height="860">
-  <figcaption>Figure 20. Two cells edited. Apply SQL on the right shows the statements that will run (Dry-Run).</figcaption>
+  <figcaption>Figure 21. Two cells edited. Apply SQL on the right shows the statements that will run (Dry-Run).</figcaption>
 </figure>
 <ul>
   <li>Edit a cell with a double-click, <kbd>Enter</kbd> or <kbd>F2</kbd>; enter NULL with <kbd>Ctrl+Alt+N</kbd>.</li>
@@ -697,17 +724,17 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 </ul>
 <figure>
   <img src="img/07-apply-modal.png" alt="Apply confirmation dialog with two UPDATE statements" width="1440" height="860">
-  <figcaption>Figure 21. Apply confirmation. On a production connection, it shows a warning and a "Confirm risk and apply" button.</figcaption>
+  <figcaption>Figure 22. Apply confirmation. On a production connection, it shows a warning and a "Confirm risk and apply" button.</figcaption>
 </figure>
 <figure>
   <img src="img/34-grid-duplicate.png" alt="Context menu of a cell range with 'Duplicate 2 rows (Ctrl+D)', the duplicated rows at the bottom, and the duplicate icon next to the trash can" width="1440" height="860">
-  <figcaption>Figure 22. Duplicating rows. The <b>+</b> rows at the bottom are the duplicates; the duplicate icon is next to the trash can on the toolbar.</figcaption>
+  <figcaption>Figure 23. Duplicating rows. The <b>+</b> rows at the bottom are the duplicates; the duplicate icon is next to the trash can on the toolbar.</figcaption>
 </figure>
 
 <h3 id="grid-copy">Copying and generating SQL</h3>
 <figure>
   <img src="img/09-grid-menu.png" alt="Cell context menu: copy, copy as INSERT/UPDATE/MERGE, copy as IN list, filters, edit cell, add and delete rows" width="1440" height="860">
-  <figcaption>Figure 23. Context menu of a cell range</figcaption>
+  <figcaption>Figure 24. Context menu of a cell range</figcaption>
 </figure>
 <ul>
   <li><b>Copy</b> (<kbd>Ctrl+C</kbd>) copies TSV; there are also <b>Copy with headers</b> and <b>Copy values</b>.</li>
@@ -719,21 +746,21 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <h3 id="export">Export</h3>
 <figure>
   <img src="img/10-export.png" alt="Export menu: CSV, TSV, JSON, Markdown, Excel, SQL statements" width="1440" height="860">
-  <figcaption>Figure 24. Export (icon on the right of the bottom panel)</figcaption>
+  <figcaption>Figure 25. Export (icon on the right of the bottom panel)</figcaption>
 </figure>
 <p>Saves as CSV, TSV, JSON, Markdown, Excel (.xlsx, generated on the server) or SQL statements (INSERT, UPDATE, MERGE). If some rows have not been loaded yet, a dialog asks whether to save only the rows loaded so far.</p>
 
 <h3 id="compare">Row compare</h3>
 <figure>
   <img src="img/11-compare.png" alt="Row compare window: column values of two rows side by side, with different values highlighted" width="1440" height="860">
-  <figcaption>Figure 25. Row compare. The first row is the baseline, and values that differ are highlighted.</figcaption>
+  <figcaption>Figure 26. Row compare. The first row is the baseline, and values that differ are highlighted.</figcaption>
 </figure>
 <p>Select rows with Ctrl/Shift+click on the row numbers and press <kbd>Ctrl+Shift+D</kbd> (or the compare button). The window offers a table or JSON view, "Different columns only", go to column (<kbd>Ctrl+O</kbd>), and copying or saving as Markdown. You can move and resize the window by dragging.</p>
 
 <h3 id="json">JSON View</h3>
 <figure>
   <img src="img/08-json-view.png" alt="JSON View: the selected row shown as JSON, with the JSONB meta value expanded" width="1440" height="860">
-  <figcaption>Figure 26. JSON View. The selected cell (meta, JSONB) is highlighted.</figcaption>
+  <figcaption>Figure 27. JSON View. The selected cell (meta, JSONB) is highlighted.</figcaption>
 </figure>
 <p>JSON View in the right panel shows the selected row as JSON, with JSON/JSONB values expanded. You can filter by a keyword or a <code>/regular expression/</code> and copy the result. Collapse and expand the panel with the arrow at its top right.</p>
 
@@ -741,7 +768,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <h2 id="multi">7. Multi-DB tabs</h2>
 <figure>
   <img src="img/12-multi-db.png" alt="Multi-DB tab: the same aggregate query run on three target databases and combined into one grid" width="1440" height="860">
-  <figcaption>Figure 27. Multi-DB tab. The CONNECTION column shows which database each row came from.</figcaption>
+  <figcaption>Figure 28. Multi-DB tab. The CONNECTION column shows which database each row came from.</figcaption>
 </figure>
 <ol>
   <li>Click the arrow next to <b>+</b> in the tab bar &gt; <b>Multi tab (run on several databases)</b>.</li>
@@ -754,7 +781,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <h2 id="safety">8. Safeguards</h2>
 <figure>
   <img src="img/14-prod-confirm.png" alt="Confirmation dialog before running a DELETE without WHERE on a production connection" width="1440" height="860">
-  <figcaption>Figure 28. A DELETE without WHERE on the production connection (prod-mssql). The Cancel button has the initial focus.</figcaption>
+  <figcaption>Figure 29. A DELETE without WHERE on the production connection (prod-mssql). The Cancel button has the initial focus.</figcaption>
 </figure>
 <ul>
   <li><b>Confirming changes on production</b>: any statement that is not a query (including WITH ... DELETE, SELECT INTO and SET; the same rule the server uses for read-only connections) shows the target environment and asks for confirmation before it runs.</li>
@@ -769,11 +796,11 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <div class="grid2">
   <figure>
     <img src="img/19-history.png" alt="Query history tab in the bottom panel" width="1440" height="860">
-    <figcaption>Figure 29. Query history tab</figcaption>
+    <figcaption>Figure 30. Query history tab</figcaption>
   </figure>
   <figure>
     <img src="img/20-history-palette.png" alt="Query history palette opened with Ctrl+Alt+H" width="1440" height="860">
-    <figcaption>Figure 30. Query history palette (<kbd>Ctrl+Alt+H</kbd>)</figcaption>
+    <figcaption>Figure 31. Query history palette (<kbd>Ctrl+Alt+H</kbd>)</figcaption>
   </figure>
 </div>
 <p>Executed statements are kept per connection in the server's data folder, up to the latest 1000 (with success or failure, time and row count). Search them by SQL text; double-click an entry, or press <kbd>Enter</kbd> in the palette, to insert it into the editor, or run it again on the current connection. "All connections" shows everything, and "Clear history" deletes it.</p>
@@ -782,7 +809,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <h2 id="cache">10. Schema cache</h2>
 <figure>
   <img src="img/21-schema-cache.png" alt="Schema cache window: number of tables, views, routines and columns per schema, and when each was refreshed" width="1440" height="860">
-  <figcaption>Figure 31. Schema cache window (the archive icon in the sidebar header). It also shows the number of sequences.</figcaption>
+  <figcaption>Figure 32. Schema cache window (the archive icon in the sidebar header). It also shows the number of sequences.</figcaption>
 </figure>
 <p>The cache holds tables, views, columns, primary keys, procedures and functions, synonyms (Oracle) and sequences (Oracle, PostgreSQL, SQL Server). A cache saved before sequences were supported is read again once, the first time it is used.</p>
 <p>The cache is used by the sidebar tree, column lookups, auto-completion, the syntax check, grid editing (key columns) and quick definition (<kbd>Ctrl+Q</kbd>). It never expires; it is refreshed automatically when you run DDL (CREATE, ALTER, DROP). For other changes, refresh a schema or object in this window or from the tree's context menu. If you set schemas to cache for the connection, only those schemas are cached.</p>
@@ -793,19 +820,19 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <div class="grid2">
   <figure>
     <img src="img/22-settings-editor.png" alt="Settings: Editor" width="1440" height="860">
-    <figcaption>Figure 32. Editor settings (the current version also shows the editor font and wheel zoom settings below)</figcaption>
+    <figcaption>Figure 33. Editor settings (the current version also shows the editor font and wheel zoom settings below)</figcaption>
   </figure>
   <figure>
     <img src="img/23-settings-exec.png" alt="Settings: Query execution" width="1440" height="860">
-    <figcaption>Figure 33. Query execution</figcaption>
+    <figcaption>Figure 34. Query execution</figcaption>
   </figure>
   <figure>
     <img src="img/24-settings-keymap.png" alt="Settings: Keymap" width="1440" height="860">
-    <figcaption>Figure 34. Keymap</figcaption>
+    <figcaption>Figure 35. Keymap</figcaption>
   </figure>
   <figure>
     <img src="img/25-settings-templates.png" alt="Settings: Live Templates" width="1440" height="860">
-    <figcaption>Figure 35. Live Templates</figcaption>
+    <figcaption>Figure 36. Live Templates</figcaption>
   </figure>
 </div>
 <div class="table-wrap"><table>
@@ -831,7 +858,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 </table></div>
 <figure>
   <img src="img/26-settings-storage.png" alt="Settings: Storage. A note that saving to files is off because the web build was started without --persist" width="1440" height="860">
-  <figcaption>Figure 36. Storage. In a web build started without <code>--persist</code>, it tells you that saving to files is off.</figcaption>
+  <figcaption>Figure 37. Storage. In a web build started without <code>--persist</code>, it tells you that saving to files is off.</figcaption>
 </figure>
 
 <!-- ============================================================ 12 -->
@@ -865,6 +892,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
     <tr><td>New console tab / close tab</td><td><kbd>Ctrl+Alt+N</kbd> / <kbd>Ctrl+F4</kbd> (alternative key <kbd>Ctrl+Alt+W</kbd>)</td><td><kbd>⌥⌘N</kbd> / <kbd>⌘W</kbd> (second key <kbd>⌥⌘W</kbd>)</td><td>⚙</td></tr>
     <tr><td>Quick definition (table, view, procedure, function, sequence, synonym or alias at the cursor)</td><td><kbd>Ctrl+Q</kbd></td><td><kbd>⌥Space</kbd></td><td>⚙</td></tr>
     <tr><td>Go to the alias or CTE definition (in the editor: the table name in the FROM clause / the inline view)</td><td><kbd>Ctrl</kbd>+click · <kbd>F12</kbd></td><td><kbd>⌘</kbd>+click · <kbd>F12</kbd></td><td></td></tr>
+    <tr><td>Open the table definition tab (in the editor: a table name in a FROM, JOIN, UPDATE or INTO position)</td><td><kbd>Ctrl</kbd>+click</td><td><kbd>⌘</kbd>+click</td><td></td></tr>
     <tr><td>Auto-completion</td><td><kbd>Ctrl+Space</kbd></td><td><kbd>⌥Esc</kbd> · <kbd>⌘I</kbd> (<kbd>⌃Space</kbd> switches the macOS input source)</td><td></td></tr>
     <tr><td>Redo in the editor</td><td><kbd>Ctrl+Shift+Z</kbd></td><td><kbd>⇧⌘Z</kbd></td><td></td></tr>
     <tr><td colspan="4"><b>Result grid</b> (when the grid has focus)</td></tr>
@@ -887,7 +915,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <h2 id="layout">13. Narrow screens</h2>
 <figure>
   <img src="img/28-narrow.png" alt="A 420px-wide window: the sidebar and right panel turn into collapsed bars" width="420" height="800" style="max-width:320px">
-  <figcaption>Figure 37. A 420px-wide window. The sidebar and the right panel become collapsed bars.</figcaption>
+  <figcaption>Figure 38. A 420px-wide window. The sidebar and the right panel become collapsed bars.</figcaption>
 </figure>
 <p>When the window is narrower than 900px, the right panel collapses and, when opened, appears over the editor. Narrower than 640px, the sidebar becomes a drawer that you open with the bar on the left. You can drag the panel borders to resize the panels.</p>
 
@@ -913,6 +941,10 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. Version history</h2>
 <p>What changed in each version. Each link in an entry jumps to the paragraph that describes the feature and highlights it. In the other direction, the version tag next to a feature (for example <a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a>) links here. Versions with <code>-rc</code> in the name are pre-releases.</p>
+<h3 id="next" class="ver-entry">Next version (unreleased)<span class="meta">In development</span></h3>
+<ul>
+  <li><a href="#table-definition">Table definition tab</a>: shows columns, constraints, indexes, triggers (with linked columns), referencing foreign keys, table info and DDL in sub-tabs. Open it by <a href="#table-def-click">Ctrl+clicking a table name</a> in the editor or from the <a href="#tree-table-def">sidebar context menu</a>.</li>
+</ul>
 <h3 id="v0.2.0-rc.6" class="ver-entry">v0.2.0-rc.6<span class="meta">2026-12-13</span></h3>
 <ul>
   <li><a href="#keys-mac-defaults">macOS default shortcuts</a>: keys that clashed with macOS or browser shortcuts changed (quick definition <kbd>⌘Q</kbd>, query compare <kbd>⌥⌘D</kbd>, extend selection <kbd>⌘W</kbd>, query history <kbd>⌥⌘H</kbd> and others). The shortcut table has a macOS column, and a <a href="#keys-fn">note on the fn key</a>.</li>

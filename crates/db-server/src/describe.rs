@@ -47,18 +47,18 @@ fn eq(a: &str, b: &str) -> bool {
 }
 
 /// 따옴표를 벗긴 이름. 따옴표가 없으면 Oracle 은 대문자로 저장되지만 캐시 비교는 대소문자를 무시하므로 그대로 둔다
-fn unquote(s: &str) -> String {
+pub(crate) fn unquote(s: &str) -> String {
     s.trim().trim_matches(|c| c == '"' || c == '`' || c == '[' || c == ']').to_string()
 }
 
-enum Found {
+pub(crate) enum Found {
     Table(CachedTable),
     Routine(CachedRoutine),
     Sequence(SequenceMeta),
 }
 
 /// 캐시에서 찾는다. 스키마를 주면 그 스키마에서만, 아니면 기본 스키마 → 나머지 순서
-fn find_in(schemas: &BTreeMap<String, SchemaEntry>, schema: Option<&str>, default_schema: Option<&str>, name: &str) -> Option<(String, Found)> {
+pub(crate) fn find_in(schemas: &BTreeMap<String, SchemaEntry>, schema: Option<&str>, default_schema: Option<&str>, name: &str) -> Option<(String, Found)> {
     let mut order: Vec<(&String, &SchemaEntry)> =
         schemas.iter().filter(|(k, e)| schema.is_none_or(|s| eq(k, s) || e.tables.first().is_some_and(|t| eq(&t.schema, s)))).collect();
     if let Some(d) = default_schema.filter(|_| schema.is_none()) {
@@ -85,7 +85,7 @@ fn find_in(schemas: &BTreeMap<String, SchemaEntry>, schema: Option<&str>, defaul
 }
 
 /// 시노님 (스키마를 주면 그 소유자의 것, 아니면 공용/기본 스키마 것 우선) → (OWNER.SYNONYM, 대상 스키마, 대상 이름)
-fn find_synonym(schemas: &BTreeMap<String, SchemaEntry>, schema: Option<&str>, default_schema: Option<&str>, name: &str) -> Option<(String, String, String)> {
+pub(crate) fn find_synonym(schemas: &BTreeMap<String, SchemaEntry>, schema: Option<&str>, default_schema: Option<&str>, name: &str) -> Option<(String, String, String)> {
     let all = schemas.values().flat_map(|e| e.synonyms.iter().flatten()).filter(|s| eq(&s.name, name));
     // 스키마를 생략했으면 접속 사용자의 개인 시노님과 공용 시노님만 그 이름으로 보인다 (다른 사용자의 개인 시노님 제외)
     let visible = |owner: &str| match schema {
@@ -147,7 +147,7 @@ fn routine_signature(schema: &str, r: &CachedRoutine) -> String {
     format!("{} {schema}.{}({}){ret}", if r.is_function { "FUNCTION" } else { "PROCEDURE" }, r.name, args.join(", "))
 }
 
-fn default_schema(kind: DatabaseKind, url: &str) -> Option<String> {
+pub(crate) fn default_schema(kind: DatabaseKind, url: &str) -> Option<String> {
     (kind == DatabaseKind::Oracle).then(|| db_drivers::oracle::parse_oracle_url(url).ok().map(|t| t.user.to_uppercase())).flatten()
 }
 

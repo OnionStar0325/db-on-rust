@@ -26,6 +26,7 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   ListOrdered,
+  TableProperties,
 } from 'lucide-react';
 import { ContextMenu, ContextMenuState, MenuItem } from './ContextMenu';
 import { ConnState, ConnectionProfile } from '../types';
@@ -44,6 +45,8 @@ interface SidebarProps {
   onTableDoubleClick: (tableName: string, conn?: ConnectionProfile) => void;
   /** 프로시저/함수 더블클릭: 정의를 새 탭에 연다 (conn: 그 루틴이 있는 접속) */
   onRoutineOpen: (r: { schema: string; name: string; is_function: boolean }, conn?: ConnectionProfile) => void;
+  /** 테이블/뷰 컨텍스트 메뉴 '테이블 정의 열기': 컬럼·제약조건·인덱스 등을 보여 주는 탭을 연다 */
+  onTableOpen: (ref: { schema: string; name: string }, conn?: ConnectionProfile) => void;
   onAddConnection: () => void;
   onEditConnection: (conn: ConnectionProfile) => void;
   /** 스키마 캐시가 바뀌면 증가 (트리 다시 읽기) */
@@ -325,6 +328,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectConnection,
   onTableDoubleClick,
   onRoutineOpen,
+  onTableOpen,
   onAddConnection,
   onEditConnection,
   reloadToken,
@@ -695,6 +699,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const tableMenu = (e: React.MouseEvent, tbl: TreeTable, id: string, ref: ObjRef) =>
     openMenu(e, `${tbl.is_view ? 'VIEW' : 'TABLE'} ${tbl.schema}.${tbl.name}`, [
       { label: t('ctx.quickQuery'), icon: Play, shortcut: t('ctx.doubleClick'), onSelect: () => onTableDoubleClick(tbl.name, conn) },
+      { label: t('tabledef.open'), icon: TableProperties, onSelect: () => onTableOpen({ schema: tbl.schema, name: tbl.name }, conn) },
       'separator',
       ...copyNameItems(tbl.schema, tbl.name),
       'separator',
