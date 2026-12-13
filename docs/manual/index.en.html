@@ -264,7 +264,7 @@
     <tr><td>Saves connections</td><td>Only with <code>--persist</code></td><td>Always</td></tr>
   </tbody>
 </table></div>
-<p id="app-version">The title bar shows the app version (for example <code>db-on-rust 0.2.0-rc.6</code>): the window title in the desktop app and the browser tab title in the web build.<a class="since" href="#v0.2.0-rc.4" title="Changed in v0.2.0-rc.4 (version history)">v0.2.0-rc.4</a></p>
+<p id="app-version">The title bar shows the app version (for example <code>db-on-rust 0.2.0-rc.7</code>): the window title in the desktop app and the browser tab title in the web build.<a class="since" href="#v0.2.0-rc.4" title="Changed in v0.2.0-rc.4 (version history)">v0.2.0-rc.4</a></p>
 
 <h3 id="download">Download<a class="since" href="#v0.2.0-rc.1" title="Changed in v0.2.0-rc.1 (version history)">v0.2.0-rc.1</a></h3>
 <p>Download the built executables from the <a id="releases-link" href="https://github.com/OnionStar0325/db-on-rust/releases/latest">Releases page of the GitHub repository</a>. For Windows and Linux, one archive contains both the web server (<code>db-server</code>) and the desktop app (<code>db-on-rust</code>). For macOS, the desktop app is published as a <code>.dmg</code> and the web server as a separate <code>.tar.gz</code>. Open the <code>.dmg</code> and drag <code>db-on-rust.app</code> into the Applications folder; it then starts without a Terminal window.</p>
@@ -462,7 +462,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
   <li><b>sequences</b> folder (Oracle, PostgreSQL, SQL Server): shows the schema's sequences and their last values. Hover over a sequence to see its increment, range, CACHE and CYCLE settings. Right-click to copy its name.</li>
   <li><b>Double-click</b>: on a table, opens a Quick Query (the top rows) in a new tab; on a procedure or function, opens its definition in a new tab.</li>
   <li><b>Right-click</b>: copy name, copy qualified name, refresh the cache of the selected objects, refresh everything, disconnect. Select several nodes with Ctrl/Shift+click to refresh them together.</li>
-  <li id="tree-table-def">Right-click a table or view &gt; <b>Open Table Definition</b>: opens the <a href="#table-definition">table definition tab</a> with columns, constraints, indexes, triggers, referencing foreign keys, table info and DDL.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
+  <li id="tree-table-def">Right-click a table or view &gt; <b>Open Table Definition</b>: opens the <a href="#table-definition">table definition tab</a> with columns, constraints, indexes, triggers, referencing foreign keys, table info and DDL.<a class="since" href="#v0.2.0-rc.7" title="Changed in v0.2.0-rc.7 (version history)">v0.2.0-rc.7</a></li>
 </ul>
 
 <!-- ============================================================ 5 -->
@@ -548,7 +548,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <ul>
   <li><b>Alias hover</b>: hover over a table alias (the <code>o</code> in <code>o.</code> or in <code>FROM doc_orders o</code>) to see the table it refers to; for an inline view alias, the subquery is shown. For a CTE name, its <code>WITH</code> clause definition is shown.</li>
   <li><b>Ctrl+click</b> (or <kbd>F12</kbd>): moves the cursor from an alias to the table name in the <code>FROM</code> or <code>JOIN</code> clause, or to the inline view. If several subqueries use the same alias, it goes to the innermost definition that encloses the position.</li>
-  <li id="table-def-click"><b>Ctrl+click</b> on a table name (<kbd>⌘</kbd>+click on macOS): click the table name itself (not an alias; a schema prefix such as <code>HR.EMP</code> is fine) in a <code>FROM</code>, <code>JOIN</code>, <code>UPDATE</code> or <code>INTO</code> position to open the <a href="#table-definition">table definition tab</a>. Hold <kbd>Ctrl</kbd> and hover to see the underline. Aliases and CTE names still go to their definitions as above.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
+  <li id="table-def-click"><b>Ctrl+click</b> on a table name (<kbd>⌘</kbd>+click on macOS): click the table name itself (not an alias; a schema prefix such as <code>HR.EMP</code> is fine) in a <code>FROM</code>, <code>JOIN</code>, <code>UPDATE</code> or <code>INTO</code> position to open the <a href="#table-definition">table definition tab</a>. Hold <kbd>Ctrl</kbd> and hover to see the underline. Aliases and CTE names still go to their definitions as above.<a class="since" href="#v0.2.0-rc.7" title="Changed in v0.2.0-rc.7 (version history)">v0.2.0-rc.7</a></li>
   <li><b><kbd>Ctrl+Q</kbd></b>: shows the definition of the object at the cursor in a popup. Change the shortcut in Settings &gt; Keymap (Quick definition).
     <ul>
       <li>Table: a <code>CREATE TABLE</code> built from the columns, types, NOT NULL and primary key</li>
@@ -576,7 +576,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
   <figcaption>Figure 13. <kbd>Ctrl+Q</kbd> on a view. It shows the view definition read from the database.</figcaption>
 </figure>
 
-<h3 id="table-definition">Table definition tab<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></h3>
+<h3 id="table-definition">Table definition tab<a class="since" href="#v0.2.0-rc.7" title="Changed in v0.2.0-rc.7 (version history)">v0.2.0-rc.7</a></h3>
 <p>An editor tab that shows the definition of a table (or view), split into sub-tabs. Open it by <a href="#table-def-click">Ctrl+clicking</a> a table name in the editor, or by right-clicking a table in the sidebar &gt; <a href="#tree-table-def"><b>Open Table Definition</b></a>. The tab is named after the table, and each table of a connection opens in one tab only (if the tab exists, it switches to it and reloads).</p>
 <div class="table-wrap"><table>
   <thead><tr><th>Sub-tab</th><th>Contents</th></tr></thead>
@@ -941,7 +941,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. Version history</h2>
 <p>What changed in each version. Each link in an entry jumps to the paragraph that describes the feature and highlights it. In the other direction, the version tag next to a feature (for example <a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a>) links here. Versions with <code>-rc</code> in the name are pre-releases.</p>
-<h3 id="next" class="ver-entry">Next version (unreleased)<span class="meta">In development</span></h3>
+<h3 id="v0.2.0-rc.7" class="ver-entry">v0.2.0-rc.7<span class="meta">2026-12-13</span></h3>
 <ul>
   <li><a href="#table-definition">Table definition tab</a>: shows columns, constraints, indexes, triggers (with linked columns), referencing foreign keys, table info and DDL in sub-tabs. Open it by <a href="#table-def-click">Ctrl+clicking a table name</a> in the editor or from the <a href="#tree-table-def">sidebar context menu</a>.</li>
 </ul>
