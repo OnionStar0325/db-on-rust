@@ -137,6 +137,25 @@ export const findAliases = (sql: string): AliasDef[] => {
       stack.push({ start: t.end, end: close !== undefined ? tokens[close].start : sql.length });
     }
   });
+  // 같은 괄호 범위 안의 UNION / INTERSECT / EXCEPT / MINUS 위치: 가지마다 FROM 이 따로다
+  // (`SELECT a.x FROM t1 a UNION ALL SELECT a.y FROM t2 a` 의 두 번째 a 는 t2)
+  const setOps = new Map<number, number[]>();
+  tokens.forEach((t, i) => {
+    if (['UNION', 'INTERSECT', 'EXCEPT', 'MINUS'].includes(upper(t))) {
+      const key = scopeOf[i].start;
+      setOps.set(key, [...(setOps.get(key) ?? []), t.start]);
+    }
+  });
+  /** i 번째 토큰이 속한 집합 연산 가지 (없으면 괄호 범위 그대로) */
+  const branchOf = (i: number): { start: number; end: number } => {
+    const scope = scopeOf[i];
+    const ops = setOps.get(scope.start);
+    if (!ops) return scope;
+    const pos = tokens[i].start;
+    const before = ops.filter((p) => p <= pos);
+    const after = ops.filter((p) => p > pos);
+    return { start: before.length ? before[before.length - 1] : scope.start, end: after.length ? after[0] : scope.end };
+  };
 
   /** i 위치의 테이블 참조를 읽고 다음 토큰 인덱스를 돌려준다 */
   const readRef = (i: number): number => {
@@ -180,7 +199,7 @@ export const findAliases = (sql: string): AliasDef[] => {
       aliasTok = tokens[next];
       next += 1;
     }
-    const scope = scopeOf[k];
+    const scope = branchOf(k);
     if (aliasTok) {
       defs.push({ alias: unquoteName(aliasTok.text), aliasStart: aliasTok.start, aliasEnd: aliasTok.end, target, scopeStart: scope.start, scopeEnd: scope.end });
     } else if (target.kind === 'table') {

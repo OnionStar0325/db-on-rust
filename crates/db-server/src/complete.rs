@@ -328,6 +328,50 @@ const VALUE_AFTER: &[&str] = &[
 ];
 
 /// sql 의 pos(입력 중인 단어의 시작, 문자 단위) 자리의 절 문맥
+/// 커서(pos)와 같은 괄호 단계에서 UNION/INTERSECT/EXCEPT/MINUS 로 나뉜 다른 쿼리의 범위 (문자 단위, [시작, 끝)).
+/// 가지마다 FROM 이 따로라 다른 가지의 테이블·별칭은 이 자리에서 보이지 않는다
+fn other_set_branches(chars: &[char], pos: usize) -> Vec<(usize, usize)> {
+    let toks = lex(chars);
+    let mut stack: Vec<usize> = Vec::new();
+    for (i, t) in toks.iter().enumerate() {
+        if t.start >= pos {
+            break;
+        }
+        match t.tok {
+            Tok::Punct('(') => stack.push(i),
+            Tok::Punct(')') => {
+                stack.pop();
+            }
+            _ => {}
+        }
+    }
+    let open = stack.last().copied();
+    let lo = open.map(|o| toks[o].start + 1).unwrap_or(0);
+    let mut hi = chars.len();
+    let mut ops: Vec<usize> = Vec::new();
+    let mut depth = 0usize;
+    for t in toks.iter().skip(open.map(|o| o + 1).unwrap_or(0)) {
+        match &t.tok {
+            Tok::Punct('(') => depth += 1,
+            Tok::Punct(')') => {
+                if depth == 0 {
+                    hi = t.start;
+                    break;
+                }
+                depth -= 1;
+            }
+            Tok::Word(w) if depth == 0 && matches!(w.as_str(), "union" | "intersect" | "except" | "minus") => ops.push(t.start),
+            _ => {}
+        }
+    }
+    let bounds: Vec<usize> = std::iter::once(lo).chain(ops).chain(std::iter::once(hi)).collect();
+    bounds
+        .windows(2)
+        .map(|w| (w[0], w[1]))
+        .filter(|&(s, e)| !(pos >= s && (pos < e || (e == hi && pos <= e))))
+        .collect()
+}
+
 fn analyze_clause(chars: &[char], pos: usize) -> ClauseInfo {
     let toks = lex(chars);
     // 커서를 감싸는 괄호 (닫히지 않은 가장 안쪽 `(`)
@@ -533,7 +577,7 @@ fn next_keywords(kind: DatabaseKind, clause: Clause) -> Vec<&'static str> {
 // ---------------------------------------------------------------- 인라인 뷰
 
 /// FROM/JOIN 의 인라인 뷰 `( SELECT ... ) [AS] 별칭` 하나: 별칭(없을 수 있음)과 SELECT 목록에서 읽은 컬럼
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone)]
 struct InlineView {
     /// 괄호 범위 [start, end] (문자 위치)
     start: usize,
@@ -544,6 +588,140 @@ struct InlineView {
     columns: Vec<(String, String)>,
     /// `*` / `t.*` 가 펼칠 안쪽 SQL (안쪽 FROM 의 테이블 컬럼으로 채운다)
     star_sql: Option<String>,
+    /// FROM 에서 참조한 CTE (설명에 `CTE` 로 보인다)
+    cte: bool,
+}
+
+/// `WITH 이름 [(컬럼, ...)] AS ( SELECT ... )` 하나
+#[derive(Debug, PartialEq)]
+struct Cte {
+    name: String,
+    /// 본문 괄호 범위 [start, end] (문자 위치)
+    start: usize,
+    end: usize,
+    /// 컬럼 목록이 있으면 그 이름, 없으면 첫 SELECT 의 목록 (UNION 이면 첫 SELECT 의 이름이 CTE 의 컬럼 이름이다)
+    columns: Vec<(String, String)>,
+    star_sql: Option<String>,
+}
+
+fn tok_word(toks: &[Lexed], i: usize) -> Option<&str> {
+    match toks.get(i).map(|t| &t.tok) {
+        Some(Tok::Word(w)) => Some(w.as_str()),
+        _ => None,
+    }
+}
+
+/// 괄호 짝: 여는 괄호 토큰 인덱스 → 닫는 괄호 토큰 인덱스
+fn paren_pairs(toks: &[Lexed]) -> Vec<Option<usize>> {
+    let mut close_of = vec![None; toks.len()];
+    let mut stack = Vec::new();
+    for (i, t) in toks.iter().enumerate() {
+        match t.tok {
+            Tok::Punct('(') => stack.push(i),
+            Tok::Punct(')') => {
+                if let Some(o) = stack.pop() {
+                    close_of[o] = Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    close_of
+}
+
+/// `( SELECT ...` 의 SELECT 목록 (open: 여는 괄호 토큰, end: 닫는 괄호 토큰): 괄호 단계 0 의 항목을 FROM(또는 끝)까지 쉼표로 나눈다.
+/// 반환: (이름, 원문 삽입 문자열) 목록과 `*` 를 펼칠 안쪽 SQL
+fn select_list(chars: &[char], toks: &[Lexed], open: usize, end: usize) -> (Vec<(String, String)>, Option<String>) {
+    let word = |i: usize| tok_word(toks, i);
+    let mut items: Vec<Vec<usize>> = vec![Vec::new()];
+    let mut depth = 0usize;
+    let mut j = open + 2;
+    // DISTINCT / ALL / TOP n
+    while matches!(word(j), Some("distinct" | "all")) {
+        j += 1;
+    }
+    if word(j) == Some("top") {
+        j += 2;
+    }
+    while j < end {
+        match toks[j].tok {
+            Tok::Punct('(') => depth += 1,
+            Tok::Punct(')') => depth = depth.saturating_sub(1),
+            Tok::Word(ref w) if depth == 0 && w == "from" => break,
+            Tok::Punct(',') if depth == 0 => {
+                items.push(Vec::new());
+                j += 1;
+                continue;
+            }
+            _ => {}
+        }
+        if depth == 0 || matches!(toks[j].tok, Tok::Punct('(')) {
+            items.last_mut().unwrap().push(j);
+        }
+        j += 1;
+    }
+    let mut columns = Vec::new();
+    let mut star = false;
+    for item in items.iter().filter(|x| !x.is_empty()) {
+        let last = *item.last().unwrap();
+        match &toks[last].tok {
+            Tok::Punct('*') => star = true,
+            Tok::Word(_) => columns.push((ident_text(chars, toks[last].start), ident_source(chars, toks[last].start))),
+            _ => {}
+        }
+    }
+    let star_sql = star.then(|| {
+        let from = toks[open].start + 1;
+        let to = toks.get(end).map(|t| t.start).unwrap_or(chars.len());
+        chars[from..to].iter().collect::<String>()
+    });
+    (columns, star_sql)
+}
+
+/// 문장의 CTE 정의들 (`WITH a AS (...), b (x, y) AS (...)`)
+fn ctes(sql: &str) -> Vec<Cte> {
+    let chars: Vec<char> = sql.chars().collect();
+    let toks = lex(&chars);
+    let close_of = paren_pairs(&toks);
+    let word = |i: usize| tok_word(&toks, i);
+    let mut out = Vec::new();
+    for (i, t) in toks.iter().enumerate() {
+        if t.tok != Tok::Punct('(') || word(i + 1) != Some("select") {
+            continue;
+        }
+        // `AS [NOT] [MATERIALIZED] (`
+        let mut k = i.checked_sub(1);
+        if k.is_some_and(|k| word(k) == Some("materialized")) {
+            k = k.and_then(|k| k.checked_sub(1));
+            if k.is_some_and(|k| word(k) == Some("not")) {
+                k = k.and_then(|k| k.checked_sub(1));
+            }
+        }
+        let Some(as_at) = k.filter(|&k| word(k) == Some("as")) else { continue };
+        let Some(mut n) = as_at.checked_sub(1) else { continue };
+        // 컬럼 목록 `이름 (a, b) AS`
+        let mut listed: Vec<(String, String)> = Vec::new();
+        if toks[n].tok == Tok::Punct(')') {
+            let Some(open) = (0..n).rev().find(|&o| close_of[o] == Some(n)) else { continue };
+            listed = (open + 1..n).filter(|&x| matches!(toks[x].tok, Tok::Word(_))).map(|x| (ident_text(&chars, toks[x].start), ident_source(&chars, toks[x].start))).collect();
+            let Some(before) = open.checked_sub(1) else { continue };
+            n = before;
+        }
+        if word(n).is_none() {
+            continue;
+        }
+        // 이름 앞: WITH / RECURSIVE / 앞 CTE 뒤의 쉼표
+        let head_ok = n.checked_sub(1).is_some_and(|b| matches!(word(b), Some("with" | "recursive")) || toks[b].tok == Tok::Punct(','));
+        if !head_ok {
+            continue;
+        }
+        let end = close_of[i].unwrap_or(toks.len());
+        let (columns, star_sql) = select_list(&chars, &toks, i, end);
+        let range_end = toks.get(end).map(|t| t.start).unwrap_or(chars.len());
+        let columns = if listed.is_empty() { columns } else { listed };
+        out.push(Cte { name: ident_text(&chars, toks[n].start), start: t.start, end: range_end, columns, star_sql });
+    }
+    out
 }
 
 /// pos(문자 위치)에서 시작하는 이름의 원문 (따옴표 이름은 따옴표를 벗김)
@@ -576,24 +754,8 @@ fn ident_source(chars: &[char], pos: usize) -> String {
 fn inline_views(sql: &str) -> Vec<InlineView> {
     let chars: Vec<char> = sql.chars().collect();
     let toks = lex(&chars);
-    let word = |i: usize| match toks.get(i).map(|t| &t.tok) {
-        Some(Tok::Word(w)) => Some(w.as_str()),
-        _ => None,
-    };
-    // 괄호 짝
-    let mut close_of = vec![None; toks.len()];
-    let mut stack = Vec::new();
-    for (i, t) in toks.iter().enumerate() {
-        match t.tok {
-            Tok::Punct('(') => stack.push(i),
-            Tok::Punct(')') => {
-                if let Some(o) = stack.pop() {
-                    close_of[o] = Some(i);
-                }
-            }
-            _ => {}
-        }
-    }
+    let word = |i: usize| tok_word(&toks, i);
+    let close_of = paren_pairs(&toks);
     let mut out = Vec::new();
     for (i, t) in toks.iter().enumerate() {
         if t.tok != Tok::Punct('(') || word(i + 1) != Some("select") {
@@ -616,52 +778,9 @@ fn inline_views(sql: &str) -> Vec<InlineView> {
         let alias = word(k)
             .filter(|w| !NOT_ALIAS.contains(w) && *w != "as")
             .map(|_| ident_text(&chars, toks[k].start));
-
-        // SELECT 목록: 안쪽 괄호 단계 0 의 토큰을 FROM(또는 끝)까지, 쉼표로 나눈다
-        let mut items: Vec<Vec<usize>> = vec![Vec::new()];
-        let mut depth = 0usize;
-        let mut j = i + 2;
-        // DISTINCT / ALL / TOP n
-        while matches!(word(j), Some("distinct" | "all")) {
-            j += 1;
-        }
-        if word(j) == Some("top") {
-            j += 2;
-        }
-        while j < end {
-            match toks[j].tok {
-                Tok::Punct('(') => depth += 1,
-                Tok::Punct(')') => depth = depth.saturating_sub(1),
-                Tok::Word(ref w) if depth == 0 && w == "from" => break,
-                Tok::Punct(',') if depth == 0 => {
-                    items.push(Vec::new());
-                    j += 1;
-                    continue;
-                }
-                _ => {}
-            }
-            if depth == 0 || matches!(toks[j].tok, Tok::Punct('(')) {
-                items.last_mut().unwrap().push(j);
-            }
-            j += 1;
-        }
-        let mut columns = Vec::new();
-        let mut star = false;
-        for item in items.iter().filter(|x| !x.is_empty()) {
-            let last = *item.last().unwrap();
-            match &toks[last].tok {
-                Tok::Punct('*') => star = true,
-                Tok::Word(_) => columns.push((ident_text(&chars, toks[last].start), ident_source(&chars, toks[last].start))),
-                _ => {}
-            }
-        }
-        let star_sql = star.then(|| {
-            let from = toks[i].start + 1;
-            let to = toks.get(end).map(|t| t.start).unwrap_or(chars.len());
-            chars[from..to].iter().collect::<String>()
-        });
+        let (columns, star_sql) = select_list(&chars, &toks, i, end);
         let range_end = toks.get(end).map(|t| t.start).unwrap_or(chars.len());
-        out.push(InlineView { start: t.start, end: range_end, alias, columns, star_sql });
+        out.push(InlineView { start: t.start, end: range_end, alias, columns, star_sql, cte: false });
     }
     out
 }
@@ -928,27 +1047,118 @@ impl<'a> Context<'a> {
 pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Suggestion> {
     let cur = analyze_cursor(sql, offset);
     let chars: Vec<char> = sql.chars().collect();
+    let pos0 = offset.min(chars.len()).saturating_sub(cur.prefix.chars().count());
     // 인라인 뷰: 커서가 그 안에 있지 않으면 안쪽 FROM 의 테이블은 이 자리에서 참조할 수 없다 (안쪽을 지우고 참조 테이블을 읽는다).
     // 커서를 감싼 인라인 뷰 자신의 SELECT 목록도 제안하지 않는다
-    let views: Vec<InlineView> = inline_views(sql);
-    let outside: Vec<&InlineView> = views.iter().filter(|v| !(offset > v.start && offset <= v.end)).collect();
-    let refs = {
-        let mut masked = chars.clone();
-        for v in &outside {
-            for c in masked.iter_mut().take(v.end).skip(v.start + 1) {
-                if *c != '\n' {
-                    *c = ' ';
-                }
+    let all_views: Vec<InlineView> = inline_views(sql);
+    // CTE: 커서가 본문 안에 있지 않은 CTE 의 본문도 인라인 뷰처럼 지운다 (그 안의 테이블·인라인 뷰는 이 자리에서 보이지 않는다)
+    let all_ctes = ctes(sql);
+    let inside = |start: usize, end: usize| offset > start && offset <= end;
+    let other_ctes: Vec<&Cte> = all_ctes.iter().filter(|c| !inside(c.start, c.end)).collect();
+    // `SELECT a.x FROM t1 a UNION ALL SELECT a.| FROM t2 a`: 커서가 없는 집합 연산 가지의 FROM 은 보지 않는다
+    let other_branches = other_set_branches(&chars, pos0);
+    // `( SELECT ... )` 괄호 (여는 괄호, 닫는 괄호 문자 위치, 벽 여부). 벽 = CTE 본문 또는 FROM 의 인라인 뷰 (LATERAL/APPLY 제외):
+    // 그 안에서는 바깥 쿼리의 FROM 이 보이지 않는다. WHERE / SELECT 목록의 서브쿼리(상관 서브쿼리)는 바깥 FROM 이 보인다
+    let groups: Vec<(usize, usize, bool)> = {
+        let toks = lex(&chars);
+        let close_of = paren_pairs(&toks);
+        let mut out = Vec::new();
+        for (i, t) in toks.iter().enumerate() {
+            if t.tok != Tok::Punct('(') || tok_word(&toks, i + 1) != Some("select") {
+                continue;
+            }
+            let end = close_of[i].and_then(|e| toks.get(e)).map(|e| e.start).unwrap_or(chars.len());
+            let prev = i.checked_sub(1).and_then(|p| tok_word(&toks, p));
+            let lateral = matches!(prev, Some("lateral" | "apply"));
+            let derived = matches!(prev, Some("from" | "join"))
+                || (i > 0 && toks[i - 1].tok == Tok::Punct(',') && analyze_clause(&chars, t.start).clause == Clause::From);
+            let cte = all_ctes.iter().any(|c| c.start == t.start);
+            out.push((t.start, end, cte || (derived && !lateral)));
+        }
+        out
+    };
+    // 커서를 감싼 쿼리 단계 (안쪽부터, 각 [시작, 끝)). 벽에서 멈추고, 벽이 없으면 문장 전체가 마지막
+    let levels: Vec<(usize, usize)> = {
+        let mut containing: Vec<&(usize, usize, bool)> = groups.iter().filter(|g| inside(g.0, g.1)).collect();
+        containing.sort_by_key(|g| std::cmp::Reverse(g.0));
+        let mut out = Vec::new();
+        let mut walled = false;
+        for g in containing {
+            out.push((g.0 + 1, g.1));
+            if g.2 {
+                walled = true;
+                break;
             }
         }
-        extract_refs(&masked.iter().collect::<String>())
+        if !walled {
+            out.push((0, chars.len()));
+        }
+        out
     };
-    let views = outside;
+    // 커서가 없는 서브쿼리·인라인 뷰·CTE 본문은 안쪽을 지운다 (괄호와 인라인 뷰 별칭은 남긴다)
+    let hidden: Vec<(usize, usize)> = groups
+        .iter()
+        .filter(|g| !inside(g.0, g.1))
+        .map(|g| (g.0 + 1, g.1))
+        .chain(other_branches.iter().copied())
+        .collect();
+    let hidden_mask: Vec<bool> = {
+        let mut m = vec![false; chars.len()];
+        for &(s, e) in &hidden {
+            for x in m.iter_mut().take(e).skip(s) {
+                *x = true;
+            }
+        }
+        m
+    };
+    let hidden_at = |p: usize| hidden_mask.get(p).copied().unwrap_or(false);
+    // 범위 [lo, hi) 에서 보이는 (테이블 참조, CTE 참조, 인라인 뷰·CTE 뷰)
+    let scan = |(lo, hi): (usize, usize)| -> (Vec<TableRef>, Vec<TableRef>, Vec<InlineView>) {
+        let masked: String = chars
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| if c != '\n' && (i < lo || i >= hi || hidden_at(i)) { ' ' } else { c })
+            .collect();
+        let (cte_refs, table_refs): (Vec<TableRef>, Vec<TableRef>) =
+            extract_refs(&masked).into_iter().partition(|r| r.schema.is_none() && other_ctes.iter().any(|c| eq(&c.name, &r.table)));
+        let mut views: Vec<InlineView> = all_views
+            .iter()
+            .filter(|v| !inside(v.start, v.end) && v.start >= lo && v.start < hi && !hidden_at(v.start))
+            .cloned()
+            .collect();
+        views.extend(cte_refs.iter().filter_map(|r| {
+            let c = other_ctes.iter().find(|c| eq(&c.name, &r.table))?;
+            Some(InlineView {
+                start: c.start,
+                end: c.end,
+                alias: Some(r.alias.clone().unwrap_or_else(|| c.name.clone())),
+                columns: c.columns.clone(),
+                star_sql: c.star_sql.clone(),
+                cte: true,
+            })
+        }));
+        (table_refs, cte_refs, views)
+    };
+    let region = *levels.last().unwrap_or(&(0, chars.len()));
+    let (refs, cte_refs, region_views) = scan(region);
+    let views: Vec<&InlineView> = region_views.iter().collect();
+    // `별칭.`: 안쪽 쿼리의 같은 별칭이 먼저다 (상관 서브쿼리 안의 `e.` 는 바깥의 e 가 아니라 서브쿼리의 e)
+    let qualifier_scan = cur.qualifier.as_deref().and_then(|q| {
+        levels.iter().map(|&l| scan(l)).find(|(rs, _, vs)| {
+            vs.iter().any(|v| v.alias.as_deref().is_some_and(|a| eq(a, q)))
+                || rs.iter().any(|r| r.alias.as_deref().map(|a| eq(a, q)).unwrap_or(false) || (r.alias.is_none() && eq(&r.table, q)))
+        })
+    });
+    let (qrefs, qviews): (&[TableRef], Vec<&InlineView>) = match &qualifier_scan {
+        Some((rs, _, vs)) => (rs, vs.iter().collect()),
+        None => (&refs, views.clone()),
+    };
     let info = analyze_clause(&chars, offset.min(chars.len()).saturating_sub(cur.prefix.chars().count()));
     // 인라인 뷰의 컬럼 (별칭 또는 컬럼 이름, `*` 는 안쪽 FROM 의 테이블 컬럼)
     // (이름, 삽입 문자열, 설명)
     let view_columns = |v: &InlineView| -> Vec<(String, String, String)> {
-        let label = v.alias.as_ref().map(|a| format!("{a} (inline view)")).unwrap_or_else(|| "inline view".to_string());
+        let kind = if v.cte { "CTE" } else { "inline view" };
+        let label = v.alias.as_ref().map(|a| format!("{a} ({kind})")).unwrap_or_else(|| kind.to_string());
         let mut cols: Vec<(String, String, String)> = v.columns.iter().map(|(n, src)| (n.clone(), src.clone(), label.clone())).collect();
         if let Some(inner) = &v.star_sql {
             for r in extract_refs(inner) {
@@ -993,7 +1203,7 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
         }
     };
 
-    let view_for_qualifier = cur.qualifier.as_deref().and_then(|q| views.iter().copied().find(|v| v.alias.as_deref().is_some_and(|a| eq(a, q))));
+    let view_for_qualifier = cur.qualifier.as_deref().and_then(|q| qviews.iter().copied().find(|v| v.alias.as_deref().is_some_and(|a| eq(a, q))));
     if let Some(v) = view_for_qualifier {
         // 인라인 뷰 별칭 `v.`: 그 뷰의 SELECT 목록
         for (name, insert, view) in view_columns(v) {
@@ -1004,7 +1214,7 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
     } else if let Some(q) = &cur.qualifier {
         // 1) 별칭 또는 참조된 테이블명
         let mut matched: Vec<(&str, &CachedTable)> = Vec::new();
-        for r in refs.iter().filter(|r| r.alias.as_deref().map(|a| eq(a, q)).unwrap_or(false) || (r.alias.is_none() && eq(&r.table, q))) {
+        for r in qrefs.iter().filter(|r| r.alias.as_deref().map(|a| eq(a, q)).unwrap_or(false) || (r.alias.is_none() && eq(&r.table, q))) {
             matched.extend(ctx.find_tables(r.schema.as_deref(), &r.table));
         }
         // 2) 상위 한정자가 있으면 schema.table.
@@ -1077,6 +1287,21 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
         for s in ctx.synonym_items(&cur.prefix, 0) {
             push(s, &mut out);
         }
+        // 이 문장의 CTE 이름 (커서가 본문 안에 있는 CTE 자신은 빼고)
+        for c in &other_ctes {
+            if let Some(m) = matches_prefix(&c.name, &cur.prefix) {
+                push(
+                    Suggestion {
+                        label: c.name.clone(),
+                        kind: CompletionKind::Table,
+                        detail: Some("CTE".to_string()),
+                        insert_text: Some(c.name.clone()),
+                        sort: format!("0{m}{}", c.name.to_lowercase()),
+                    },
+                    &mut out,
+                );
+            }
+        }
         // 스키마 이름 (선택하면 `SCHEMA.` 를 넣고 이어서 테이블 제안)
         if ctx.schemas.len() > 1 || ctx.default_schema.is_none() {
             for schema in ctx.schemas.keys() {
@@ -1129,7 +1354,7 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
 
         // 별칭 (예: `e` → `e.`)
         if columns_here && clause != Clause::Set {
-            for r in &refs {
+            for r in refs.iter().chain(cte_refs.iter()) {
                 if let Some(a) = &r.alias {
                     if let Some(m) = matches_prefix(a, &cur.prefix) {
                         push(
@@ -1467,6 +1692,34 @@ mod tests {
     }
 
     #[test]
+    fn union_branches_use_their_own_alias() {
+        let r = run("SELECT e.emp_id FROM sample_emp e UNION ALL SELECT e.| FROM sample_dept e");
+        assert_eq!(labels(&r), vec!["DEPT_ID", "DEPT_NAME"]);
+        let r = run("SELECT e.| FROM sample_emp e UNION ALL SELECT e.dept_id FROM sample_dept e");
+        assert_eq!(labels(&r), vec!["DEPT_ID", "EMP_ID", "EMP_NAME"]);
+        let r = run("SELECT x.k FROM (SELECT e.emp_id k FROM sample_emp e UNION SELECT e.| FROM sample_dept e) x");
+        assert_eq!(labels(&r), vec!["DEPT_ID", "DEPT_NAME"]);
+    }
+
+    #[test]
+    fn nested_scopes_see_only_their_own_from() {
+        // 바깥 FROM: sample_dept d, 인라인 뷰 v. 상관 서브쿼리에서는 안쪽의 같은 별칭(d = sample_emp)이 먼저
+        let q = "SELECT d.dept_name FROM sample_dept d, (SELECT e.emp_id, e.dept_id FROM sample_emp e WHERE e.@) v WHERE EXISTS (SELECT 1 FROM sample_emp d WHERE d.#)";
+        let run_at = |a: &str, b: &str| run(&q.replace('@', a).replace('#', b));
+        // 인라인 뷰 안: 바깥의 d, v 는 보이지 않는다
+        assert_eq!(labels(&run_at("|", "emp_id")), vec!["DEPT_ID", "EMP_ID", "EMP_NAME"]);
+        assert!(labels(&run(&q.replace("e.@", "d.|").replace('#', "emp_id"))).is_empty());
+        // 상관 서브쿼리 안의 d. 는 서브쿼리의 sample_emp
+        assert_eq!(labels(&run_at("emp_id", "|")), vec!["DEPT_ID", "EMP_ID", "EMP_NAME"]);
+        // CTE 본문 안: 바깥 FROM 의 테이블 컬럼이 섞이지 않는다
+        let r = run("WITH c AS (SELECT | FROM sample_emp) SELECT * FROM c, sample_dept x");
+        assert!(!labels(&r).contains(&"DEPT_NAME"), "{:?}", labels(&r));
+        // 바깥 WHERE 에서는 EXISTS 서브쿼리 안의 테이블이 보이지 않는다
+        let r = run("SELECT * FROM sample_dept d WHERE | AND EXISTS (SELECT 1 FROM sample_emp e)");
+        assert!(!labels(&r).contains(&"EMP_NAME"), "{:?}", labels(&r));
+    }
+
+    #[test]
     fn columns_by_table_name_and_join_alias() {
         let r = run("SELECT sample_dept.| FROM sample_dept");
         assert_eq!(labels(&r), vec!["DEPT_ID", "DEPT_NAME"]);
@@ -1654,6 +1907,30 @@ mod tests {
         // 커서가 인라인 뷰 안이면 안쪽 FROM 테이블의 컬럼 (바깥에서는 안쪽 테이블 컬럼이 나오지 않는다)
         assert_eq!(columns(&run("select * from (select | from sample_dept) v")), vec!["DEPT_ID", "DEPT_NAME"]);
         assert!(columns(&run("select * from (select dept_id x from sample_dept) v where |")) == vec!["x"]);
+    }
+
+    #[test]
+    fn cte_columns_are_suggested() {
+        // UNION 으로 묶은 CTE: 첫 SELECT 의 이름이 컬럼 (안쪽 테이블 컬럼은 바깥에서 보이지 않는다)
+        let cte = "WITH u AS (SELECT e.emp_id AS c1, NVL(e.emp_name, 'x') c2 FROM sample_emp e UNION ALL SELECT d.dept_id, d.dept_name FROM sample_dept d) ";
+        assert_eq!(columns(&run(&format!("{cte}SELECT | FROM u"))), vec!["c1", "c2"]);
+        assert_eq!(columns(&run(&format!("{cte}SELECT u.| FROM u"))), vec!["c1", "c2"]);
+        assert_eq!(columns(&run(&format!("{cte}SELECT x.| FROM u x"))), vec!["c1", "c2"]);
+        let r = run(&format!("{cte}SELECT x.c1 FROM u x WHERE c|"));
+        assert_eq!(r.iter().find(|s| s.label == "c2").and_then(|s| s.detail.as_deref()), Some("x (CTE)"));
+        // 실제 테이블과 섞인 조인: 테이블 컬럼과 CTE 컬럼 모두
+        let joined = run(&format!("{cte}SELECT * FROM u JOIN sample_dept d ON d.dept_id = u.c1 WHERE |"));
+        let r = columns(&joined);
+        assert!(r.contains(&"c1") && r.contains(&"DEPT_NAME") && !r.contains(&"EMP_NAME"), "{r:?}");
+        // 컬럼 목록 `u (a, b)`, 앞 CTE 를 쓰는 CTE, 같은 이름의 실제 테이블보다 CTE 가 먼저
+        assert_eq!(columns(&run("WITH u (a, b) AS (SELECT emp_id, emp_name FROM sample_emp) SELECT u.| FROM u")), vec!["a", "b"]);
+        assert_eq!(columns(&run(&format!("{cte}, v AS (SELECT c1 AS k FROM u) SELECT v.| FROM v"))), vec!["k"]);
+        assert_eq!(columns(&run("WITH sample_dept AS (SELECT 1 AS z FROM dual) SELECT sample_dept.| FROM sample_dept")), vec!["z"]);
+        // 커서가 CTE 본문 안이면 그 안의 테이블 컬럼, 앞 CTE 의 컬럼
+        assert_eq!(columns(&run("WITH u AS (SELECT | FROM sample_dept) SELECT * FROM u")), vec!["DEPT_ID", "DEPT_NAME"]);
+        assert_eq!(columns(&run(&format!("{cte}, v AS (SELECT u.| FROM u) SELECT * FROM v"))), vec!["c1", "c2"]);
+        // FROM 자리에서 CTE 이름 제안
+        assert!(labels(&run(&format!("{cte}SELECT * FROM |"))).contains(&"u"));
     }
 
     #[test]

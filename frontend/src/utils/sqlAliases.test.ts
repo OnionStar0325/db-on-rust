@@ -43,6 +43,20 @@ describe('findAliases / resolveAlias', () => {
     expect(resolveAlias(sql, 'b', at(sql, 'JOIN b'))!.target.text).toBe('(SELECT 1 FROM dual)');
   });
 
+  it('each UNION branch has its own aliases', () => {
+    const sql = 'select a.col1, a.col2\n  from tbl_a a\nunion all\nselect a.b_col1, a.b_col2\n  from tbl_b a order by 1';
+    expect(resolveAlias(sql, 'a', at(sql, 'a.col1'))!.target.text).toBe('tbl_a');
+    expect(resolveAlias(sql, 'a', at(sql, 'a.b_col1'))!.target.text).toBe('tbl_b');
+    // 괄호 안의 UNION 도 가지별로, 바깥 별칭은 그대로
+    const sub = 'SELECT x.k FROM (SELECT a.c FROM t1 a MINUS SELECT a.d FROM t2 a) x';
+    expect(resolveAlias(sub, 'a', at(sub, 'a.c'))!.target.text).toBe('t1');
+    expect(resolveAlias(sub, 'a', at(sub, 'a.d'))!.target.text).toBe('t2');
+    expect(resolveAlias(sub, 'x', at(sub, 'x.k'))!.target.kind).toBe('subquery');
+    // CTE 는 모든 가지에서 보인다
+    const cte = 'WITH w AS (SELECT 1 c FROM dual) SELECT w.c FROM w UNION SELECT v.c FROM w v';
+    expect(resolveAlias(cte, 'v', at(cte, 'v.c'))!.cte).toBe(true);
+  });
+
   it('UPDATE / DELETE / INSERT / MERGE targets and keywords are not aliases', () => {
     expect(resolveAlias('UPDATE emp e SET e.x = 1', 'e', 20)!.target.text).toBe('emp');
     expect(resolveAlias('DELETE FROM emp WHERE emp.id = 1', 'emp', 25)!.target.text).toBe('emp');

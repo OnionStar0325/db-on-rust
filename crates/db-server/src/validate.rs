@@ -461,6 +461,9 @@ impl Visitor for HintIdents<'_> {
     }
 }
 
+/// 소스 위치 (줄, 열)
+type Pos = (u64, u64);
+
 fn span_key(id: &Ident) -> (u64, u64) {
     (id.span.start.line, id.span.start.column)
 }
@@ -474,6 +477,8 @@ struct Frame {
     scope: Vec<(String, Option<String>)>,
     /// 인라인 뷰/테이블 함수 등 컬럼을 알 수 없는 소스가 있는지
     unresolved: bool,
+    /// 별칭 없이 쓴, 컬럼을 알 수 없는 소스가 있는지 (어떤 한정자가 그 소스를 가리킬지 모른다)
+    opaque: bool,
 }
 
 struct Collector {
@@ -492,6 +497,15 @@ struct Collector {
     function_names: HashSet<(u64, u64)>,
     /// 식별자와 그 식별자가 나온 쿼리
     idents: Vec<(Vec<Ident>, usize)>,
+    /// 집합 연산(UNION 등) 쿼리의 가지: 쿼리 frame -> (가지 시작 위치, 가지 frame).
+    /// 가지마다 FROM 범위가 따로라 같은 별칭을 다른 테이블에 써도 섞이지 않는다
+    branches: HashMap<usize, Vec<(Pos, usize)>>,
+    /// 집합 연산 쿼리의 ORDER BY 식별자 위치 -> 쿼리 frame (마지막 가지가 아니라 결과 전체를 가리킨다)
+    order_idents: HashMap<(u64, u64), usize>,
+    /// 바깥 쿼리의 FROM 이 보이지 않는 쿼리(CTE 본문, LATERAL/APPLY 가 아닌 인라인 뷰)의 본문 시작 위치
+    isolated: HashSet<(u64, u64)>,
+    /// CROSS/OUTER APPLY 의 인라인 뷰 본문 시작 위치 (바깥 FROM 이 보인다)
+    applied: HashSet<(u64, u64)>,
 }
 
 impl Default for Collector {
@@ -505,13 +519,27 @@ impl Default for Collector {
             tables: Vec::new(),
             function_names: HashSet::new(),
             idents: Vec::new(),
+            branches: HashMap::new(),
+            order_idents: HashMap::new(),
+            isolated: HashSet::new(),
+            applied: HashSet::new(),
         }
     }
 }
 
 impl Collector {
-    fn frame(&mut self) -> &mut Frame {
-        let i = *self.stack.last().unwrap_or(&0);
+    /// 위치 pos 가 속한 지금 쿼리의 범위 (집합 연산이면 그 위치의 가지)
+    fn current(&self, pos: Option<(u64, u64)>) -> usize {
+        let q = *self.stack.last().unwrap_or(&0);
+        if let Some(f) = pos.and_then(|p| self.order_idents.get(&p)) {
+            return *f;
+        }
+        let (Some(pos), Some(branches)) = (pos.filter(|p| p.0 > 0), self.branches.get(&q)) else { return q };
+        branches.iter().rev().find(|(start, _)| *start <= pos).map(|(_, f)| *f).unwrap_or(q)
+    }
+
+    fn frame_at(&mut self, pos: Option<(u64, u64)>) -> &mut Frame {
+        let i = self.current(pos);
         &mut self.frames[i]
     }
 
@@ -538,13 +566,48 @@ impl Visitor for Collector {
         if let Some(with) = &query.with {
             for cte in &with.cte_tables {
                 self.ctes.insert(cte.alias.name.value.to_lowercase());
+                // CTE 본문에서는 바깥 쿼리의 FROM 이 보이지 않는다
+                if let Some(p) = body_start(&cte.query.body) {
+                    self.isolated.insert(p);
+                }
             }
         }
         collect_aliases(&query.body, &mut self.select_aliases);
-        // 서브쿼리·인라인 뷰마다 별칭 범위를 따로 둔다 (같은 별칭을 안팎에서 써도 섞이지 않게)
-        let parent = self.stack.last().copied();
+        collect_applied(&query.body, &mut self.applied);
+        // 서브쿼리·인라인 뷰마다 별칭 범위를 따로 둔다 (같은 별칭을 안팎에서 써도 섞이지 않게).
+        // 상관 서브쿼리는 바깥 범위도 보지만, CTE 본문과 인라인 뷰는 바깥 FROM 을 보지 않는다
+        let start = body_start(&query.body);
+        let parent = if start.is_some_and(|p| p.0 > 0 && self.isolated.contains(&p) && !self.applied.contains(&p)) {
+            None
+        } else {
+            Some(self.current(start))
+        };
         self.frames.push(Frame { parent, ..Frame::default() });
-        self.stack.push(self.frames.len() - 1);
+        let q = self.frames.len() - 1;
+        self.stack.push(q);
+        // UNION / INTERSECT / EXCEPT: SELECT 가지마다 범위를 따로 둔다
+        // (`SELECT a.x FROM t1 a UNION ALL SELECT a.y FROM t2 a` 의 두 번째 a 는 t2)
+        if matches!(*query.body, SetExpr::SetOperation { .. }) {
+            let mut starts = Vec::new();
+            leaf_starts(&query.body, &mut starts);
+            let mut branches = Vec::new();
+            for (start, select) in starts {
+                let f = if select {
+                    self.frames.push(Frame { parent: Some(q), ..Frame::default() });
+                    self.frames.len() - 1
+                } else {
+                    q
+                };
+                branches.push((start, f));
+            }
+            branches.sort_by_key(|(s, _)| *s);
+            self.branches.insert(q, branches);
+            if let Some(order_by) = &query.order_by {
+                let mut ids = HashSet::new();
+                let _ = order_by.visit(&mut HintIdents(&mut ids));
+                self.order_idents.extend(ids.into_iter().map(|p| (p, q)));
+            }
+        }
         ControlFlow::Continue(())
     }
 
@@ -579,6 +642,7 @@ impl Visitor for Collector {
                 };
                 let function = args.as_ref().is_some_and(|a| a.args.is_empty() || !a.args.iter().all(is_hint));
                 if let Some(id) = last_ident(name) {
+                    let pos = Some(span_key(id));
                     let table = id.value.to_lowercase();
                     let key = alias
                         .as_ref()
@@ -591,17 +655,20 @@ impl Visitor for Collector {
                         if function {
                             self.function_names.insert(span_key(id));
                         }
-                        let frame = self.frame();
+                        let frame = self.frame_at(pos);
                         frame.unresolved = true;
                         frame.scope.push((key, None));
                     } else {
-                        self.frame().scope.push((key, Some(table)));
+                        self.frame_at(pos).scope.push((key, Some(table)));
                     }
                 }
             }
             other => {
-                let frame = self.frame();
-                frame.unresolved = true;
+                if let TableFactor::Derived { lateral: false, subquery, .. } = other {
+                    if let Some(p) = body_start(&subquery.body) {
+                        self.isolated.insert(p);
+                    }
+                }
                 // 인라인 뷰·테이블 함수의 별칭은 범위에 등록한다 (a.col 의 컬럼은 검사하지 않음)
                 let alias = match other {
                     TableFactor::Derived { alias, .. }
@@ -612,6 +679,9 @@ impl Visitor for Collector {
                     | TableFactor::NestedJoin { alias, .. } => alias.as_ref(),
                     _ => None,
                 };
+                let frame = self.frame_at(alias.map(|a| span_key(&a.name)));
+                frame.unresolved = true;
+                frame.opaque |= alias.is_none();
                 if let Some(a) = alias {
                     frame.scope.push((a.name.value.to_lowercase(), None));
                 }
@@ -626,13 +696,72 @@ impl Visitor for Collector {
     }
 
     fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
-        let f = *self.stack.last().unwrap_or(&0);
         match expr {
-            Expr::Identifier(id) => self.idents.push((vec![id.clone()], f)),
-            Expr::CompoundIdentifier(ids) => self.idents.push((ids.clone(), f)),
+            Expr::Identifier(id) => self.idents.push((vec![id.clone()], self.current(Some(span_key(id))))),
+            Expr::CompoundIdentifier(ids) => {
+                let f = self.current(ids.first().map(span_key));
+                self.idents.push((ids.clone(), f))
+            }
             _ => {}
         }
         ControlFlow::Continue(())
+    }
+}
+
+/// 이 쿼리 단계의 CROSS/OUTER APPLY 인라인 뷰 본문 시작 위치
+fn collect_applied(body: &SetExpr, out: &mut HashSet<(u64, u64)>) {
+    match body {
+        SetExpr::Select(sel) => {
+            for twj in &sel.from {
+                for j in &twj.joins {
+                    if matches!(j.join_operator, sqlparser::ast::JoinOperator::CrossApply | sqlparser::ast::JoinOperator::OuterApply) {
+                        if let TableFactor::Derived { subquery, .. } = &j.relation {
+                            if let Some(p) = body_start(&subquery.body) {
+                                out.insert(p);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        SetExpr::SetOperation { left, right, .. } => {
+            collect_applied(left, out);
+            collect_applied(right, out);
+        }
+        _ => {}
+    }
+}
+
+/// 쿼리 본문이 시작하는 위치 (첫 SELECT 키워드)
+fn body_start(body: &SetExpr) -> Option<(u64, u64)> {
+    match body {
+        SetExpr::Select(s) => {
+            let p = s.select_token.0.span.start;
+            Some((p.line, p.column))
+        }
+        SetExpr::Query(q) => body_start(&q.body),
+        SetExpr::SetOperation { left, .. } => body_start(left),
+        _ => None,
+    }
+}
+
+/// 집합 연산의 가지 시작 위치. true 면 SELECT 가지(자기 FROM 범위를 가짐), false 면 괄호 쿼리 등
+fn leaf_starts(body: &SetExpr, out: &mut Vec<((u64, u64), bool)>) {
+    match body {
+        SetExpr::SetOperation { left, right, .. } => {
+            leaf_starts(left, out);
+            leaf_starts(right, out);
+        }
+        SetExpr::Select(_) => {
+            if let Some(p) = body_start(body).filter(|p| p.0 > 0) {
+                out.push((p, true));
+            }
+        }
+        other => {
+            if let Some(p) = body_start(other).filter(|p| p.0 > 0) {
+                out.push((p, false));
+            }
+        }
     }
 }
 
@@ -709,6 +838,7 @@ fn check_schema(statements: &[Statement], schema: &Schema, kind: DatabaseKind) -
         for (ids, frame) in &c.idents {
             let chain = c.chain(*frame);
             let unresolved = chain.iter().any(|&f| c.frames[f].unresolved);
+            let opaque = chain.iter().any(|&f| c.frames[f].opaque);
             let known_scope: Vec<&(String, Option<String>)> =
                 chain.iter().flat_map(|&f| c.frames[f].scope.iter()).filter(|(_, t)| t.is_some()).collect();
             let Some(last) = ids.last() else { continue };
@@ -743,8 +873,9 @@ fn check_schema(statements: &[Statement], schema: &Schema, kind: DatabaseKind) -
                 let qual = ids[0].value.to_lowercase();
                 // 가장 안쪽 쿼리의 같은 별칭이 먼저다
                 let Some((_, table)) = chain.iter().find_map(|&f| c.frames[f].scope.iter().find(|(k, _)| *k == qual)) else {
-                    // 정의되지 않은 별칭/테이블 한정자 (컬럼을 모르는 소스가 있으면 건너뜀)
-                    if !unresolved && !c.ctes.contains(&qual) {
+                    // 정의되지 않은 별칭/테이블 한정자. 인라인 뷰·CTE 는 별칭으로 범위에 있으므로,
+                    // 별칭 없는 소스가 있을 때와 시퀀스(`seq.NEXTVAL`)만 건너뛴다
+                    if !opaque && !c.ctes.contains(&qual) && !matches!(lname.as_str(), "nextval" | "currval") {
                         if let Some(m) = marker_for(&ids[0], format!("Unknown table or alias '{}'", ids[0].value)) {
                             markers.push(m);
                         }
@@ -1043,5 +1174,53 @@ mod cte_name_tests {
         assert!(check(&format!("{cte} SELECT s.c1 FROM sales s WHERE s.c2 > 0")).is_empty());
         // 스키마를 붙인 이름은 실제 테이블이다
         assert_eq!(check(&format!("{cte} SELECT t.c1 FROM hr.sales t")), ["Unknown column 'c1' in table 'sales'"]);
+    }
+
+    #[test]
+    fn union_branches_have_their_own_aliases() {
+        let mut s = Schema::new();
+        s.insert("tbl_a".into(), ["col1", "col2"].iter().map(|c| c.to_string()).collect());
+        s.insert("tbl_b".into(), ["b_col1", "b_col2"].iter().map(|c| c.to_string()).collect());
+        s.insert("tbl_c".into(), ["c1"].iter().map(|c| c.to_string()).collect());
+        let check = |sql: &str| validate(sql, DatabaseKind::Oracle, Some(&s)).into_iter().map(|m| m.message).collect::<Vec<_>>();
+        let u = "select a.col1, a.col2
+  from tbl_a a
+union all
+select a.b_col1, a.b_col2
+  from tbl_b a";
+        assert!(check(u).is_empty(), "{:?}", check(u));
+        // 세 가지, 조건절, 별칭 없는 컬럼, 상관 서브쿼리도 자기 가지의 테이블로 본다
+        assert!(check("SELECT a.col1 FROM tbl_a a WHERE a.col2 = 1 UNION SELECT a.b_col1 FROM tbl_b a WHERE b_col2 = 2 UNION SELECT a.c1 FROM tbl_c a WHERE EXISTS (SELECT 1 FROM tbl_a x WHERE x.col1 = a.c1)").is_empty());
+        // ORDER BY 는 첫 SELECT 의 이름
+        assert!(check("SELECT a.col1 FROM tbl_a a UNION ALL SELECT a.b_col1 FROM tbl_b a ORDER BY col1").is_empty());
+        // 틀린 컬럼은 그 가지의 테이블로 알린다
+        assert_eq!(check("SELECT a.col1 FROM tbl_a a UNION ALL SELECT a.col1 FROM tbl_b a"), ["Unknown column 'col1' in table 'tbl_b'"]);
+        assert_eq!(check("SELECT a.b_col1 FROM tbl_a a UNION ALL SELECT a.b_col1 FROM tbl_b a"), ["Unknown column 'b_col1' in table 'tbl_a'"]);
+        // 괄호로 묶은 가지, CTE 본문의 UNION
+        assert!(check("(SELECT a.col1 FROM tbl_a a) UNION (SELECT a.b_col1 FROM tbl_b a)").is_empty());
+        assert!(check("WITH w AS (SELECT a.col1 k FROM tbl_a a UNION ALL SELECT a.b_col1 FROM tbl_b a) SELECT w.k FROM w").is_empty());
+    }
+
+    #[test]
+    fn cte_and_inline_view_bodies_do_not_see_the_outer_from() {
+        let mut s = Schema::new();
+        s.insert("emp".into(), ["emp_id", "dept_id", "sal"].iter().map(|c| c.to_string()).collect());
+        s.insert("dept".into(), ["dept_id", "dept_name"].iter().map(|c| c.to_string()).collect());
+        let check = |kind: DatabaseKind, sql: &str| validate(sql, kind, Some(&s)).into_iter().map(|m| m.message).collect::<Vec<_>>();
+        let ora = |sql: &str| check(DatabaseKind::Oracle, sql);
+        // 바깥 FROM 의 별칭(v, d)은 CTE 본문·인라인 뷰 안에서 보이지 않는다
+        assert_eq!(ora("WITH c AS (SELECT e.emp_id FROM emp e WHERE v.x = 1) SELECT * FROM c, (SELECT 1 x FROM dual) v"), ["Unknown table or alias 'v'"]);
+        assert_eq!(ora("SELECT d.dept_id FROM dept d, (SELECT e.sal FROM emp e WHERE e.dept_id = d.dept_id) v"), ["Unknown table or alias 'd'"]);
+        // 인라인 뷰가 있어도 안쪽 범위의 별칭은 바깥에서 보이지 않는다
+        assert_eq!(ora("SELECT x.sal FROM (SELECT x.sal FROM emp x) v"), ["Unknown table or alias 'x'"]);
+        // 인라인 뷰 안에서는 바깥에 인라인 뷰가 있어도 접두어 없는 컬럼을 검사한다
+        assert_eq!(ora("SELECT v.sal FROM (SELECT sal, zz FROM emp) v, (SELECT 1 k FROM dual) w"), ["Unknown column 'zz'"]);
+        // 상관 서브쿼리(WHERE, SELECT 목록)는 바깥 별칭이 보인다. 안쪽의 같은 별칭이 먼저다
+        assert!(ora("SELECT d.dept_name, (SELECT MAX(e.sal) FROM emp e WHERE e.dept_id = d.dept_id) m FROM dept d, (SELECT 1 k FROM dual) v WHERE EXISTS (SELECT 1 FROM emp d WHERE d.sal > 0)").is_empty());
+        // LATERAL / CROSS APPLY 는 바깥(왼쪽) 별칭이 보인다
+        assert!(check(DatabaseKind::Postgres, "SELECT d.dept_id, x.sal FROM dept d CROSS JOIN LATERAL (SELECT e.sal FROM emp e WHERE e.dept_id = d.dept_id) x").is_empty());
+        assert!(check(DatabaseKind::Mssql, "SELECT d.dept_id, x.sal FROM dept d CROSS APPLY (SELECT e.sal FROM emp e WHERE e.dept_id = d.dept_id) x").is_empty());
+        // 시퀀스는 별칭이 아니다
+        assert!(ora("SELECT seq_a.NEXTVAL, e.sal FROM emp e").is_empty());
     }
 }

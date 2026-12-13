@@ -113,9 +113,14 @@
   }
   .print-btn:hover { filter: brightness(1.1); }
   .print-only { display: none; }
-  /* Save as PDF (print): hide the table of contents and buttons, keep the dark colors (force background printing) */
+  /* Save as PDF (print): hide the table of contents and buttons, print light colors on white (code/table backgrounds and environment dots are forced) */
   @media print {
     @page { size: A4; margin: 12mm; }
+    :root {
+      --bg: #ffffff; --panel: #f3f4f6; --hover: #e8e9ec;
+      --border: #d4d6da; --border-strong: #b5b8bf;
+      --text: #1e1f22; --muted: #5a5f68;
+    }
     html, body { background: var(--bg); -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     body { font-size: 11.5pt; }
     .layout { display: block; }
@@ -129,6 +134,8 @@
     .table-wrap { overflow: visible; }
     .grid2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     a { text-decoration: none; }
+    /* The gold variable color is unreadable on white; print it darker */
+    span[style*="#D5B778"] { color: #7a5f1a !important; }
   }
   /* Version tag on a changed feature (links to the version history) */
   a.since {
@@ -503,6 +510,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
   </li>
   <li><b>Frequently chosen items first</b>: every item you choose from the suggestions gains weight for that connection (the number of times chosen, halved every 30 days), and appears higher within its category (columns, tables and so on) next time. The order of categories by context (columns → tables → keywords) does not change. The weights are saved with the schema cache and deleted along with it.</li>
   <li>The suggestion list widens to up to 50% of the editor width so that long column names and types fit. If you resize it by dragging its edge, the new size is kept.</li>
+  <li id="complete-cte"><b>CTEs (<code>WITH</code>)</b>: the columns of a CTE are suggested through its name or alias in <code>FROM</code>. The columns are the list written as in <code>WITH u (a, b) AS</code>, or else the column names (aliases) of the first <code>SELECT</code>; a CTE built with <code>UNION</code> also uses the names of the first <code>SELECT</code>. Tables inside a CTE body are not suggested in the outer query, and CTE names are suggested after <code>FROM</code>. A name without a schema that matches a CTE is treated as the CTE, even if a table has the same name.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
   <li><b>Sequences</b>: in column positions (the SELECT list, VALUES and so on), sequence names are suggested along with their increment. They are not suggested after <code>FROM</code>. For Oracle, <code>NEXTVAL</code> / <code>CURRVAL</code> are suggested after <code>sequence.</code>.</li>
   <li><b>Live Templates</b>: type an abbreviation and press <kbd>Tab</kbd> to expand it into a statement (for example <code>sel</code>, <code>ins</code>, <code>ij</code>). Edit them in Settings.</li>
   <li>When you stop typing, the server checks the syntax and the schema (missing tables and columns) and draws red wavy underlines. <code>DUAL</code> is not reported as a missing table for Oracle and MySQL. Sequence DDL that the syntax checker does not support (<code>ALTER SEQUENCE</code>, <code>CREATE SEQUENCE</code>, including Oracle options such as <code>NOCACHE</code>) is not reported as an error, and the statements before and after it are still checked.</li>
@@ -944,6 +952,13 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. Version history</h2>
 <p>What changed in each version. Each link in an entry jumps to the paragraph that describes the feature and highlights it. In the other direction, the version tag next to a feature (for example <a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a>) links here. Versions with <code>-rc</code> in the name are pre-releases.</p>
+<h3 id="next" class="ver-entry">Next version (unreleased)<span class="meta">In development</span></h3>
+<ul>
+  <li><a href="#complete-cte">CTE column completion</a>: suggests the columns of CTEs used in <code>FROM</code> (including CTEs built with <code>UNION</code>) and CTE names.</li>
+  <li>When the <code>SELECT</code>s joined by <code>UNION</code>, <code>MINUS</code> and the like use the same alias, SQL check, autocomplete and alias navigation use each one's own <code>FROM</code> table. Before, they checked against the first <code>SELECT</code>'s table.</li>
+  <li>SQL check and autocomplete separate query scopes correctly. Inside CTE bodies and inline views the outer <code>FROM</code> aliases are not visible, and correlated subqueries use their own alias of the same name first. An alias from another scope is reported as <code>Unknown table or alias</code> even when the query has inline views. <code>LATERAL</code> and <code>CROSS APPLY</code> still see the outer aliases.</li>
+  <li><b>Save as PDF</b> prints light colors on a white background. The screen keeps the dark theme.</li>
+</ul>
 <h3 id="v0.2.0-rc.8" class="ver-entry">v0.2.0-rc.8<span class="meta">2026-12-13</span></h3>
 <ul>
   <li><a href="#table-def-loading">The table definition tab opens at once</a> and shows that it is loading. Opening the same table through a synonym or without a schema leads to one tab.</li>

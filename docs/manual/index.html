@@ -114,9 +114,14 @@
   }
   .print-btn:hover { filter: brightness(1.1); }
   .print-only { display: none; }
-  /* PDF 저장(인쇄): 목차·버튼을 숨기고 화면과 같은 다크 색을 그대로 찍는다 (배경색 인쇄 강제) */
+  /* PDF 저장(인쇄): 목차·버튼을 숨기고 흰 배경의 밝은 색으로 찍는다 (코드·표 배경과 환경 색 점은 인쇄 강제) */
   @media print {
     @page { size: A4; margin: 12mm; }
+    :root {
+      --bg: #ffffff; --panel: #f3f4f6; --hover: #e8e9ec;
+      --border: #d4d6da; --border-strong: #b5b8bf;
+      --text: #1e1f22; --muted: #5a5f68;
+    }
     html, body { background: var(--bg); -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     body { font-size: 11.5pt; }
     .layout { display: block; }
@@ -130,6 +135,8 @@
     .table-wrap { overflow: visible; }
     .grid2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     a { text-decoration: none; }
+    /* 변수 색(금색)은 흰 바탕에서 안 보여 어둡게 찍는다 */
+    span[style*="#D5B778"] { color: #7a5f1a !important; }
   }
   /* 변경점 표시: 그 기능이 바뀐 버전 (버전 기록으로 가는 링크) */
   a.since {
@@ -503,6 +510,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
   </li>
   <li><b>자주 고른 항목 우선</b>: 자동 완성에서 고른 항목은 접속마다 가중치(고른 횟수, 30일마다 절반으로 감소)가 쌓여 다음 추천 시 같은 분류(컬럼·테이블 등) 안에서 위쪽에 먼저 표시됩니다. 문맥 순서(컬럼 → 테이블 → 키워드)는 바뀌지 않습니다. 가중치는 스키마 캐시와 함께 저장되고 캐시를 삭제하면 함께 지워집니다.</li>
   <li>추천 창은 긴 컬럼명과 타입이 보이도록 에디터 폭의 50%까지 넓어집니다. 창 가장자리를 끌어 바꾼 크기는 그대로 유지됩니다.</li>
+  <li id="complete-cte"><b>CTE(<code>WITH</code>)</b>: <code>FROM</code>에 쓴 CTE 이름이나 그 별칭으로 CTE의 컬럼을 추천합니다. 컬럼은 <code>WITH u (a, b) AS</code>처럼 적은 컬럼 목록, 없으면 첫 <code>SELECT</code>의 컬럼 이름(별칭)입니다. <code>UNION</code>으로 묶은 CTE도 첫 <code>SELECT</code>의 이름을 씁니다. CTE 본문 안의 테이블은 바깥 쿼리에서 추천하지 않고, <code>FROM</code> 뒤에서는 CTE 이름도 추천합니다. 같은 이름의 테이블이 있어도 스키마 없이 쓴 이름은 CTE로 봅니다.<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></li>
   <li><b>시퀀스</b>: 컬럼 자리(SELECT 목록, VALUES 등)에서 시퀀스 이름을 추천하고 증가값을 함께 보여 줍니다. <code>FROM</code> 뒤에서는 추천하지 않습니다. Oracle은 <code>시퀀스.</code> 뒤에 <code>NEXTVAL</code> / <code>CURRVAL</code>을 추천합니다.</li>
   <li><b>Live Templates</b>: 약어를 입력하고 <kbd>Tab</kbd>을 누르면 문장으로 펼칩니다 (예: <code>sel</code>, <code>ins</code>, <code>ij</code>). 설정에서 편집합니다.</li>
   <li>입력이 멈추면 서버가 구문과 스키마(없는 테이블·컬럼)를 검사해 빨간색 물결선을 긋습니다. Oracle·MySQL의 <code>DUAL</code>은 없는 테이블로 표시하지 않습니다. 구문 검사기가 지원하지 않는 시퀀스 DDL(<code>ALTER SEQUENCE</code>, <code>CREATE SEQUENCE</code>, Oracle의 <code>NOCACHE</code> 같은 옵션 포함)은 오류로 표시하지 않고, 그 앞뒤 문장은 그대로 검사합니다.</li>
@@ -944,6 +952,13 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. 버전 기록</h2>
 <p>버전마다 바뀐 내용입니다. 항목의 링크를 누르면 그 기능을 설명한 문단으로 가고, 그 문단이 표시됩니다. 거꾸로 본문에서 기능 옆의 버전 표시(예: <a class="since" href="#v0.2.0-rc.3" title="v0.2.0-rc.3에서 바뀐 내용 (버전 기록)">v0.2.0-rc.3</a>)를 누르면 여기로 옵니다. 버전 이름에 <code>-rc</code>가 붙은 것은 시험판입니다.</p>
+<h3 id="next" class="ver-entry">다음 버전 (출시 전)<span class="meta">개발 중</span></h3>
+<ul>
+  <li><a href="#complete-cte">CTE 컬럼 자동 완성</a>: <code>FROM</code>에 쓴 CTE(<code>UNION</code>으로 묶은 것 포함)의 컬럼과 CTE 이름을 추천합니다.</li>
+  <li><code>UNION</code>·<code>MINUS</code> 등으로 묶은 각 <code>SELECT</code>가 같은 별칭을 써도 자기 <code>FROM</code>의 테이블로 SQL 검사·자동 완성·별칭 이동을 합니다. 전에는 첫 번째 <code>SELECT</code>의 테이블로 잘못 검사했습니다.</li>
+  <li>SQL 검사와 자동 완성이 쿼리 범위를 정확히 나눕니다. CTE 본문과 인라인 뷰 안에서는 바깥 <code>FROM</code>의 별칭이 보이지 않고, 상관 서브쿼리에서는 안쪽의 같은 별칭을 먼저 씁니다. 다른 범위의 별칭은 인라인 뷰가 있어도 <code>Unknown table or alias</code>로 표시합니다. <code>LATERAL</code>·<code>CROSS APPLY</code>는 바깥 별칭을 그대로 씁니다.</li>
+  <li><b>PDF로 저장</b>하면 흰 배경의 밝은 색으로 찍습니다. 화면은 그대로 다크 테마입니다.</li>
+</ul>
 <h3 id="v0.2.0-rc.8" class="ver-entry">v0.2.0-rc.8<span class="meta">2026-12-13</span></h3>
 <ul>
   <li><a href="#table-def-loading">테이블 정의 탭을 바로 열고</a> 읽는 중을 표시합니다. 시노님이나 스키마를 생략한 이름으로 열어도 같은 테이블은 탭 하나로 모입니다.</li>
