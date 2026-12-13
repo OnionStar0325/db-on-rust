@@ -1,7 +1,7 @@
 {
   "name": "db-on-rust-ui",
   "private": true,
-  "version": "0.2.0-rc.7",
+  "version": "0.2.0-rc.8",
   "type": "module",
   "scripts": {
     "dev": "vite",
