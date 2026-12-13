@@ -734,6 +734,7 @@ export const ko = {
   'tabledef.sectionFailed': '이 항목을 읽지 못했습니다: {error}',
   'tabledef.ddlGenerated': 'DB 가 DDL 을 주지 않아 카탈로그로 만든 DDL 입니다',
   'tabledef.open': '테이블 정의 열기',
+  'tabledef.ddlNoPrivilege': '다른 소유자의 오브젝트라 DBMS_METADATA 권한(SELECT_CATALOG_ROLE)이 없어 원 소유자의 카탈로그로 만든 DDL 입니다',
   'tabledef.tab.columns': '컬럼',
   'tabledef.tab.constraints': '제약조건',
   'tabledef.tab.indexes': '인덱스',

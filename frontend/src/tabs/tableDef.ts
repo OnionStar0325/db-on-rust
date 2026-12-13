@@ -63,6 +63,8 @@ export interface TableDefinition {
   referenced_by: DefReference[];
   ddl: string | null;
   ddl_generated: boolean;
+  /** DB 가 주는 DDL 을 쓰지 못한 까닭: no_privilege (Oracle 다른 소유자의 오브젝트) */
+  ddl_note?: string | null;
   /** 항목별 오류 (info, columns, constraints, indexes, triggers, referenced_by, ddl) */
   errors: Record<string, string>;
   error: string | null;
@@ -70,19 +72,23 @@ export interface TableDefinition {
 
 /** 테이블 정의 탭 ID → 마지막으로 읽은 정의 (탭을 다시 볼 때 바로 보여 준다. 저장하지 않는다) */
 const cache = new Map<string, TableDefinition>();
-const listeners = new Set<(tabId: string) => void>();
+/** reload: 정의를 바꾼 것이 아니라 다시 읽어 달라는 요청 */
+const listeners = new Set<(tabId: string, reload: boolean) => void>();
 
 export const getTableDef = (tabId: string) => cache.get(tabId);
 
 /** 탭의 정의를 바꾸고 그 탭을 보여 주는 화면에 알린다 */
 export const putTableDef = (tabId: string, def: TableDefinition) => {
   cache.set(tabId, def);
-  listeners.forEach((l) => l(tabId));
+  listeners.forEach((l) => l(tabId, false));
 };
+
+/** 탭을 보여 주는 화면에 다시 읽기를 요청한다 (이미 열린 테이블을 다시 열 때) */
+export const reloadTableDef = (tabId: string) => listeners.forEach((l) => l(tabId, true));
 
 export const dropTableDef = (tabId: string) => cache.delete(tabId);
 
-export const onTableDef = (l: (tabId: string) => void) => {
+export const onTableDef = (l: (tabId: string, reload: boolean) => void) => {
   listeners.add(l);
   return () => {
     listeners.delete(l);

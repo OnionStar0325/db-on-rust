@@ -719,6 +719,7 @@ export const en: Record<MessageKey, string> = {
   'tabledef.sectionFailed': 'Could not read this section: {error}',
   'tabledef.ddlGenerated': 'The database gave no DDL; this DDL is built from the catalog',
   'tabledef.open': 'Open Table Definition',
+  'tabledef.ddlNoPrivilege': 'The object belongs to another owner and DBMS_METADATA needs SELECT_CATALOG_ROLE, so this DDL is built from the catalog of the owner',
   'tabledef.tab.columns': 'Columns',
   'tabledef.tab.constraints': 'Constraints',
   'tabledef.tab.indexes': 'Indexes',

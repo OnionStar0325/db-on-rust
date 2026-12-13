@@ -584,8 +584,13 @@ impl Visitor for Collector {
                         .as_ref()
                         .map(|a| a.name.value.to_lowercase())
                         .unwrap_or_else(|| table.clone());
-                    if function {
-                        self.function_names.insert(span_key(id));
+                    // CTE 를 가리키는 이름(스키마 없이 쓴 이름)은 같은 이름의 실제 테이블이 있어도 CTE 다:
+                    // CTE 의 컬럼은 정의(첫 SELECT 의 컬럼 이름)에서 정해지므로 검사하지 않는다
+                    let cte = name.0.len() == 1 && self.ctes.contains(&table);
+                    if function || cte {
+                        if function {
+                            self.function_names.insert(span_key(id));
+                        }
                         let frame = self.frame();
                         frame.unresolved = true;
                         frame.scope.push((key, None));
@@ -1018,5 +1023,25 @@ select * from", DatabaseKind::Oracle, None);
         // 함수 인자 안의 컬럼은 검사한다, 테이블 힌트 `t (NOLOCK)` 는 테이블 그대로
         assert_eq!(check(Postgres, "SELECT * FROM emp e JOIN my_func(e.nope) f ON true"), vec!["Unknown column 'nope' in table 'emp'"]);
         assert_eq!(check(Mssql, "SELECT * FROM nosuch (NOLOCK)"), vec!["Unknown table 'nosuch'"]);
+    }
+}
+
+#[cfg(test)]
+mod cte_name_tests {
+    use super::*;
+
+    #[test]
+    fn cte_named_like_a_table_uses_its_own_columns() {
+        let mut s = Schema::new();
+        s.insert("sales".into(), ["sid", "x"].iter().map(|c| c.to_string()).collect());
+        s.insert("sales_a".into(), ["id", "amt"].iter().map(|c| c.to_string()).collect());
+        s.insert("sales_b".into(), ["id", "amt"].iter().map(|c| c.to_string()).collect());
+        let check = |sql: &str| validate(sql, DatabaseKind::Oracle, Some(&s)).into_iter().map(|m| m.message).collect::<Vec<_>>();
+        // CTE 이름이 실제 테이블(sales)과 같아도 CTE 의 컬럼(첫 SELECT 의 c1, c2)을 쓴다
+        let cte = "WITH sales AS (SELECT a.id AS c1, a.amt * 2 AS c2 FROM sales_a a UNION ALL SELECT b.id, b.amt FROM sales_b b)";
+        assert!(check(&format!("{cte} SELECT sales.c1, c2 FROM sales")).is_empty());
+        assert!(check(&format!("{cte} SELECT s.c1 FROM sales s WHERE s.c2 > 0")).is_empty());
+        // 스키마를 붙인 이름은 실제 테이블이다
+        assert_eq!(check(&format!("{cte} SELECT t.c1 FROM hr.sales t")), ["Unknown column 'c1' in table 'sales'"]);
     }
 }

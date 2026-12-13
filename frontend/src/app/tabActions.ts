@@ -1,6 +1,6 @@
 import { createTab, multiSessionId, nextTabName, persistTabs } from '../tabs/tabs';
 import type { TabState } from '../tabs/tabs';
-import { dropTableDef, fetchTableDefinition, putTableDef } from '../tabs/tableDef';
+import { dropTableDef, getTableDef, putTableDef, reloadTableDef } from '../tabs/tableDef';
 import { closeSlot, openCursorsOf, slotHasPending, switchSlot } from '../tabs/resultSlots';
 import type { ConnectionProfile } from '../types';
 import { postJson } from '../utils/api';
@@ -455,50 +455,59 @@ export function createTabActions(
 
   /**
    * 테이블 정의 탭을 연다 (에디터에서 테이블 이름 Ctrl+클릭, 사이드바 컨텍스트 메뉴).
-   * 서버가 이름(스키마 생략, 시노님 포함)을 실제 테이블로 찾은 뒤, 같은 접속에 그 테이블의 탭이 있으면 그 탭으로 전환하고 없으면 새 탭을 연다.
+   * 같은 접속에 그 테이블의 탭이 있으면 그 탭으로 가서 다시 읽고, 없으면 탭을 먼저 열어 옮긴 뒤 탭 안에서 읽는다 (읽는 중 표시).
+   * 서버가 찾은 실제 테이블(스키마 생략, 시노님)은 resolveTableTab 으로 탭에 반영한다.
    * onConn: 사이드바에서 현재 접속이 아닌 접속의 트리에서 열 때
    */
-  const openTableDefinition = async (ref: { schema: string | null; name: string }, onConn?: ConnectionProfile) => {
+  const openTableDefinition = (ref: { schema: string | null; name: string }, onConn?: ConnectionProfile) => {
     const conn = onConn ?? currentConnection;
     if (!conn) return;
-    const label = ref.schema ? `${ref.schema}.${ref.name}` : ref.name;
-    let def;
-    try {
-      def = await fetchTableDefinition(conn, ref.schema, ref.name);
-    } catch (err) {
-      message.error(t('tabledef.openFailed', { name: label }), String(err));
-      return;
-    }
-    if (def.error || !def.name) {
-      message.error(t('tabledef.openFailed', { name: label }), def.error ?? '');
-      return;
-    }
-    const target = { schema: def.schema ?? '', name: def.name };
-    // 읽는 동안 상태가 바뀌었을 수 있으므로 최신 동작으로 이어서 한다
-    tabActionsRef.current?.showTableDefinition(target, def, conn);
-  };
-
-  /** openTableDefinition 의 두 번째 단계: 읽은 정의로 탭을 열거나 전환한다 */
-  const showTableDefinition = (target: { schema: string; name: string }, def: Awaited<ReturnType<typeof fetchTableDefinition>>, conn: ConnectionProfile) => {
     const base = syncedTabs();
-    const existing = base.find((x) => x.kind === 'table' && x.connectionId === conn.id && x.tableRef?.schema === target.schema && x.tableRef?.name === target.name);
+    const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+    const existing = base.find(
+      (x) => x.kind === 'table' && x.connectionId === conn.id && !!x.tableRef && same(x.tableRef.name, ref.name) && (!ref.schema || same(x.tableRef.schema, ref.schema)),
+    );
     if (existing) {
-      putTableDef(existing.id, def);
-      // 새로 읽은 정의를 그 탭에 보여 준다 (switchTab 이 실행 중인 쿼리 취소를 묻는다)
-      switchTab(existing.id);
+      if (existing.id !== activeTabId) switchTab(existing.id);
+      reloadTableDef(existing.id);
       return;
     }
-    if (!confirmRunCancel(true, (a) => a.showTableDefinition(target, def, conn))) return;
+    if (!confirmRunCancel(true, (a) => a.openTableDefinition(ref, onConn))) return;
     const used = new Set(base.map((x) => x.name));
-    let name = target.name;
-    for (let i = 1; used.has(name); i++) name = `${target.name}_${i}`;
-    const fresh = { ...createTab(name, '', conn.id, 'table'), tableRef: target };
-    putTableDef(fresh.id, def);
+    let name = ref.name;
+    for (let i = 1; used.has(name); i++) name = `${ref.name}_${i}`;
+    const fresh = { ...createTab(name, '', conn.id, 'table'), tableRef: { schema: ref.schema ?? '', name: ref.name } };
     activate(fresh, [...base, fresh], conn);
   };
 
+  /**
+   * 탭에서 읽은 실제 테이블을 탭에 반영한다. 같은 접속에 그 테이블의 탭이 이미 있으면 그 탭으로 옮기고 이 탭은 닫는다
+   * (시노님 이름이나 스키마를 생략한 이름으로 연 탭)
+   */
+  const resolveTableTab = (tabId: string, target: { schema: string; name: string }) => {
+    const base = syncedTabs();
+    const tab = base.find((x) => x.id === tabId);
+    if (!tab) return;
+    const dup = base.find((x) => x.id !== tabId && x.kind === 'table' && x.connectionId === tab.connectionId && x.tableRef?.schema === target.schema && x.tableRef?.name === target.name);
+    if (dup) {
+      const def = getTableDef(tabId);
+      if (def) putTableDef(dup.id, def);
+      if (activeTabId === tabId) switchTab(dup.id, true);
+      // 전환이 반영된 최신 상태에서 닫는다
+      window.setTimeout(() => void tabActionsRef.current?.closeTabs([tabId]));
+      return;
+    }
+    // 처음 열 때 쓴 이름 그대로면 실제 테이블 이름으로 바꾼다 (사용자가 바꾼 이름은 둔다)
+    const requested = tab.tableRef?.name ?? '';
+    const used = new Set(base.filter((x) => x.id !== tabId).map((x) => x.name));
+    let name = target.name;
+    for (let i = 1; used.has(name); i++) name = `${target.name}_${i}`;
+    const rename = tab.name === requested || tab.name.startsWith(`${requested}_`);
+    setTabs((prev) => prev.map((x) => (x.id === tabId ? { ...x, tableRef: target, ...(rename ? { name } : {}) } : x)));
+  };
+
   return {
-    openTableDefinition, showTableDefinition,
+    openTableDefinition, resolveTableTab,
     liveOf, loadTab, syncedTabs, activate, switchTab, addTab, addMultiTab, openRoutineDefinition, selectConnection,
     closeTabs, closeTab, renameTab, persistNow, handleTableDoubleClick, focusPane, splitTab, openConnectionInNewPane, openConnectionTab,
     closePaneOf, switchResult, closeResult, closeResultNow, resultLocked,

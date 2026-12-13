@@ -506,6 +506,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
   <li><b>Sequences</b>: in column positions (the SELECT list, VALUES and so on), sequence names are suggested along with their increment. They are not suggested after <code>FROM</code>. For Oracle, <code>NEXTVAL</code> / <code>CURRVAL</code> are suggested after <code>sequence.</code>.</li>
   <li><b>Live Templates</b>: type an abbreviation and press <kbd>Tab</kbd> to expand it into a statement (for example <code>sel</code>, <code>ins</code>, <code>ij</code>). Edit them in Settings.</li>
   <li>When you stop typing, the server checks the syntax and the schema (missing tables and columns) and draws red wavy underlines. <code>DUAL</code> is not reported as a missing table for Oracle and MySQL. Sequence DDL that the syntax checker does not support (<code>ALTER SEQUENCE</code>, <code>CREATE SEQUENCE</code>, including Oracle options such as <code>NOCACHE</code>) is not reported as an error, and the statements before and after it are still checked.</li>
+  <li id="check-cte-name">A name without a schema that matches a CTE (<code>WITH</code>) is treated as the CTE, even if a table with the same name exists. The columns of a CTE come from its definition (for <code>UNION</code>, the column names of the first <code>SELECT</code>), so they are not reported as errors.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
   <li>Hover over a warning or error underline to see its description directly below the statement (above it only when there is not enough room below).</li>
   <li><b>NOLOCK warning</b> (SQL Server, connection option): every table in a SELECT without <code>WITH (NOLOCK)</code> gets an orange wavy underline. Subqueries, CTE bodies and the SELECT part of <code>INSERT ... SELECT</code> are checked too. Temporary tables (<code>#</code>), table variables (<code>@</code>), CTE names and the target table of a change are not checked. <code>READUNCOMMITTED</code> and the old syntax <code>t (NOLOCK)</code> are accepted as well.</li>
 </ul>
@@ -591,9 +592,11 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
   </tbody>
 </table></div>
 <ul>
+  <li id="table-def-loading">The tab opens at once and shows <b>Loading the table definition…</b> while it reads. When you open it with a synonym or a name without a schema, the tab is renamed to the table that was found; if a tab for that table already exists, you are moved to it. If the table is not found, the error is shown in the tab.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
   <li>The reload button on the top bar reads the definition again. Tabs stay after the app restarts and are read again when first shown.</li>
   <li>If one section cannot be read (for example, missing privileges), its sub-tab shows an error icon and message; the other sections are still shown.</li>
-  <li>Names without a schema, and synonyms, are looked up in the same order as <a href="#definition"><kbd>Ctrl+Q</kbd></a>. When the table is found through a synonym, the synonym name is shown next to the title and in Table Info.</li>
+  <li>Names without a schema, and synonyms, are looked up in the same order as <a href="#definition"><kbd>Ctrl+Q</kbd></a>. When the table is found through a synonym, the synonym name (<code>owner.synonym</code>) is shown next to the title and in Table Info.</li>
+  <li id="table-def-synonym-ddl">A table of another owner opened through a synonym shows the definition of the original owner. In Oracle, if <code>DBMS_METADATA</code> cannot read it because <code>SELECT_CATALOG_ROLE</code> is missing, the DDL (constraints, indexes, comments) is built from the owner's catalog instead of showing an error, and the tab says so. For a view, the definition from <code>ALL_VIEWS</code> is used.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
   <li>Views open too (columns, triggers, definition).</li>
 </ul>
 <figure>
@@ -941,6 +944,12 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. Version history</h2>
 <p>What changed in each version. Each link in an entry jumps to the paragraph that describes the feature and highlights it. In the other direction, the version tag next to a feature (for example <a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a>) links here. Versions with <code>-rc</code> in the name are pre-releases.</p>
+<h3 id="next" class="ver-entry">Next version (unreleased)<span class="meta">In development</span></h3>
+<ul>
+  <li><a href="#table-def-loading">The table definition tab opens at once</a> and shows that it is loading. Opening the same table through a synonym or without a schema leads to one tab.</li>
+  <li><a href="#table-def-synonym-ddl">DDL of another owner's table opened through a synonym</a>: in Oracle, without <code>DBMS_METADATA</code> privileges, the DDL is built from the owner's catalog instead of showing an error.</li>
+  <li><a href="#check-cte-name">SQL check</a>: fixed CTE columns being checked against, and reported as missing from, a table with the same name as the CTE.</li>
+</ul>
 <h3 id="v0.2.0-rc.7" class="ver-entry">v0.2.0-rc.7<span class="meta">2026-12-13</span></h3>
 <ul>
   <li><a href="#table-definition">Table definition tab</a>: shows columns, constraints, indexes, triggers (with linked columns), referencing foreign keys, table info and DDL in sub-tabs. Open it by <a href="#table-def-click">Ctrl+clicking a table name</a> in the editor or from the <a href="#tree-table-def">sidebar context menu</a>.</li>

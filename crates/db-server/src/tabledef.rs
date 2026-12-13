@@ -107,6 +107,8 @@ pub struct TableDefinition {
     pub ddl: Option<String>,
     /// 카탈로그에서 만든 DDL 인지 (DB 가 주는 DDL 이 아니면 true)
     pub ddl_generated: bool,
+    /// DB 가 주는 DDL 을 쓰지 못한 까닭: `no_privilege` (Oracle 다른 소유자의 오브젝트, SELECT_CATALOG_ROLE 없음)
+    pub ddl_note: Option<String>,
     /// 항목별 오류 (info, columns, constraints, indexes, triggers, referenced_by, ddl)
     pub errors: BTreeMap<String, String>,
     /// 테이블을 찾지 못했거나 접속하지 못함
@@ -393,12 +395,27 @@ fn build_ddl(kind: DatabaseKind, schema: &str, name: &str, d: &TableDefinition) 
             "CHECK" => format!("CHECK ({})", k.condition.clone().unwrap_or_default()),
             _ => continue,
         };
-        lines.push(format!("    CONSTRAINT {} {body}", qn(&k.name)));
+        // 시스템이 붙인 이름(Oracle SYS_C...)은 쓰지 않는다: 다시 만들 때 DB 가 새 이름을 붙인다
+        if kind == DatabaseKind::Oracle && k.name.starts_with("SYS_C") {
+            lines.push(format!("    {body}"));
+        } else {
+            lines.push(format!("    CONSTRAINT {} {body}", qn(&k.name)));
+        }
     }
     let mut out = format!("CREATE TABLE {table} (\n{}\n);", lines.join(",\n"));
     let backing: Vec<&str> = d.constraints.iter().map(|k| k.name.as_str()).collect();
     for i in d.indexes.iter().filter(|i| !backing.contains(&i.name.as_str())) {
         out.push_str(&format!("\n\nCREATE {}INDEX {} ON {table} ({});", if i.unique { "UNIQUE " } else { "" }, qn(&i.name), i.columns.join(", ")));
+    }
+    // 코멘트 (COMMENT ON 문이 있는 Oracle, PostgreSQL)
+    if matches!(kind, DatabaseKind::Oracle | DatabaseKind::Postgres) {
+        let text = |v: &str| format!("'{}'", v.replace('\'', "''"));
+        if let Some((_, v)) = d.info.iter().find(|(k, _)| k == "table_comment") {
+            out.push_str(&format!("\n\nCOMMENT ON TABLE {table} IS {};", text(v)));
+        }
+        for c in d.columns.iter().filter(|c| c.comment.is_some()) {
+            out.push_str(&format!("\nCOMMENT ON COLUMN {table}.{} IS {};", qn(&c.name), text(c.comment.as_deref().unwrap_or_default())));
+        }
     }
     out
 }
@@ -507,6 +524,21 @@ async fn load_oracle(c: &mut dyn DbConnection, s: &str, t: &str, d: &mut TableDe
             d.ddl = Some(ddl);
         }
         Ok(_) => {}
+        // ORA-31603: 다른 소유자(시노님으로 연 테이블 등)의 오브젝트는 SELECT_CATALOG_ROLE 이 없으면 DBMS_METADATA 로 읽지 못한다.
+        // 오류로 보이지 않고 원 소유자의 카탈로그로 만든다 (테이블은 table_definition 에서, 뷰는 ALL_VIEWS 의 정의로)
+        Err(err) if err.to_string().contains("ORA-31603") => {
+            d.ddl_note = Some("no_privilege".into());
+            if what == "VIEW" {
+                let sql = format!("SELECT TEXT FROM ALL_VIEWS WHERE OWNER = '{s}' AND VIEW_NAME = '{t}'");
+                if let Ok((_, rows)) = query(c, &sql).await {
+                    if let Some(text) = rows.first().and_then(|r| get(r, 0)) {
+                        let q = |x: &str| format!("\"{}\"", x.replace("''", "'").replace('"', "\"\""));
+                        d.ddl = Some(format!("CREATE OR REPLACE VIEW {}.{} AS\n{};", q(&s), q(&t), text.trim_end()));
+                        d.ddl_generated = true;
+                    }
+                }
+            }
+        }
         Err(err) => {
             d.errors.insert("ddl".into(), err.to_string());
         }
@@ -926,6 +958,20 @@ pub async fn table_definition(State(state): State<AppState>, Json(req): Json<Tab
     pooled.begin_op();
     let work = async {
         let c = pooled.conn();
+        // 캐시 없이 DB 에서 찾은 시노님은 이름만 안다: 접속 사용자 → PUBLIC 순서로 소유자를 붙인다
+        if req.kind == DatabaseKind::Oracle {
+            if let Some(syn) = out.via_synonym.clone().filter(|v| !v.contains('.')) {
+                let sql = format!(
+                    "SELECT OWNER FROM ALL_SYNONYMS WHERE SYNONYM_NAME = '{}' AND OWNER IN (USER, 'PUBLIC') ORDER BY DECODE(OWNER, 'PUBLIC', 1, 0)",
+                    lit(req.kind, &syn)
+                );
+                if let Ok((_, rows)) = query(c, &sql).await {
+                    if let Some(owner) = rows.first().and_then(|r| get(r, 0)) {
+                        out.via_synonym = Some(format!("{owner}.{syn}"));
+                    }
+                }
+            }
+        }
         match req.kind {
             DatabaseKind::Oracle => load_oracle(c, &schema, &name, &mut out).await,
             DatabaseKind::Postgres => load_postgres(c, &schema, &name, &mut out).await,

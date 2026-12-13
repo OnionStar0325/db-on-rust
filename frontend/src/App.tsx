@@ -297,7 +297,7 @@ export default function App() {
   const { editMultiTargets, setMultiTargets } = multiDbActions;
   const { handleFormat, handleCheckVariables, resolveRunText, handleRun, runResolved, setTabRunError, handleCancel } = queryActions;
   const { triggerApplySqlGeneration, handleConfirmApply, handleCancelApply } = gridActions;
-  const { switchTab, addTab, addMultiTab, openRoutineDefinition, openTableDefinition, selectConnection, closeTabs, closeTab, renameTab, persistNow, handleTableDoubleClick } = tabActions;
+  const { switchTab, addTab, addMultiTab, openRoutineDefinition, openTableDefinition, resolveTableTab, selectConnection, closeTabs, closeTab, renameTab, persistNow, handleTableDoubleClick } = tabActions;
   const { focusPane, splitTab, openConnectionInNewPane, openConnectionTab, closePaneOf } = tabActions;
   const { handleSaveDataSource, reloadConnections, saveLayout, saveCacheSchemas, handleDeleteDataSource, handleTestDataSource, disconnectConnection } = connectionActions;
 
@@ -631,7 +631,7 @@ export default function App() {
         onFocusCapture={focused ? undefined : () => focusPane(pane.id)}
       >
         {tab.kind === 'table' && tab.tableRef ? (
-          <TableDefinitionView key={pane.id} tabId={tab.id} tableRef={tab.tableRef} connection={conn} tabBar={tabBar} />
+          <TableDefinitionView key={pane.id} tabId={tab.id} tableRef={tab.tableRef} connection={conn} tabBar={tabBar} onResolved={resolveTableTab} />
         ) : (
         <EditorArea
           key={pane.id}
@@ -639,7 +639,7 @@ export default function App() {
           onSqlChange={focused ? handleSqlChange : ifActive(handleSqlChange)}
           currentConnection={conn}
           tabBar={tabBar}
-          onOpenTable={focused ? (ref) => void openTableDefinition(ref) : noop}
+          onOpenTable={focused ? (ref) => openTableDefinition(ref) : noop}
           // 컬럼 선택 모드(Ctrl+Shift+I)는 Monaco 가 마지막에 만든 에디터의 명령으로 실행하므로 어느 창에서 와도 받는다
           onAction={focused ? handleAction : (a) => a === 'toggleColumnMode' && handleAction(a)}
           onSelectionChange={
@@ -705,7 +705,7 @@ export default function App() {
             onSelectConnection={(c) => pickConnection(c)}
             onTableDoubleClick={handleTableDoubleClick}
             onRoutineOpen={openRoutineDefinition}
-            onTableOpen={(ref, c) => void openTableDefinition(ref, c)}
+            onTableOpen={(ref, c) => openTableDefinition(ref, c)}
             connectedIds={connectedIds}
             onOpenConnection={openConnectionTab}
             onAddConnection={() => setDsModal({ isOpen: true, editing: null })}

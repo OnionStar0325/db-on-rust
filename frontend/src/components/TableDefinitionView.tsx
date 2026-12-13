@@ -19,6 +19,8 @@ interface Props {
   connection: ConnectionProfile | null;
   /** 탭 줄 (창마다 그린다) */
   tabBar: React.ReactNode;
+  /** 서버가 찾은 실제 테이블이 탭의 대상과 다를 때 (스키마 생략, 대소문자, 시노님) */
+  onResolved?: (tabId: string, ref: TableRef) => void;
 }
 
 const th = 'sticky top-0 z-[1] bg-jb-panel text-left font-semibold text-jb-muted px-2 py-1 border-b border-r border-jb-border whitespace-nowrap';
@@ -64,10 +66,13 @@ const Grid: React.FC<{ head: string[]; rows: React.ReactNode[][]; onRowClick?: (
 const list = (v: string[]) => <span className={mono}>{v.join(', ')}</span>;
 const opt = (v: string | null | undefined) => (v ? <span className={mono}>{v}</span> : null);
 
-export const TableDefinitionView: React.FC<Props> = ({ tabId, tableRef, connection, tabBar }) => {
+export const TableDefinitionView: React.FC<Props> = ({ tabId, tableRef, connection, tabBar, onResolved }) => {
   const { t } = useI18n();
   const [def, setDef] = useState<TableDefinition | null>(() => getTableDef(tabId) ?? null);
-  const [loading, setLoading] = useState(false);
+  // 정의가 없으면 탭을 연 직후부터 읽는 중으로 보인다 (마운트 효과에서 읽기 시작)
+  const [loading, setLoading] = useState(() => !getTableDef(tabId) && !!connection);
+  const onResolvedRef = useRef(onResolved);
+  onResolvedRef.current = onResolved;
   const [loadError, setLoadError] = useState<string | null>(null);
   const [section, setSectionState] = useState<Section>(() => lastSection.get(tabId) ?? 'columns');
   const [trigger, setTrigger] = useState(0);
@@ -88,13 +93,18 @@ export const TableDefinitionView: React.FC<Props> = ({ tabId, tableRef, connecti
       const d = await fetchTableDefinition(connection, tableRef.schema || null, tableRef.name);
       if (my !== seq.current) return;
       if (d.error) setLoadError(d.error);
-      else putTableDef(tabId, d);
+      else {
+        putTableDef(tabId, d);
+        if (d.name && (d.name !== tableRef.name || (d.schema ?? '') !== tableRef.schema)) onResolvedRef.current?.(tabId, { schema: d.schema ?? '', name: d.name });
+      }
     } catch (err) {
       if (my === seq.current) setLoadError(String(err));
     } finally {
       if (my === seq.current) setLoading(false);
     }
   }, [connection, tableRef.schema, tableRef.name, tabId]);
+  const loadRef = useRef(load);
+  loadRef.current = load;
 
   // 탭이 바뀌면 그 탭의 정의 (없으면 읽는다: 앱을 다시 시작해 복원한 탭)
   useEffect(() => {
@@ -103,12 +113,16 @@ export const TableDefinitionView: React.FC<Props> = ({ tabId, tableRef, connecti
     setSectionState(lastSection.get(tabId) ?? 'columns');
     setTrigger(0);
     setLoadError(null);
-    if (!cached) void load();
-    return onTableDef((id) => {
-      if (id === tabId) {
-        setDef(getTableDef(id) ?? null);
-        setLoadError(null);
+    if (!cached) void loadRef.current();
+    else setLoading(false);
+    return onTableDef((id, reload) => {
+      if (id !== tabId) return;
+      if (reload) {
+        void loadRef.current();
+        return;
       }
+      setDef(getTableDef(id) ?? null);
+      setLoadError(null);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabId, connection?.id]);
@@ -254,7 +268,9 @@ export const TableDefinitionView: React.FC<Props> = ({ tabId, tableRef, connecti
                 <Copy className="w-3 h-3" />
                 {copied ? t('common.copied') : t('common.copy')}
               </button>
-              {def.ddl_generated && <span className="text-jb-muted">{t('tabledef.ddlGenerated')}</span>}
+              {def.ddl_generated && (
+                <span className="text-jb-muted">{t(def.ddl_note === 'no_privilege' ? 'tabledef.ddlNoPrivilege' : 'tabledef.ddlGenerated')}</span>
+              )}
             </div>
             <pre className="flex-1 min-h-0 overflow-auto m-0 p-2 text-[12px] font-mono text-jb-text whitespace-pre select-text" data-testid="tabledef-ddl">
               {def.ddl}
