@@ -852,7 +852,7 @@ dependencies = [
 
 [[package]]
 name = "db-cli"
-version = "0.2.0-rc.8"
+version = "0.2.0-rc.9"
 dependencies = [
  "db-core",
  "db-drivers",
@@ -864,7 +864,7 @@ dependencies = [
 
 [[package]]
 name = "db-core"
-version = "0.2.0-rc.8"
+version = "0.2.0-rc.9"
 dependencies = [
  "async-trait",
  "regex",
@@ -877,7 +877,7 @@ dependencies = [
 
 [[package]]
 name = "db-desktop"
-version = "0.2.0-rc.8"
+version = "0.2.0-rc.9"
 dependencies = [
  "db-server",
  "muda",
@@ -892,7 +892,7 @@ dependencies = [
 
 [[package]]
 name = "db-drivers"
-version = "0.2.0-rc.8"
+version = "0.2.0-rc.9"
 dependencies = [
  "async-trait",
  "bytes",
@@ -914,14 +914,14 @@ dependencies = [
 
 [[package]]
 name = "db-formatter"
-version = "0.2.0-rc.8"
+version = "0.2.0-rc.9"
 dependencies = [
  "sqlparser",
 ]
 
 [[package]]
 name = "db-server"
-version = "0.2.0-rc.8"
+version = "0.2.0-rc.9"
 dependencies = [
  "axum",
  "chrono",
