@@ -7,7 +7,8 @@
 
 use serde::Serialize;
 use sqlparser::ast::{
-    Expr, Ident, ObjectName, Query, SelectItem, SetExpr, Statement, TableFactor, Visit, Visitor,
+    Expr, GroupByExpr, Ident, ObjectName, OrderBy, OrderByKind, Query, Select, SelectItem, SetExpr, Statement,
+    TableFactor, Visit, Visitor,
 };
 use sqlparser::dialect::{
     Dialect, GenericDialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect,
@@ -62,7 +63,22 @@ pub fn validate(sql: &str, kind: DatabaseKind, schema: Option<&Schema>) -> Vec<M
     validate_with(sql, kind, schema, Checks::default())
 }
 
+/// 스키마 캐시에서 읽은, 테이블이 아닌 이름 (`x.y` 의 x 가 별칭이 아닐 때 무엇인지 판단한다). 모두 소문자
+#[derive(Debug, Clone, Default)]
+pub struct Names {
+    /// 스키마(SQL Server/MySQL 은 DB 포함) 이름
+    pub schemas: HashSet<String>,
+    /// 독립 함수·프로시저 이름
+    pub routines: HashSet<String>,
+    /// 패키지 이름 -> 서브프로그램 이름 (Oracle)
+    pub packages: HashMap<String, HashSet<String>>,
+}
+
 pub fn validate_with(sql: &str, kind: DatabaseKind, schema: Option<&Schema>, checks: Checks) -> Vec<Marker> {
+    validate_full(sql, kind, schema, None, checks)
+}
+
+pub fn validate_full(sql: &str, kind: DatabaseKind, schema: Option<&Schema>, names: Option<&Names>, checks: Checks) -> Vec<Marker> {
     if sql.trim().is_empty() {
         return vec![];
     }
@@ -77,6 +93,12 @@ pub fn validate_with(sql: &str, kind: DatabaseKind, schema: Option<&Schema>, che
     // Oracle 외부 조인 표시 `(+)` 도 파서가 모르므로 지운다 (`a.id = b.id(+)` → `a.id = b.id   `)
     let outer = if kind == DatabaseKind::Oracle { mask_outer_join(sql, dialect.as_ref()) } else { None };
     let sql = outer.as_deref().unwrap_or(sql);
+    // PostgreSQL: `(row).*` 는 파서가 모르므로 `.*` 를 지운다 (`(addr).*` → `(addr)  `)
+    let pg = if kind == DatabaseKind::Postgres { mask_row_star(sql, dialect.as_ref()) } else { None };
+    let sql = pg.as_deref().unwrap_or(sql);
+    // SQL Server: 부분을 생략한 이름(`db..t`), `NEXT VALUE FOR` 는 파서가 모르므로 같은 길이로 바꾼다
+    let mssql = if kind == DatabaseKind::Mssql { mask_mssql(sql, dialect.as_ref()) } else { None };
+    let sql = mssql.as_deref().unwrap_or(sql);
     if sql.trim().is_empty() {
         return vec![];
     }
@@ -84,7 +106,7 @@ pub fn validate_with(sql: &str, kind: DatabaseKind, schema: Option<&Schema>, che
     match Parser::parse_sql(dialect.as_ref(), sql) {
         Ok(statements) => {
             let mut markers = match schema {
-                Some(schema) => check_schema(&statements, schema, kind),
+                Some(schema) => check_schema(&statements, schema, names.unwrap_or(&Names::default()), kind),
                 None => vec![],
             };
             if checks.nolock && kind == DatabaseKind::Mssql {
@@ -241,6 +263,76 @@ fn mask_outer_join(sql: &str, dialect: &dyn Dialect) -> Option<String> {
         .map(|w| ((w[0].span.start.line, w[0].span.start.column), (w[2].span.end.line, w[2].span.end.column)))
         .collect();
     blank_ranges(sql, &ranges)
+}
+
+/// PostgreSQL `(expr).*` 의 `.*` 를 공백으로 (복합 값의 모든 필드: 파서가 모른다)
+fn mask_row_star(sql: &str, dialect: &dyn Dialect) -> Option<String> {
+    let tokens = Tokenizer::new(dialect, sql).tokenize_with_location().ok()?;
+    let solid: Vec<_> = tokens.iter().filter(|t| !matches!(t.token, Token::Whitespace(_))).collect();
+    let ranges: Vec<TextRange> = solid
+        .windows(3)
+        .filter(|w| matches!((&w[0].token, &w[1].token, &w[2].token), (Token::RParen, Token::Period, Token::Mul)))
+        .map(|w| ((w[1].span.start.line, w[1].span.start.column), (w[2].span.end.line, w[2].span.end.column)))
+        .collect();
+    blank_ranges(sql, &ranges)
+}
+
+/// SQL Server 에서 파서가 모르는 이름 형태를 같은 길이로 바꾼다 (마커 위치 유지):
+/// - 생략한 부분 `db..t`, `srv...t`, `srv..dbo.t` → 둘째 이후 `.` 을 공백으로 (`db. t` = `db.t`, 마지막 부분인 테이블 이름은 그대로)
+/// - `NEXT VALUE FOR [db.][schema.]seq` → `NULL` + 공백 (값 자리 식)
+fn mask_mssql(sql: &str, dialect: &dyn Dialect) -> Option<String> {
+    let tokens = Tokenizer::new(dialect, sql).tokenize_with_location().ok()?;
+    let solid: Vec<_> = tokens.iter().filter(|t| !matches!(t.token, Token::Whitespace(_))).collect();
+    let word = |i: usize, w: &str| matches!(solid.get(i).map(|t| &t.token), Some(Token::Word(x)) if x.value.eq_ignore_ascii_case(w) && x.quote_style.is_none());
+    let pos = |i: usize| (solid[i].span.start.line, solid[i].span.start.column);
+    let end = |i: usize| (solid[i].span.end.line, solid[i].span.end.column);
+    let mut blanks: Vec<TextRange> = Vec::new();
+    let mut nulls: Vec<(u64, u64)> = Vec::new();
+    let mut i = 0;
+    while i < solid.len() {
+        if matches!(solid[i].token, Token::Word(_)) && matches!(solid.get(i + 1).map(|t| &t.token), Some(Token::Period)) {
+            let mut j = i + 2;
+            while matches!(solid.get(j).map(|t| &t.token), Some(Token::Period)) {
+                blanks.push((pos(j), end(j)));
+                j += 1;
+            }
+            i = j;
+            continue;
+        }
+        if word(i, "next") && word(i + 1, "value") && word(i + 2, "for") && matches!(solid.get(i + 3).map(|t| &t.token), Some(Token::Word(_))) {
+            let mut j = i + 3;
+            while matches!(solid.get(j + 1).map(|t| &t.token), Some(Token::Period)) && matches!(solid.get(j + 2).map(|t| &t.token), Some(Token::Word(_))) {
+                j += 2;
+            }
+            nulls.push(pos(i));
+            blanks.push((end(i), end(j)));
+            i = j + 1;
+            continue;
+        }
+        i += 1;
+    }
+    if blanks.is_empty() && nulls.is_empty() {
+        return None;
+    }
+    let blanked = blank_ranges(sql, &blanks).unwrap_or_else(|| sql.to_string());
+    // NEXT(4글자) 자리에 NULL
+    let mut out = String::with_capacity(blanked.len());
+    let (mut line, mut col) = (1u64, 1u64);
+    let mut left = 0usize;
+    for c in blanked.chars() {
+        if nulls.contains(&(line, col)) {
+            left = 4;
+        }
+        out.push(if left > 0 { "NULL".as_bytes()[4 - left] as char } else { c });
+        left = left.saturating_sub(1);
+        if c == '\n' {
+            line += 1;
+            col = 1;
+        } else {
+            col += 1;
+        }
+    }
+    Some(out)
 }
 
 /// 문서 안의 범위: ((시작 줄, 시작 칸), (끝 줄, 끝 칸 exclusive)). 줄·칸은 1부터
@@ -510,6 +602,82 @@ struct Collector {
     derived: HashSet<(u64, u64)>,
     /// CROSS/OUTER APPLY 의 인라인 뷰 본문 시작 위치 (바깥 FROM 이 보인다)
     applied: HashSet<(u64, u64)>,
+    /// 식별자 위치 -> 그 식별자를 감싼 SELECT 들의 (절, SELECT 번호), 바깥 SELECT 부터.
+    /// SELECT 별칭을 그 절에서 쓸 수 있는지(DBMS 마다 다르다) 판단한다
+    alias_uses: HashMap<(u64, u64), Vec<(Clause, usize)>>,
+    /// GROUP BY / ORDER BY 의 항목 자체가 식별자 하나인 위치 (식 안이 아님)
+    alias_bare: HashSet<(u64, u64)>,
+    /// SELECT 번호별 별칭
+    select_alias_sets: Vec<HashSet<String>>,
+    /// ON 절에서 그 JOIN 에 참여하지 않은 같은 FROM 의 테이블을 가리킨 한정자
+    /// (뒤에 나오는 테이블, 쉼표로 나뉜 다른 항목, 괄호 JOIN 바깥의 테이블)
+    hidden_on_refs: Vec<Ident>,
+    /// SELECT 번호별 FROM 의 이름과 USING / NATURAL JOIN 정보 (Oracle 은 그 컬럼에 한정자를 붙일 수 없다)
+    select_joins: Vec<SelectJoins>,
+}
+
+#[derive(Default)]
+struct SelectJoins {
+    /// FROM 에 올린 이름
+    names: HashSet<String>,
+    /// (테이블 이름, 컬럼): USING 으로 합친 컬럼
+    using: HashSet<(String, String)>,
+    /// NATURAL JOIN: (왼쪽 이름들, 오른쪽 이름)
+    natural: Vec<(HashSet<String>, HashSet<String>)>,
+}
+
+/// SELECT 안에서 식별자가 나온 절
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Clause {
+    Select,
+    From,
+    Where,
+    GroupBy,
+    Having,
+    OrderBy,
+}
+
+impl Clause {
+    fn name(self) -> &'static str {
+        match self {
+            Clause::Select => "the SELECT list",
+            Clause::From => "the FROM clause",
+            Clause::Where => "the WHERE clause",
+            Clause::GroupBy => "GROUP BY",
+            Clause::Having => "HAVING",
+            Clause::OrderBy => "ORDER BY",
+        }
+    }
+}
+
+/// SELECT 목록의 컬럼 별칭을 그 절에서 쓸 수 있는지.
+/// bare: GROUP BY / ORDER BY 항목이 별칭 하나뿐인지, nested: 그 절 안의 서브쿼리에서 썼는지.
+/// 각 DB 에서 실행해 확인한 결과 (Oracle 26ai, SQL Server 2025, PostgreSQL 18, MySQL, SQLite 3.50):
+/// - SQL Server: ORDER BY 에 단독으로 쓸 때만
+/// - PostgreSQL: GROUP BY·ORDER BY 에 단독으로 쓸 때만 (HAVING 불가)
+/// - Oracle: GROUP BY(단독, 23ai 부터)·HAVING·ORDER BY(식 안 포함). 서브쿼리 안은 불가
+/// - MySQL: WHERE 와 같은 SELECT 목록만 불가 (SELECT 목록의 서브쿼리 안은 가능)
+/// - SQLite: 같은 SELECT 목록만 불가 (WHERE 도 가능)
+fn alias_allowed(kind: DatabaseKind, clause: Clause, bare: bool, nested: bool) -> bool {
+    match kind {
+        DatabaseKind::Mssql => clause == Clause::OrderBy && bare && !nested,
+        DatabaseKind::Postgres => matches!(clause, Clause::GroupBy | Clause::OrderBy) && bare && !nested,
+        DatabaseKind::Oracle => {
+            !nested
+                && match clause {
+                    Clause::GroupBy => bare,
+                    Clause::Having | Clause::OrderBy => true,
+                    _ => false,
+                }
+        }
+        DatabaseKind::Mysql => match clause {
+            Clause::Where | Clause::From => false,
+            Clause::Select => nested,
+            _ => true,
+        },
+        DatabaseKind::Sqlite => clause != Clause::Select,
+        _ => true,
+    }
 }
 
 impl Default for Collector {
@@ -528,6 +696,11 @@ impl Default for Collector {
             isolated: HashSet::new(),
             derived: HashSet::new(),
             applied: HashSet::new(),
+            alias_uses: HashMap::new(),
+            alias_bare: HashSet::new(),
+            select_alias_sets: Vec::new(),
+            hidden_on_refs: Vec::new(),
+            select_joins: Vec::new(),
         }
     }
 }
@@ -541,6 +714,63 @@ impl Collector {
         }
         let (Some(pos), Some(branches)) = (pos.filter(|p| p.0 > 0), self.branches.get(&q)) else { return q };
         branches.iter().rev().find(|(start, _)| *start <= pos).map(|(_, f)| *f).unwrap_or(q)
+    }
+
+    /// SELECT 의 절마다 식별자 위치를 기록한다 (별칭을 쓸 수 있는 절인지 판단용)
+    fn register_select(&mut self, sel: &Select, order_by: Option<&OrderBy>) {
+        let n = self.select_alias_sets.len();
+        let mut aliases = HashSet::new();
+        for item in &sel.projection {
+            if let SelectItem::ExprWithAlias { alias, .. } = item {
+                aliases.insert(alias.value.to_lowercase());
+            }
+        }
+        self.select_alias_sets.push(aliases);
+        let mut mark = |node: &dyn VisitDyn, clause: Clause| {
+            let mut ids = HashSet::new();
+            node.visit_dyn(&mut HintIdents(&mut ids));
+            for p in ids {
+                self.alias_uses.entry(p).or_default().push((clause, n));
+            }
+        };
+        for item in &sel.projection {
+            mark(item, Clause::Select);
+        }
+        for twj in &sel.from {
+            mark(twj, Clause::From);
+        }
+        let mut all = HashSet::new();
+        for twj in &sel.from {
+            twj_aliases(twj, &mut all);
+        }
+        let mut joins = SelectJoins::default();
+        for twj in &sel.from {
+            check_on_visibility(twj, &all, &mut self.hidden_on_refs, &mut joins);
+        }
+        joins.names = all;
+        self.select_joins.push(joins);
+        if let Some(w) = &sel.selection {
+            mark(w, Clause::Where);
+        }
+        mark(&sel.group_by, Clause::GroupBy);
+        if let Some(h) = &sel.having {
+            mark(h, Clause::Having);
+        }
+        if let Some(ob) = order_by {
+            mark(ob, Clause::OrderBy);
+            if let OrderByKind::Expressions(items) = &ob.kind {
+                self.alias_bare.extend(items.iter().filter_map(|o| match &o.expr {
+                    Expr::Identifier(id) => Some(span_key(id)),
+                    _ => None,
+                }));
+            }
+        }
+        if let GroupByExpr::Expressions(items, _) = &sel.group_by {
+            self.alias_bare.extend(items.iter().filter_map(|e| match e {
+                Expr::Identifier(id) => Some(span_key(id)),
+                _ => None,
+            }));
+        }
     }
 
     fn frame_at(&mut self, pos: Option<(u64, u64)>) -> &mut Frame {
@@ -578,6 +808,7 @@ impl Visitor for Collector {
             }
         }
         collect_aliases(&query.body, &mut self.select_aliases);
+        register_selects(self, &query.body, query.order_by.as_ref());
         collect_applied(&query.body, &mut self.applied);
         // 서브쿼리·인라인 뷰마다 별칭 범위를 따로 둔다 (같은 별칭을 안팎에서 써도 섞이지 않게).
         // 상관 서브쿼리는 바깥 범위도 보지만, CTE 본문은 바깥 FROM 을 보지 않고 인라인 뷰는 자기를 둔 FROM 을 건너뛴다
@@ -705,6 +936,24 @@ impl Visitor for Collector {
 
     fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
         match expr {
+            // `(e.addr).city` (PostgreSQL 복합 타입 필드), `a['k'].b`: `.` 뒤의 이름은 컬럼이 아니라 필드다
+            Expr::CompoundFieldAccess { access_chain, .. } => {
+                for a in access_chain {
+                    if let sqlparser::ast::AccessExpr::Dot(e) = a {
+                        match e {
+                            Expr::Identifier(id) => {
+                                self.hint_idents.insert(span_key(id));
+                            }
+                            Expr::CompoundIdentifier(ids) => {
+                                if let Some(id) = ids.first() {
+                                    self.hint_idents.insert(span_key(id));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
             Expr::Identifier(id) => self.idents.push((vec![id.clone()], self.current(Some(span_key(id))))),
             Expr::CompoundIdentifier(ids) => {
                 let f = self.current(ids.first().map(span_key));
@@ -713,6 +962,161 @@ impl Visitor for Collector {
             _ => {}
         }
         ControlFlow::Continue(())
+    }
+}
+
+/// FROM 항목(테이블, 인라인 뷰, 괄호 JOIN)이 범위에 올리는 이름
+fn factor_aliases(tf: &TableFactor, out: &mut HashSet<String>) {
+    match tf {
+        TableFactor::NestedJoin { table_with_joins, alias } => {
+            match alias {
+                Some(a) => {
+                    out.insert(a.name.value.to_lowercase());
+                }
+                None => twj_aliases(table_with_joins, out),
+            }
+        }
+        TableFactor::Table { name, alias, .. } => {
+            if let Some(n) = alias.as_ref().map(|a| &a.name).or_else(|| last_ident(name)) {
+                out.insert(n.value.to_lowercase());
+            }
+        }
+        TableFactor::Derived { alias, .. }
+        | TableFactor::TableFunction { alias, .. }
+        | TableFactor::Function { alias, .. }
+        | TableFactor::UNNEST { alias, .. }
+        | TableFactor::JsonTable { alias, .. } => {
+            if let Some(a) = alias {
+                out.insert(a.name.value.to_lowercase());
+            }
+        }
+        _ => {}
+    }
+}
+
+fn twj_aliases(twj: &sqlparser::ast::TableWithJoins, out: &mut HashSet<String>) {
+    factor_aliases(&twj.relation, out);
+    for j in &twj.joins {
+        factor_aliases(&j.relation, out);
+    }
+}
+
+/// ON 절은 그 JOIN 의 양쪽(지금까지 JOIN 한 테이블과 오른쪽 테이블)만 본다.
+/// 같은 FROM 의 다른 이름(뒤의 JOIN, 쉼표 뒤·앞 항목, 괄호 JOIN 바깥)을 가리키면 기록한다.
+/// Oracle·SQL Server·PostgreSQL·MySQL 에서 실행해 확인 (SQLite 는 허용)
+fn check_on_visibility(twj: &sqlparser::ast::TableWithJoins, all: &HashSet<String>, out: &mut Vec<Ident>, joins: &mut SelectJoins) {
+    use sqlparser::ast::{JoinConstraint, JoinOperator as J};
+    let nested = |tf: &TableFactor, out: &mut Vec<Ident>, joins: &mut SelectJoins| {
+        if let TableFactor::NestedJoin { table_with_joins, .. } = tf {
+            check_on_visibility(table_with_joins, all, out, joins);
+        }
+    };
+    let mut visible = HashSet::new();
+    factor_aliases(&twj.relation, &mut visible);
+    nested(&twj.relation, out, joins);
+    for j in &twj.joins {
+        let left = visible.clone();
+        let mut right = HashSet::new();
+        factor_aliases(&j.relation, &mut right);
+        visible.extend(right.iter().cloned());
+        nested(&j.relation, out, joins);
+        let c = match &j.join_operator {
+            J::Join(c) | J::Inner(c) | J::Left(c) | J::LeftOuter(c) | J::Right(c) | J::RightOuter(c) | J::FullOuter(c)
+            | J::Semi(c) | J::LeftSemi(c) | J::RightSemi(c) | J::Anti(c) | J::LeftAnti(c) | J::RightAnti(c) => c,
+            J::AsOf { constraint, .. } => constraint,
+            _ => continue,
+        };
+        let expr = match c {
+            JoinConstraint::On(expr) => expr,
+            JoinConstraint::Using(cols) => {
+                for col in cols.iter().filter_map(last_ident) {
+                    joins.using.extend(visible.iter().map(|n| (n.clone(), col.value.to_lowercase())));
+                }
+                continue;
+            }
+            JoinConstraint::Natural => {
+                joins.natural.push((left, right));
+                continue;
+            }
+            JoinConstraint::None => continue,
+        };
+        let mut q = OnQualifiers::default();
+        let _ = expr.visit(&mut q);
+        for id in q.quals {
+            let l = id.value.to_lowercase();
+            if all.contains(&l) && !visible.contains(&l) && !q.inner.contains(&l) {
+                out.push(id);
+            }
+        }
+    }
+}
+
+/// ON 식의 한정자(`x.col` 의 x). ON 안 서브쿼리가 정의한 이름은 따로 모은다 (그 이름은 서브쿼리의 것)
+#[derive(Default)]
+struct OnQualifiers {
+    quals: Vec<Ident>,
+    inner: HashSet<String>,
+}
+
+impl Visitor for OnQualifiers {
+    type Break = ();
+
+    fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+        if let Expr::CompoundIdentifier(ids) = expr {
+            if ids.len() >= 2 {
+                self.quals.push(ids[0].clone());
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_table_factor(&mut self, tf: &TableFactor) -> ControlFlow<()> {
+        factor_aliases(tf, &mut self.inner);
+        ControlFlow::Continue(())
+    }
+}
+
+/// Oracle: USING / NATURAL JOIN 으로 합친 컬럼에는 한정자를 붙일 수 없다 (ORA-25154, ORA-25155).
+/// `qual.col` 의 qual 을 FROM 에 둔 SELECT(가장 안쪽부터)를 찾아 그 SELECT 의 JOIN 을 본다
+fn oracle_join_column_qualifier(c: &Collector, chain: &[usize], ids: &[Ident], qual: &str, col: &str, schema: &Schema) -> Option<Marker> {
+    let uses = c.alias_uses.get(&span_key(&ids[0]))?;
+    let joins = uses.iter().rev().map(|(_, n)| &c.select_joins[*n]).find(|j| j.names.contains(qual))?;
+    if joins.using.contains(&(qual.to_string(), col.to_string())) {
+        return marker_for(&ids[0], format!("Column '{}' is part of a USING clause and cannot have a qualifier; write '{}' alone", ids[1].value, ids[1].value));
+    }
+    // NATURAL: 양쪽 테이블에 모두 있는 컬럼
+    let table_of = |name: &str| chain.iter().find_map(|&f| c.frames[f].scope.iter().find(|(k, _)| k == name)).and_then(|(_, t)| t.as_ref()).and_then(|t| schema.get(t));
+    let has = |names: &HashSet<String>| names.iter().any(|n| table_of(n).is_some_and(|cols| cols.contains(col)));
+    for (left, right) in &joins.natural {
+        let other = if right.contains(qual) { left } else if left.contains(qual) { right } else { continue };
+        if table_of(qual).is_some_and(|cols| cols.contains(col)) && has(other) {
+            return marker_for(&ids[0], format!("Column '{}' is used in a NATURAL join and cannot have a qualifier; write '{}' alone", ids[1].value, ids[1].value));
+        }
+    }
+    None
+}
+
+/// Visit 을 dyn 으로 부르기 위한 래퍼 (절마다 타입이 다르다)
+trait VisitDyn {
+    fn visit_dyn(&self, v: &mut HintIdents<'_>);
+}
+
+impl<T: Visit> VisitDyn for T {
+    fn visit_dyn(&self, v: &mut HintIdents<'_>) {
+        let _ = self.visit(v);
+    }
+}
+
+/// 쿼리 본문의 SELECT 들을 등록한다. ORDER BY 는 본문이 SELECT 하나일 때만 그 SELECT 의 것이다
+/// (집합 연산의 ORDER BY 는 결과 컬럼 이름을 가리킨다)
+fn register_selects(c: &mut Collector, body: &SetExpr, order_by: Option<&OrderBy>) {
+    match body {
+        SetExpr::Select(sel) => c.register_select(sel, order_by),
+        SetExpr::SetOperation { left, right, .. } => {
+            register_selects(c, left, None);
+            register_selects(c, right, None);
+        }
+        _ => {}
     }
 }
 
@@ -804,12 +1208,36 @@ fn marker_for(id: &Ident, message: String) -> Option<Marker> {
     })
 }
 
+/// DB 의 시스템 카탈로그 오브젝트인지 (parts: 소문자 이름 부분, 마지막이 오브젝트)
+fn is_system_object(kind: DatabaseKind, parts: &[String]) -> bool {
+    let Some(name) = parts.last().map(String::as_str) else { return false };
+    let schema = parts.len().checked_sub(2).map(|i| parts[i].as_str());
+    match kind {
+        // 데이터 딕셔너리 뷰(ALL_/USER_/DBA_/CDB_), 동적 성능 뷰(V$/GV$), SYS·SYSTEM 소유
+        DatabaseKind::Oracle => {
+            matches!(schema, Some("sys" | "system"))
+                || ["all_", "user_", "dba_", "cdb_", "v$", "gv$", "v_$", "gv_$", "nls_", "session_"].iter().any(|p| name.starts_with(p))
+                || matches!(name, "dict" | "dictionary" | "tab" | "cat" | "global_name" | "product_component_version")
+        }
+        // sys 카탈로그 뷰, INFORMATION_SCHEMA, 예전 호환 뷰(sysobjects 등)
+        DatabaseKind::Mssql => matches!(schema, Some("sys" | "information_schema")) || (schema.is_none() && name.starts_with("sys")),
+        DatabaseKind::Postgres => matches!(schema, Some("pg_catalog" | "information_schema")) || (schema.is_none() && name.starts_with("pg_")),
+        DatabaseKind::Mysql => matches!(schema, Some("information_schema" | "performance_schema" | "mysql" | "sys")),
+        DatabaseKind::Sqlite => name.starts_with("sqlite_"),
+        _ => false,
+    }
+}
+
+/// Oracle 제공 패키지 이름의 접두사와 이름 (SYS 등 캐시하지 않는 스키마의 패키지)
+const ORACLE_SUPPLIED_PACKAGE_PREFIXES: &[&str] = &["dbms_", "utl_", "owa_", "apex_", "sdo_", "ctx_", "wpg_"];
+const ORACLE_SUPPLIED_PACKAGES: &[&str] = &["htp", "htf", "owa", "standard"];
+
 const BUILTIN_IDENTS: &[&str] = &[
     "true", "false", "null", "current_date", "current_time", "current_timestamp", "localtime",
     "localtimestamp", "current_user", "session_user", "sysdate", "rowid", "rownum",
 ];
 
-fn check_schema(statements: &[Statement], schema: &Schema, kind: DatabaseKind) -> Vec<Marker> {
+fn check_schema(statements: &[Statement], schema: &Schema, names: &Names, kind: DatabaseKind) -> Vec<Marker> {
     let mut markers = Vec::new();
 
     for stmt in statements {
@@ -835,6 +1263,15 @@ fn check_schema(statements: &[Statement], schema: &Schema, kind: DatabaseKind) -
             if lower == "dual" && matches!(kind, DatabaseKind::Oracle | DatabaseKind::Mysql) {
                 continue;
             }
+            let parts: Vec<String> = name.0.iter().filter_map(|p| p.as_ident()).map(|i| i.value.to_lowercase()).collect();
+            // 시스템 카탈로그 (스키마 캐시에 없다): 컬럼도 검사하지 않는다
+            if is_system_object(kind, &parts) {
+                continue;
+            }
+            // 서버·DB 를 붙인 이름(3 부분 이상)과 캐시하지 않은 스키마의 테이블은 있는지 알 수 없다
+            if parts.len() >= 3 || (parts.len() == 2 && !names.schemas.is_empty() && !names.schemas.contains(&parts[0])) {
+                continue;
+            }
             if !schema.contains_key(&lower) {
                 if let Some(m) = marker_for(id, format!("Unknown table '{}'", id.value)) {
                     markers.push(m);
@@ -842,7 +1279,16 @@ fn check_schema(statements: &[Statement], schema: &Schema, kind: DatabaseKind) -
             }
         }
 
-        // 2) 존재하지 않는 컬럼: 식별자가 나온 쿼리의 범위부터 바깥 쪽으로 찾는다
+        // 2) ON 절이 볼 수 없는 같은 FROM 의 테이블 (SQLite 는 허용)
+        if kind != DatabaseKind::Sqlite {
+            for id in &c.hidden_on_refs {
+                if let Some(m) = marker_for(id, format!("Table or alias '{}' is not visible in this ON clause; it is not part of this join", id.value)) {
+                    markers.push(m);
+                }
+            }
+        }
+
+        // 3) 존재하지 않는 컬럼: 식별자가 나온 쿼리의 범위부터 바깥 쪽으로 찾는다
         for (ids, frame) in &c.idents {
             let chain = c.chain(*frame);
             let unresolved = chain.iter().any(|&f| c.frames[f].unresolved);
@@ -863,7 +1309,11 @@ fn check_schema(statements: &[Statement], schema: &Schema, kind: DatabaseKind) -
             }
 
             if ids.len() == 1 {
-                if unresolved || known_scope.is_empty() || c.select_aliases.contains(&lname) {
+                if unresolved || known_scope.is_empty() {
+                    continue;
+                }
+                // PostgreSQL: 테이블 이름·별칭만 쓰면 그 행 전체 (`row_to_json(e)`, `SELECT e FROM emp e`)
+                if kind == DatabaseKind::Postgres && chain.iter().any(|&f| c.frames[f].scope.iter().any(|(k, _)| *k == lname)) {
                     continue;
                 }
                 let found = known_scope.iter().any(|(_, t)| {
@@ -872,15 +1322,57 @@ fn check_schema(statements: &[Statement], schema: &Schema, kind: DatabaseKind) -
                         .map(|cols| cols.is_empty() || cols.contains(&lname))
                         .unwrap_or(true) // 스키마에 없는 테이블은 위에서 이미 보고됨
                 });
-                if !found {
-                    if let Some(m) = marker_for(last, format!("Unknown column '{}'", last.value)) {
-                        markers.push(m);
+                if found {
+                    continue;
+                }
+                // SELECT 목록의 컬럼 별칭: 별칭을 정의한 가장 안쪽 SELECT 의 어느 절에서 썼는지로 판단한다
+                let key = span_key(last);
+                let uses = c.alias_uses.get(&key).map(Vec::as_slice).unwrap_or(&[]);
+                let hit = uses.iter().enumerate().rev().find(|(_, (_, s))| c.select_alias_sets[*s].contains(&lname));
+                let message = match hit {
+                    Some((i, &(clause, _))) => {
+                        let nested = i + 1 < uses.len();
+                        let bare = !nested && c.alias_bare.contains(&key);
+                        if alias_allowed(kind, clause, bare, nested) {
+                            continue;
+                        }
+                        let place = if nested {
+                            "in a subquery in"
+                        } else if matches!(clause, Clause::GroupBy | Clause::OrderBy) && !bare && alias_allowed(kind, clause, true, false) {
+                            "in an expression in"
+                        } else {
+                            "in"
+                        };
+                        format!("Column alias '{}' cannot be used {} {}", last.value, place, clause.name())
                     }
+                    // 집합 연산의 ORDER BY 등 절을 모르는 곳: 별칭이면 넘어간다
+                    None if c.select_aliases.contains(&lname) => continue,
+                    None => format!("Unknown column '{}'", last.value),
+                };
+                if let Some(m) = marker_for(last, message) {
+                    markers.push(m);
                 }
             } else if ids.len() == 2 {
                 let qual = ids[0].value.to_lowercase();
                 // 가장 안쪽 쿼리의 같은 별칭이 먼저다
                 let Some((_, table)) = chain.iter().find_map(|&f| c.frames[f].scope.iter().find(|(k, _)| *k == qual)) else {
+                    // Oracle 패키지: `pkg.f` 는 괄호 없이 부른 서브프로그램. 상수·변수는 SQL 에서 쓸 수 없다 (ORA-06553 PLS-221)
+                    if let Some(members) = names.packages.get(&qual) {
+                        if !members.contains(&lname) {
+                            if let Some(m) = marker_for(last, format!("Unknown function '{}' in package '{}'", last.value, ids[0].value)) {
+                                markers.push(m);
+                            }
+                        }
+                        continue;
+                    }
+                    // 스키마 이름: `schema.f` (괄호 없는 함수 호출), `schema.seq` 등 테이블이 아닌 오브젝트
+                    if names.schemas.contains(&qual) {
+                        continue;
+                    }
+                    // Oracle 제공 패키지 (SYS 소유, 공용 시노님으로 부른다: `DBMS_RANDOM.VALUE`). 캐시하지 않는 스키마라 이름으로 본다
+                    if kind == DatabaseKind::Oracle && (ORACLE_SUPPLIED_PACKAGE_PREFIXES.iter().any(|p| qual.starts_with(p)) || ORACLE_SUPPLIED_PACKAGES.contains(&qual.as_str())) {
+                        continue;
+                    }
                     // 정의되지 않은 별칭/테이블 한정자. 인라인 뷰·CTE 는 별칭으로 범위에 있으므로,
                     // 별칭 없는 소스가 있을 때와 시퀀스(`seq.NEXTVAL`)만 건너뛴다
                     if !opaque && !c.ctes.contains(&qual) && !matches!(lname.as_str(), "nextval" | "currval") {
@@ -891,6 +1383,16 @@ fn check_schema(statements: &[Statement], schema: &Schema, kind: DatabaseKind) -
                     continue;
                 };
                 let Some(table) = table else { continue };
+                if kind == DatabaseKind::Oracle {
+                    if let Some(m) = oracle_join_column_qualifier(&c, &chain, ids, &qual, &lname, schema) {
+                        markers.push(m);
+                        continue;
+                    }
+                }
+                // PostgreSQL: `t.f` 는 함수 `f(t)` 호출과 같다 (컬럼이 없으면 그 이름의 함수)
+                if kind == DatabaseKind::Postgres && names.routines.contains(&lname) {
+                    continue;
+                }
                 if let Some(cols) = schema.get(table) {
                     if !cols.is_empty() && !cols.contains(&lname) {
                         if let Some(m) = marker_for(
@@ -901,6 +1403,49 @@ fn check_schema(statements: &[Statement], schema: &Schema, kind: DatabaseKind) -
                         }
                     }
                 }
+            } else {
+                // 3 부분 이상
+                let find = |key: &str| chain.iter().find_map(|&f| c.frames[f].scope.iter().find(|(k, _)| k == key));
+                let unknown_col = |id: &Ident, table: &str| {
+                    let cols = schema.get(table)?;
+                    if cols.is_empty() || cols.contains(&id.value.to_lowercase()) {
+                        return None;
+                    }
+                    marker_for(id, format!("Unknown column '{}' in table '{}'", id.value, table))
+                };
+                let first = ids[0].value.to_lowercase();
+                if let Some((_, table)) = find(&first) {
+                    // `alias.col.attr...`: Oracle 객체 속성·JSON 점 표기 (별칭이 필수). 둘째 부분만 컬럼으로 본다
+                    if let Some(m) = table.as_deref().and_then(|t| unknown_col(&ids[1], t)) {
+                        markers.push(m);
+                    }
+                } else if let Some((_, table)) = find(&ids[ids.len() - 2].value.to_lowercase()) {
+                    // `schema.table.col`, SQL Server `db.schema.table.col`: FROM 에 별칭 없이 쓴 테이블
+                    if let Some(m) = table.as_deref().and_then(|t| unknown_col(last, t)) {
+                        markers.push(m);
+                    } else if kind == DatabaseKind::Mssql {
+                        // SQL Server: 3·4 부분 컬럼 이름은 deprecated (표준은 2 부분)
+                        let s = ids[0].span;
+                        if s.start.line > 0 && s.start.line == last.span.end.line {
+                            markers.push(Marker {
+                                line: s.start.line,
+                                start_col: s.start.column,
+                                end_col: last.span.end.column,
+                                message: "More than two-part column name is deprecated; use table.column or alias.column".to_string(),
+                                severity: Some("warning"),
+                            });
+                        }
+                    }
+                } else if ids.len() == 3 && names.schemas.contains(&first) {
+                    // `schema.pkg.f` (괄호 없는 패키지 함수)
+                    let pkg = ids[1].value.to_lowercase();
+                    if names.packages.get(&pkg).is_some_and(|members| !members.contains(&lname)) {
+                        if let Some(m) = marker_for(last, format!("Unknown function '{}' in package '{}'", last.value, ids[1].value)) {
+                            markers.push(m);
+                        }
+                    }
+                }
+                // 그 밖(`schema.seq.NEXTVAL`, 캐시하지 않은 DB·스키마의 이름 등)은 무엇인지 알 수 없어 검사하지 않는다
             }
         }
     }
@@ -1225,6 +1770,212 @@ select a.b_col1, a.b_col2
             let m: Vec<String> = validate(&sql, kind, Some(&s)).into_iter().map(|m| m.message).collect();
             assert!(m.is_empty(), "{kind:?}: {m:?}");
         }
+    }
+
+    #[test]
+    fn mssql_multipart_names_methods_and_next_value_for() {
+        let mut s = Schema::new();
+        s.insert("emp".into(), ["emp_id", "sal", "x", "g"].iter().map(|c| c.to_string()).collect());
+        let ms = |sql: &str| validate(sql, DatabaseKind::Mssql, Some(&s)).into_iter().map(|m| (m.message, m.severity)).collect::<Vec<_>>();
+        for sql in [
+            "SELECT t.sal FROM db1..emp t",
+            "SELECT t.sal FROM srv.db1.dbo.emp t",
+            "SELECT t.sal FROM srv..dbo.emp t",
+            "SELECT t.sal FROM srv...emp t",
+            "SELECT t.x.value('(/a)[1]', 'int'), x.value('.', 'int') FROM emp t",
+            "SELECT t.g.STArea(), t.g.STSrid FROM emp t",
+            "SELECT geometry::STGeomFromText('POINT(1 1)', 0)",
+            "SELECT n.c.value('.', 'int') FROM emp t CROSS APPLY t.x.nodes('/a') n(c)",
+            "SELECT NEXT VALUE FOR db1.dbo.seq_a, t.sal FROM emp t",
+            "INSERT INTO emp (emp_id) VALUES (NEXT VALUE FOR seq_a)",
+            "SELECT '..' AS a FROM emp",
+        ] {
+            assert_eq!(ms(sql), vec![], "{sql}");
+        }
+        // 생략한 이름이어도 없는 테이블·컬럼은 그대로 잡는다
+        assert_eq!(ms("SELECT t.nope FROM db1..emp t"), vec![("Unknown column 'nope' in table 'emp'".to_string(), None)]);
+        assert_eq!(ms("SELECT 1 FROM db1..empx"), vec![("Unknown table 'empx'".to_string(), None)]);
+        // 3·4 부분 컬럼 이름은 deprecated 경고
+        assert_eq!(
+            ms("SELECT db1.dbo.emp.sal FROM db1.dbo.emp"),
+            vec![("More than two-part column name is deprecated; use table.column or alias.column".to_string(), Some("warning"))]
+        );
+    }
+
+    #[test]
+    fn postgres_field_selection_and_functional_notation() {
+        let mut s = Schema::new();
+        s.insert("emp".into(), ["emp_id", "sal", "addr"].iter().map(|c| c.to_string()).collect());
+        let mut names = Names::default();
+        names.routines.insert("full_name".into());
+        let pg = |sql: &str| validate_full(sql, DatabaseKind::Postgres, Some(&s), Some(&names), Checks::default()).into_iter().map(|m| m.message).collect::<Vec<_>>();
+        for sql in [
+            "SELECT (e.addr).city FROM emp e",
+            "SELECT (addr).city, (addr).* FROM emp",
+            "SELECT (e.addr).zip FROM emp e WHERE (e.addr).city = 'x'",
+            "SELECT e.full_name, full_name(e), row_to_json(e), e FROM emp e",
+            "SELECT mydb.public.emp.sal FROM mydb.public.emp",
+        ] {
+            assert_eq!(pg(sql), Vec::<String>::new(), "{sql}");
+        }
+        // 컬럼·함수가 아닌 이름, 복합 컬럼 이름 오타는 그대로 잡는다
+        assert_eq!(pg("SELECT e.nope FROM emp e"), ["Unknown column 'nope' in table 'emp'"]);
+        assert_eq!(pg("SELECT (e.adr).city FROM emp e"), ["Unknown column 'adr' in table 'emp'"]);
+        assert_eq!(pg("SELECT zz FROM emp e"), ["Unknown column 'zz'"]);
+    }
+
+    #[test]
+    fn system_catalogs_and_uncached_schemas_are_not_unknown_tables() {
+        let mut s = Schema::new();
+        s.insert("emp".into(), ["emp_id"].iter().map(|c| c.to_string()).collect());
+        let mut names = Names::default();
+        names.schemas.insert("hr".into());
+        let check = |kind: DatabaseKind, sql: &str| validate_full(sql, kind, Some(&s), Some(&names), Checks::default()).into_iter().map(|m| m.message).collect::<Vec<_>>();
+        for (kind, sql) in [
+            (DatabaseKind::Oracle, "SELECT t.table_name, v.sid FROM all_tables t, v$session v, sys.obj$ o, user_objects u, dictionary d"),
+            (DatabaseKind::Mssql, "SELECT o.name FROM sys.objects o JOIN INFORMATION_SCHEMA.COLUMNS c ON 1 = 1, sysobjects s"),
+            (DatabaseKind::Postgres, "SELECT c.relname FROM pg_catalog.pg_class c, pg_stat_activity a, information_schema.tables t"),
+            (DatabaseKind::Mysql, "SELECT t.table_name FROM information_schema.tables t, performance_schema.threads p, mysql.user u"),
+            (DatabaseKind::Sqlite, "SELECT name FROM sqlite_master"),
+            // 캐시하지 않은 스키마, DB·서버를 붙인 이름
+            (DatabaseKind::Oracle, "SELECT x.a FROM scott.whatever x"),
+            (DatabaseKind::Mssql, "SELECT x.a FROM otherdb.dbo.whatever x"),
+        ] {
+            assert_eq!(check(kind, sql), Vec::<String>::new(), "{kind:?} {sql}");
+        }
+        // 캐시한 스키마의 없는 테이블, 스키마 없는 없는 테이블은 그대로 잡는다
+        assert_eq!(check(DatabaseKind::Oracle, "SELECT 1 FROM hr.empx"), ["Unknown table 'empx'"]);
+        assert_eq!(check(DatabaseKind::Oracle, "SELECT 1 FROM empx"), ["Unknown table 'empx'"]);
+    }
+
+    #[test]
+    fn column_alias_scope_per_clause_and_dbms() {
+        use DatabaseKind::*;
+        let mut s = Schema::new();
+        s.insert("emp".into(), ["a"].iter().map(|c| c.to_string()).collect());
+        let check = |kind: DatabaseKind, sql: &str| validate(sql, kind, Some(&s)).into_iter().map(|m| m.message).collect::<Vec<_>>();
+        let cases = [
+            ("SELECT a+1 x FROM emp WHERE x = 2", "in the WHERE clause"),
+            ("SELECT a+1 x FROM emp GROUP BY x", "in GROUP BY"),
+            ("SELECT a+1 x FROM emp GROUP BY x*2", "in an expression in GROUP BY"),
+            ("SELECT a x, COUNT(*) c FROM emp GROUP BY a HAVING x = 1", "in HAVING"),
+            ("SELECT a+1 x FROM emp ORDER BY x", "in ORDER BY"),
+            ("SELECT a+1 x FROM emp ORDER BY x*2", "in an expression in ORDER BY"),
+            ("SELECT a+1 x FROM emp WHERE EXISTS (SELECT 1 FROM emp q WHERE q.a = x)", "in a subquery in the WHERE clause"),
+            ("SELECT a+1 x, x+1 y FROM emp", "in the SELECT list"),
+            ("SELECT a+1 x, (SELECT x FROM emp q) y FROM emp", "in a subquery in the SELECT list"),
+            ("SELECT a+1 x FROM emp ORDER BY (SELECT x FROM emp q)", "in a subquery in ORDER BY"),
+        ];
+        // 각 DB 에서 실행한 결과 (true = 실행됨)
+        let ok: [(DatabaseKind, [bool; 10]); 5] = [
+            (Oracle, [false, true, false, true, true, true, false, false, false, false]),
+            (Mssql, [false, false, false, false, true, false, false, false, false, false]),
+            (Postgres, [false, true, false, false, true, false, false, false, false, false]),
+            (Mysql, [false, true, true, true, true, true, false, false, true, true]),
+            (Sqlite, [true, true, true, true, true, true, true, false, false, true]),
+        ];
+        for (kind, row) in ok {
+            for ((sql, place), good) in cases.iter().zip(row) {
+                // SQL Server 는 GROUP BY 에 단독으로도 못 쓰므로 "식 안" 이라고 하지 않는다
+                let place = if kind == Mssql && sql.contains("GROUP BY x*2") { "in GROUP BY" } else { place };
+                let want = if good { vec![] } else { vec![format!("Column alias 'x' cannot be used {place}")] };
+                assert_eq!(check(kind, sql), want, "{kind:?} {sql}");
+            }
+        }
+        // 같은 이름의 실제 컬럼이 있으면 컬럼이다
+        assert_eq!(check(Postgres, "SELECT a+1 a FROM emp WHERE a = 2"), Vec::<String>::new());
+        // 별칭도 컬럼도 아니면 그대로 Unknown column
+        assert_eq!(check(Postgres, "SELECT a+1 x FROM emp WHERE y = 2"), ["Unknown column 'y'"]);
+        // 집합 연산의 ORDER BY 는 결과 컬럼 이름
+        assert_eq!(check(Mssql, "SELECT a x FROM emp UNION SELECT a FROM emp ORDER BY x"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn on_clause_sees_only_its_join() {
+        use DatabaseKind::*;
+        let mut s = Schema::new();
+        s.insert("emp".into(), ["a"].iter().map(|c| c.to_string()).collect());
+        let check = |kind: DatabaseKind, sql: &str| validate(sql, kind, Some(&s)).into_iter().map(|m| m.message).collect::<Vec<_>>();
+        let hidden = |x: &str| vec![format!("Table or alias '{x}' is not visible in this ON clause; it is not part of this join")];
+        let none = Vec::<String>::new();
+        let cases = [
+            ("SELECT 1 FROM emp s JOIN emp s2 ON s3.a = 1 JOIN emp s3 ON 1 = 1", hidden("s3")),
+            ("SELECT 1 FROM emp s, emp s2 JOIN emp s3 ON s.a = s3.a", hidden("s")),
+            ("SELECT 1 FROM emp s JOIN emp s2 ON s3.a = s.a, emp s3", hidden("s3")),
+            ("SELECT 1 FROM emp s JOIN (emp s2 JOIN emp s3 ON s.a = s3.a) ON s.a = s2.a", hidden("s")),
+            ("SELECT 1 FROM emp s JOIN emp s2 ON EXISTS (SELECT 1 FROM emp q WHERE q.a = s3.a) JOIN emp s3 ON 1 = 1", hidden("s3")),
+            ("SELECT 1 FROM emp s JOIN (emp s2 JOIN emp s3 ON s2.a = s3.a) ON s.a = s3.a", none.clone()),
+            ("SELECT 1 FROM emp s JOIN emp s2 ON s.a = s2.a LEFT JOIN emp s3 ON s3.a = s.a AND s2.a = 1", none.clone()),
+            // ON 안 서브쿼리가 같은 이름을 다시 정의하면 그 이름이다. 바깥 쿼리의 이름도 보인다
+            ("SELECT 1 FROM emp s JOIN emp s2 ON EXISTS (SELECT 1 FROM emp s3 WHERE s3.a = s.a) JOIN emp s3 ON 1 = 1", none.clone()),
+            ("SELECT (SELECT 1 FROM emp i JOIN emp j ON j.a = o.a) FROM emp o", none.clone()),
+        ];
+        for kind in [Oracle, Mssql, Postgres, Mysql] {
+            for (sql, want) in &cases {
+                assert_eq!(&check(kind, sql), want, "{kind:?} {sql}");
+            }
+        }
+        // Oracle: USING / NATURAL JOIN 컬럼의 한정자 (ORA-25154, ORA-25155)
+        let mut s2 = Schema::new();
+        s2.insert("emp".into(), ["a", "b"].iter().map(|c| c.to_string()).collect());
+        s2.insert("dept".into(), ["a", "d"].iter().map(|c| c.to_string()).collect());
+        let ora = |sql: &str| validate(sql, Oracle, Some(&s2)).into_iter().map(|m| m.message).collect::<Vec<_>>();
+        let using = vec!["Column 'a' is part of a USING clause and cannot have a qualifier; write 'a' alone".to_string()];
+        let natural = vec!["Column 'a' is used in a NATURAL join and cannot have a qualifier; write 'a' alone".to_string()];
+        assert_eq!(ora("SELECT s.a FROM emp s JOIN emp s2 USING (a)"), using);
+        assert_eq!(ora("SELECT 1 FROM emp s JOIN emp s2 USING (a) WHERE s2.a = 1"), using);
+        assert_eq!(ora("SELECT 1 FROM emp s JOIN emp s2 USING (a) JOIN emp s3 ON s3.a = s.a"), using);
+        assert_eq!(ora("SELECT (SELECT s.a FROM dual) FROM emp s JOIN emp s2 USING (a)"), using);
+        assert_eq!(ora("SELECT 1 FROM emp s JOIN emp s2 USING (a) ORDER BY s.a"), using);
+        assert_eq!(ora("SELECT s.a FROM emp s NATURAL JOIN dept d"), natural);
+        assert_eq!(ora("SELECT s.b, s3.a FROM emp s JOIN emp s2 USING (a), emp s3"), none);
+        assert_eq!(ora("SELECT s.b, d.d FROM emp s NATURAL JOIN dept d"), none);
+        // 다른 DB 는 한정자를 붙여도 된다
+        assert_eq!(validate("SELECT s.a FROM emp s JOIN emp s2 USING (a)", Postgres, Some(&s2)).len(), 0);
+        // SQLite 는 ON 이 뒤의 테이블·쉼표 항목도 본다
+        assert_eq!(check(Sqlite, cases[0].0), none);
+        assert_eq!(check(Sqlite, cases[1].0), none);
+    }
+
+    #[test]
+    fn names_with_three_or_more_parts() {
+        let mut s = Schema::new();
+        s.insert("emp".into(), ["emp_id", "sal", "addr", "doc"].iter().map(|c| c.to_string()).collect());
+        let mut names = Names::default();
+        names.schemas.insert("hr".into());
+        names.packages.insert("pay_pkg".into(), ["calc"].iter().map(|c| c.to_string()).collect());
+        let check = |kind: DatabaseKind, sql: &str| validate_full(sql, kind, Some(&s), Some(&names), Checks::default()).into_iter().map(|m| m.message).collect::<Vec<_>>();
+        let ora = |sql: &str| check(DatabaseKind::Oracle, sql);
+        // 객체 속성·JSON 점 표기: 별칭 다음 컬럼만 검사하고 그 뒤 경로는 보지 않는다
+        assert!(ora("SELECT e.addr.city, e.doc.items.qty FROM emp e").is_empty());
+        assert_eq!(ora("SELECT e.adr.city FROM emp e"), ["Unknown column 'adr' in table 'emp'"]);
+        // schema.table.col
+        assert!(ora("SELECT hr.emp.sal FROM hr.emp").is_empty());
+        assert_eq!(ora("SELECT hr.emp.salary FROM hr.emp"), ["Unknown column 'salary' in table 'emp'"]);
+        assert_eq!(check(DatabaseKind::Mssql, "SELECT db1.dbo.emp.salary FROM db1.dbo.emp"), ["Unknown column 'salary' in table 'emp'"]);
+        // schema.pkg.f, schema.seq.NEXTVAL
+        assert!(ora("SELECT hr.pay_pkg.calc, hr.seq_a.NEXTVAL FROM emp e").is_empty());
+        assert_eq!(ora("SELECT hr.pay_pkg.rate FROM emp e"), ["Unknown function 'rate' in package 'pay_pkg'"]);
+    }
+
+    #[test]
+    fn package_and_schema_qualifiers() {
+        let mut s = Schema::new();
+        s.insert("emp".into(), ["emp_id", "sal"].iter().map(|c| c.to_string()).collect());
+        let mut names = Names::default();
+        names.schemas.insert("hr".into());
+        names.packages.insert("pay_pkg".into(), ["calc", "bonus"].iter().map(|c| c.to_string()).collect());
+        let check = |sql: &str| validate_full(sql, DatabaseKind::Oracle, Some(&s), Some(&names), Checks::default()).into_iter().map(|m| m.message).collect::<Vec<_>>();
+        // 괄호 없는 패키지 함수, 스키마 함수, Oracle 제공 패키지
+        assert!(check("SELECT pay_pkg.calc, e.sal FROM emp e").is_empty());
+        assert!(check("SELECT hr.fn_x, e.sal FROM emp e WHERE e.sal > hr.min_sal").is_empty());
+        assert!(check("SELECT dbms_random.value, htp.x FROM emp e").is_empty());
+        // 패키지 상수·변수, 없는 서브프로그램은 SQL 에서 쓸 수 없다 (ORA-06553 PLS-221)
+        assert_eq!(check("SELECT pay_pkg.c_rate FROM emp e"), ["Unknown function 'c_rate' in package 'pay_pkg'"]);
+        // 별칭 오타는 그대로 잡는다 (ord, orders 는 Oracle 제공 패키지가 아니다)
+        assert_eq!(check("SELECT ordr.sal FROM emp e"), ["Unknown table or alias 'ordr'"]);
+        // 이름 정보가 없으면 예전처럼 별칭 오류
+        assert_eq!(validate("SELECT pay_pkg.calc FROM emp e", DatabaseKind::Oracle, Some(&s)).into_iter().map(|m| m.message).collect::<Vec<_>>(), ["Unknown table or alias 'pay_pkg'"]);
     }
 
     #[test]

@@ -952,6 +952,18 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. Version history</h2>
 <p>What changed in each version. Each link in an entry jumps to the paragraph that describes the feature and highlights it. In the other direction, the version tag next to a feature (for example <a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a>) links here. Versions with <code>-rc</code> in the name are pre-releases.</p>
+<h3 id="next" class="ver-entry">Next version (unreleased)<span class="meta">In development</span></h3>
+<ul>
+  <li>Oracle: SQL check no longer reports package functions called without parentheses (<code>pkg.f</code>, <code>schema.pkg.f</code>), schema functions, or Oracle-supplied packages (<code>DBMS_RANDOM.VALUE</code> and others) as alias errors. Package constants and variables (<code>pkg.c</code>) cannot be used in SQL (ORA-06553) and are reported as <code>Unknown function</code>. Autocomplete suggests a package's functions and procedures after <code>pkg.</code>.</li>
+  <li>Autocomplete reads names with spaces around <code>.</code> (<code>e . col</code>, <code>hr . emp</code>) and quoted names (<code>"e".</code>, <code>"my.tbl"</code>).</li>
+  <li>SQL check now checks names with three or more parts: <code>schema.table.col</code>, SQL Server <code>db.schema.table.col</code>, and Oracle object attributes and JSON dot notation (<code>e.doc.a.b</code> checks only the <code>doc</code> column).</li>
+  <li>SQL Server: names with omitted parts such as <code>db..table</code> and <code>NEXT VALUE FOR</code> are no longer reported as syntax errors. Three- and four-part column names get a deprecation warning.</li>
+  <li>PostgreSQL: composite field selection <code>(e.addr).city</code>, <code>(e.addr).*</code>, functional notation <code>e.fn</code>, and whole-row references such as <code>row_to_json(e)</code> are no longer reported as errors.</li>
+  <li>System catalogs (Oracle <code>ALL_</code>, <code>USER_</code>, <code>DBA_</code>, <code>V$</code>; SQL Server <code>sys.</code>, <code>INFORMATION_SCHEMA.</code>; PostgreSQL <code>pg_catalog.</code>; MySQL <code>information_schema.</code>; SQLite <code>sqlite_</code>) and tables in schemas that are not cached are no longer reported as <code>Unknown table</code>.</li>
+  <li>SQL check now knows, per DBMS, which clauses can use a SELECT-list column alias. For example, an alias in <code>WHERE</code> works only in SQLite, an alias in <code>HAVING</code> fails in PostgreSQL and SQL Server, and an alias in <code>GROUP BY</code> fails in SQL Server. The rules were confirmed by running the queries on each database.</li>
+  <li>SQL check reports an <code>ON</code> clause that refers to a table outside its join: a table joined later, another comma-separated item, or a table outside a parenthesized join. SQLite allows this, so it is not reported there.</li>
+  <li>Oracle: SQL check reports a qualifier on a column merged by <code>USING</code> or <code>NATURAL JOIN</code> (<code>s.a</code>; ORA-25154, ORA-25155).</li>
+</ul>
 <h3 id="v0.2.0-rc.10" class="ver-entry">v0.2.0-rc.10<span class="meta">2026-12-13</span></h3>
 <ul>
   <li>Inline views inside correlated subqueries (including table function arguments) can refer to outer query aliases again. In v0.2.0-rc.9, SQL check wrongly reported <code>Unknown table or alias</code> and autocomplete showed no columns. Other tables in the <code>FROM</code> that holds the inline view stay hidden.</li>

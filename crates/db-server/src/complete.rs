@@ -100,13 +100,22 @@ fn analyze_cursor(sql: &str, offset: usize) -> Cursor {
         (chars[e..end].iter().collect(), e)
     };
 
+    // `.` 앞뒤의 공백은 무시한다 (Oracle·MySQL 은 `t . col` 도 같은 이름이다)
+    let skip_ws = |mut e: usize| {
+        while e > 0 && chars[e - 1].is_whitespace() {
+            e -= 1;
+        }
+        e
+    };
     let (mut qualifier, mut outer) = (None, None);
-    if p > 0 && chars[p - 1] == '.' {
-        let (q, qs) = read_ident_back(p - 1);
+    let dot = skip_ws(p);
+    if dot > 0 && chars[dot - 1] == '.' {
+        let (q, qs) = read_ident_back(skip_ws(dot - 1));
         if !q.is_empty() {
             qualifier = Some(q);
-            if qs > 0 && chars[qs - 1] == '.' {
-                let (o, _) = read_ident_back(qs - 1);
+            let dot2 = skip_ws(qs);
+            if dot2 > 0 && chars[dot2 - 1] == '.' {
+                let (o, _) = read_ident_back(skip_ws(dot2 - 1));
                 if !o.is_empty() {
                     outer = Some(o);
                 }
@@ -138,8 +147,26 @@ struct TableRef {
     alias: Option<String>,
 }
 
+/// `schema.table` 을 나눈다. 따옴표 이름 안의 `.` 은 이름의 일부다 (`"my.tbl"`), `.` 앞뒤 공백은 무시한다
 fn split_ref(raw: &str) -> (Option<String>, String) {
-    let parts: Vec<String> = raw.split('.').map(unquote).filter(|s| !s.is_empty()).collect();
+    let mut parts: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut close: Option<char> = None;
+    for c in raw.chars() {
+        match close {
+            Some(q) if c == q => close = None,
+            Some(_) => cur.push(c),
+            None => match c {
+                '"' | '`' => close = Some(c),
+                '[' => close = Some(']'),
+                '.' => parts.push(std::mem::take(&mut cur)),
+                c if c.is_whitespace() => {}
+                c => cur.push(c),
+            },
+        }
+    }
+    parts.push(cur);
+    let parts: Vec<String> = parts.into_iter().filter(|s| !s.is_empty()).collect();
     match parts.len() {
         0 => (None, String::new()),
         1 => (None, parts[0].clone()),
@@ -164,35 +191,39 @@ fn strip_table_hints(sql: &str) -> String {
 /// 문장에서 참조한 테이블과 별칭 (FROM 목록, JOIN, UPDATE, INSERT INTO)
 fn extract_refs(sql: &str) -> Vec<TableRef> {
     let sql = &strip_table_hints(sql);
+    // 이름: 따옴표 이름(안에 `.`·공백 가능) 또는 일반 이름을 `.` 으로 잇는다 (`.` 앞뒤 공백 허용). 별칭도 따옴표로 쓸 수 있다
+    let part = r#"(?:"[^"]*"|`[^`]*`|\[[^\]]*\]|[A-Za-z0-9_$#]+)"#;
+    let name = format!(r"{part}(?:\s*\.\s*{part})*");
+    let alias = r#"(?:"[^"]*"|`[^`]*`|\[[^\]]*\]|[A-Za-z_][A-Za-z0-9_$#]*)"#;
     let mut refs = Vec::new();
     let alias_ok = |a: &str| !a.is_empty() && !NOT_ALIAS.contains(&a.to_lowercase().as_str());
 
     // FROM a x, b y ...
     let from_re = Regex::new(r"(?is)\bfrom\b(.*?)(?:\bwhere\b|\bgroup\b|\border\b|\bhaving\b|\bunion\b|\bconnect\b|\bfetch\b|\blimit\b|\bjoin\b|\bleft\b|\bright\b|\binner\b|\bfull\b|\bcross\b|\bouter\b|\bapply\b|\bnatural\b|\bminus\b|\bexcept\b|\bintersect\b|\bstart\b|\bpivot\b|\bunpivot\b|;|\(|\)|$)")
         .expect("valid regex");
-    let item_re = Regex::new(r#"^\s*([A-Za-z0-9_$#."`\[\]]+)(?:\s+(?:as\s+)?([A-Za-z_][A-Za-z0-9_$#]*))?\s*$"#).expect("valid regex");
+    let item_re = Regex::new(&format!(r"^\s*({name})(?:\s+(?:as\s+)?({alias}))?\s*$")).expect("valid regex");
     for cap in from_re.captures_iter(sql) {
-        for part in cap[1].split(',') {
-            if let Some(m) = item_re.captures(part) {
+        for item in cap[1].split(',') {
+            if let Some(m) = item_re.captures(item) {
                 let (schema, table) = split_ref(&m[1]);
                 if table.is_empty() {
                     continue;
                 }
-                let alias = m.get(2).map(|a| a.as_str().to_string()).filter(|a| alias_ok(a));
+                let alias = m.get(2).map(|a| unquote(a.as_str())).filter(|a| alias_ok(a));
                 refs.push(TableRef { schema, table, alias });
             }
         }
     }
 
     // JOIN / UPDATE / INTO
-    let join_re = Regex::new(r#"(?i)\b(?:join|update|into)\s+([A-Za-z0-9_$#."`\[\]]+)(?:\s+(?:as\s+)?([A-Za-z_][A-Za-z0-9_$#]*))?"#)
+    let join_re = Regex::new(&format!(r"(?i)\b(?:join|update|into)\s+({name})(?:\s+(?:as\s+)?({alias}))?"))
         .expect("valid regex");
     for cap in join_re.captures_iter(sql) {
         let (schema, table) = split_ref(&cap[1]);
         if table.is_empty() {
             continue;
         }
-        let alias = cap.get(2).map(|a| a.as_str().to_string()).filter(|a| alias_ok(a));
+        let alias = cap.get(2).map(|a| unquote(a.as_str())).filter(|a| alias_ok(a));
         refs.push(TableRef { schema, table, alias });
     }
     refs
@@ -1109,7 +1140,8 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
     };
     // 커서에서 보이는 쿼리 단계 (안쪽부터): (시작, 끝, 이 단계 안쪽의 한 단계 범위 — 그 FROM 은 안쪽 단계 몫이라 뺀다).
     // 인라인 뷰를 둔 단계는 건너뛰고, CTE 본문에서 멈춘다
-    let levels: Vec<(usize, usize, Option<(usize, usize)>)> = {
+    type Level = (usize, usize, Option<(usize, usize)>);
+    let levels: Vec<Level> = {
         let mut containing: Vec<&(usize, usize, Group)> = groups.iter().filter(|g| inside(g.0, g.1)).collect();
         containing.sort_by_key(|g| std::cmp::Reverse(g.0));
         let mut all: Vec<(usize, usize, Option<Group>)> = containing.iter().map(|g| (g.0 + 1, g.1, Some(g.2))).collect();
@@ -1296,6 +1328,28 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                             detail: Some(format!("SEQUENCE · {q}")),
                             insert_text: Some(word.to_string()),
                             sort: format!("0{m}{rank}"),
+                        },
+                        &mut out,
+                    );
+                }
+            }
+        } else if let Some(p) = ctx
+            .schemas
+            .iter()
+            .filter(|(s, _)| cur.outer_qualifier.as_deref().is_none_or(|o| eq(s, o)))
+            .flat_map(|(_, e)| e.packages.iter().flatten())
+            .find(|p| eq(&p.name, q))
+        {
+            // 6) Oracle 패키지 `PKG.` 의 서브프로그램 (상수·변수는 SQL 에서 쓸 수 없어 제안하지 않는다)
+            for m in &p.members {
+                if let Some(rank) = matches_prefix(m, &cur.prefix) {
+                    push(
+                        Suggestion {
+                            label: m.clone(),
+                            kind: CompletionKind::Function,
+                            detail: Some(format!("PACKAGE · {}", p.name)),
+                            insert_text: Some(ident_for(ctx.kind, m)),
+                            sort: format!("0{rank}{}", m.to_lowercase()),
                         },
                         &mut out,
                     );
@@ -1570,6 +1624,7 @@ mod tests {
                     routine("TEST", "RESET_ALL", false, vec![]),
                 ]),
                 synonyms: Some(vec![]),
+                packages: None,
                 sequences: Some(vec![seq("TEST", "SEQ_EMP_ID")]),
                 loaded_at_ms: 1,
                 error: None,
@@ -1595,6 +1650,7 @@ mod tests {
                     // 다른 사용자의 개인 시노님은 스키마 생략 근거가 아님
                     syn("SCOTT", "JOBS", "HR", "JOBS"),
                 ]),
+                packages: None,
                 sequences: Some(vec![seq("HR", "SEQ_JOB")]),
                 loaded_at_ms: 1,
                 error: None,
@@ -1763,6 +1819,22 @@ mod tests {
         // 바깥 WHERE 에서는 EXISTS 서브쿼리 안의 테이블이 보이지 않는다
         let r = run("SELECT * FROM sample_dept d WHERE | AND EXISTS (SELECT 1 FROM sample_emp e)");
         assert!(!labels(&r).contains(&"EMP_NAME"), "{:?}", labels(&r));
+    }
+
+    #[test]
+    fn dots_with_spaces_and_quoted_names() {
+        let emp = vec!["DEPT_ID", "EMP_ID", "EMP_NAME"];
+        // `.` 앞뒤 공백 (Oracle·MySQL 은 같은 이름으로 본다)
+        assert_eq!(labels(&run("SELECT e . | FROM sample_emp e")), emp);
+        assert_eq!(labels(&run("SELECT e.| FROM TEST . sample_emp e")), emp);
+        assert_eq!(labels(&run("SELECT e.| FROM sample_emp e JOIN TEST . sample_dept d ON 1 = 1")), emp);
+        // 따옴표 별칭, 따옴표 테이블 이름
+        assert_eq!(labels(&run("SELECT \"e\".| FROM sample_emp \"e\"")), emp);
+        assert_eq!(labels(&run("SELECT x.| FROM \"TEST\".\"SAMPLE_EMP\" x")), emp);
+        // 따옴표 이름 안의 `.` 은 이름의 일부
+        assert_eq!(split_ref("\"my.tbl\""), (None, "my.tbl".to_string()));
+        assert_eq!(split_ref("hr . \"a.b\""), (Some("hr".to_string()), "a.b".to_string()));
+        assert_eq!(split_ref("[db].[dbo].[t]"), (Some("dbo".to_string()), "t".to_string()));
     }
 
     #[test]

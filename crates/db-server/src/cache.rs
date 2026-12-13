@@ -10,7 +10,7 @@
 //! - 프로시저/함수는 정의(소스)도 캐시한다: 처음 열 때 저장하고, 다음에 열 때 DB 정의와 비교한다.
 
 use axum::extract::{Json, State};
-use db_core::{ColumnMeta, DatabaseKind, DbError, RoutineMeta, RoutineParam, SchemaProvider, SequenceMeta, SynonymMeta, TableMeta};
+use db_core::{ColumnMeta, DatabaseKind, DbError, PackageMeta, RoutineMeta, RoutineParam, SchemaProvider, SequenceMeta, SynonymMeta, TableMeta};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -69,6 +69,9 @@ pub struct SchemaEntry {
     /// 시퀀스 (Oracle / PostgreSQL / SQL Server). None: 아직 읽지 않음 (이 필드가 생기기 전에 저장된 캐시 포함)
     #[serde(default)]
     pub sequences: Option<Vec<SequenceMeta>>,
+    /// 패키지와 서브프로그램 이름 (Oracle). None: 아직 읽지 않음 (이 필드가 생기기 전에 저장된 캐시 포함)
+    #[serde(default)]
+    pub packages: Option<Vec<PackageMeta>>,
     pub loaded_at_ms: u64,
     pub error: Option<String>,
 }
@@ -332,7 +335,8 @@ pub async fn refresh_schema(state: &AppState, kind: DatabaseKind, url: &str, sch
         };
         let synonyms = provider.get_synonyms(&schema).await;
         let sequences = provider.get_sequences(&schema).await;
-        Ok::<_, DbError>((tables, routines, synonyms, sequences))
+        let packages = provider.get_packages(&schema).await;
+        Ok::<_, DbError>((tables, routines, synonyms, sequences, packages))
     })
     .await;
 
@@ -347,11 +351,12 @@ pub async fn refresh_schema(state: &AppState, kind: DatabaseKind, url: &str, sch
         routines: previous.as_ref().and_then(|p| p.routines.clone()),
         synonyms: previous.as_ref().and_then(|p| p.synonyms.clone()),
         sequences: previous.as_ref().and_then(|p| p.sequences.clone()),
+        packages: previous.as_ref().and_then(|p| p.packages.clone()),
         loaded_at_ms: previous.as_ref().map(|p| p.loaded_at_ms).unwrap_or(0),
         error: Some(error),
     };
     let entry = match loaded {
-        Ok(Ok((tables, routines, synonyms, sequences))) => {
+        Ok(Ok((tables, routines, synonyms, sequences, packages))) => {
             let mut errors = Vec::new();
             let routines = match routines {
                 Ok(r) => Some(r),
@@ -374,8 +379,15 @@ pub async fn refresh_schema(state: &AppState, kind: DatabaseKind, url: &str, sch
                     previous.as_ref().and_then(|p| p.sequences.clone())
                 }
             };
+            let packages = match packages {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    errors.push(format!("packages: {e}"));
+                    previous.as_ref().and_then(|p| p.packages.clone())
+                }
+            };
             let error = (!errors.is_empty()).then(|| errors.join("; "));
-            SchemaEntry { tables: convert(tables), routines, synonyms, sequences, loaded_at_ms: now_ms(), error }
+            SchemaEntry { tables: convert(tables), routines, synonyms, sequences, packages, loaded_at_ms: now_ms(), error }
         }
         Ok(Err(e)) => failed(e.to_string()),
         Err(_) => failed(format!("timeout ({}s)", LOAD_TIMEOUT.as_secs())),
@@ -421,6 +433,24 @@ pub async fn ensure_loaded(state: &AppState, kind: DatabaseKind, url: &str) -> R
 }
 
 // ---------------------------------------------------------------- 구문 검사/그리드용 조회
+
+/// 구문 검사용 이름: 캐시된 스키마, 독립 함수·프로시저, 패키지와 서브프로그램 (모두 소문자)
+pub fn names_for_validation(state: &AppState, url: &str) -> validate::Names {
+    let key = area_key(state, url);
+    let store = state.cache.lock().unwrap();
+    let mut names = validate::Names::default();
+    let Some(conn) = store.get(&key) else { return names };
+    for (schema, entry) in &conn.schemas {
+        names.schemas.insert(schema.to_lowercase());
+        for r in entry.routines.iter().flatten() {
+            names.routines.insert(r.name.to_lowercase());
+        }
+        for p in entry.packages.iter().flatten() {
+            names.packages.entry(p.name.to_lowercase()).or_default().extend(p.members.iter().map(|m| m.to_lowercase()));
+        }
+    }
+    names
+}
 
 /// 구문 검사용 스키마 맵. 캐시가 비어 있으면 백그라운드로 적재를 시작하고 None.
 pub fn schema_for_validation(state: &AppState, kind: DatabaseKind, url: &str) -> Option<validate::Schema> {
@@ -1384,6 +1414,7 @@ mod tests {
             tables: vec![CachedTable { name: table.into(), schema: "HR".into(), is_view: false, columns: vec![] }],
             routines: None,
             synonyms: None,
+            packages: None,
             sequences: None,
             loaded_at_ms: 1,
             error: None,

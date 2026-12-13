@@ -162,6 +162,16 @@ pub struct SynonymMeta {
     pub target_name: String,
 }
 
+/// 패키지 (Oracle)와 그 안의 서브프로그램 이름. SQL 에서 `pkg.f` / `schema.pkg.f` 로 부를 수 있다
+/// (패키지 상수·변수는 SQL 에서 쓸 수 없다: ORA-06553 PLS-221)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackageMeta {
+    pub schema: String,
+    pub name: String,
+    /// 서브프로그램(함수·프로시저) 이름
+    pub members: Vec<String>,
+}
+
 /// 시퀀스 (Oracle / PostgreSQL / SQL Server). 숫자는 DB 의 NUMBER(28) 범위를 잃지 않도록 문자열로 둔다
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SequenceMeta {

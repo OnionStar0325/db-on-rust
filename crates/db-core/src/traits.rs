@@ -1,6 +1,6 @@
 use crate::cursor::{BufferedCursor, RowCursor};
 use crate::error::DbError;
-use crate::model::{BoundValue, ColumnMeta, DatabaseKind, QueryResult, RoutineMeta, SequenceMeta, SynonymMeta, TableMeta};
+use crate::model::{BoundValue, ColumnMeta, DatabaseKind, PackageMeta, QueryResult, RoutineMeta, SequenceMeta, SynonymMeta, TableMeta};
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
@@ -119,6 +119,11 @@ pub trait SchemaProvider: Send + Sync {
     /// SQL Server 기본 스키마). 모르면 None (호출하는 쪽이 정한다)
     async fn current_schema(&mut self) -> Result<Option<String>, DbError> {
         Ok(None)
+    }
+
+    /// 스키마의 패키지와 서브프로그램 이름 (캐시 적재용, Oracle). 지원하지 않는 드라이버는 빈 목록.
+    async fn get_packages(&mut self, _schema: &str) -> Result<Vec<PackageMeta>, DbError> {
+        Ok(Vec::new())
     }
 
     /// 스키마의 시퀀스 (캐시 적재용). 지원하지 않는 드라이버는 빈 목록.

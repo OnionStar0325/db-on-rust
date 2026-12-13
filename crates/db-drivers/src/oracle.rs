@@ -372,7 +372,7 @@ mod native {
     use async_trait::async_trait;
     use db_core::{
         BoundValue, CancelHandle, ColumnMeta, ColumnType, DataValue, DbConnection, DbError, QueryResult, RowCursor,
-        RoutineMeta, RoutineParam, RowData, SchemaProvider, SequenceMeta, SynonymMeta, TableMeta,
+        PackageMeta, RoutineMeta, RoutineParam, RowData, SchemaProvider, SequenceMeta, SynonymMeta, TableMeta,
     };
     use std::collections::HashMap;
     use oracle::sql_type::OracleType;
@@ -1182,6 +1182,37 @@ mod native {
         }
 
         /// ALL_SEQUENCES. 값은 NUMBER(28) 까지 가므로 문자열로 읽는다 (LAST_NUMBER 는 캐시만큼 앞선 다음 값)
+        /// 패키지와 그 서브프로그램 (ALL_PROCEDURES: 패키지 행은 procedure_name 이 NULL)
+        async fn get_packages(&mut self, schema: &str) -> Result<Vec<PackageMeta>, DbError> {
+            let conn = Arc::clone(&self.conn);
+            let schema = schema.to_string();
+            task::spawn_blocking(move || {
+                let guard = lock(&conn)?;
+                let rows = guard
+                    .query_as::<(String, Option<String>)>(
+                        "SELECT object_name, procedure_name FROM all_procedures                           WHERE owner = :1 AND object_type = 'PACKAGE'                           ORDER BY object_name, subprogram_id",
+                        &[&schema],
+                    )
+                    .map_err(schema_err)?;
+                let mut out: Vec<PackageMeta> = Vec::new();
+                for r in rows {
+                    let (name, member) = r.map_err(schema_err)?;
+                    if out.last().is_none_or(|p| p.name != name) {
+                        out.push(PackageMeta { schema: schema.clone(), name: name.clone(), members: Vec::new() });
+                    }
+                    if let Some(m) = member {
+                        let p = out.last_mut().unwrap();
+                        if !p.members.contains(&m) {
+                            p.members.push(m);
+                        }
+                    }
+                }
+                Ok(out)
+            })
+            .await
+            .map_err(|e| DbError::SchemaError(e.to_string()))?
+        }
+
         async fn get_sequences(&mut self, schema: &str) -> Result<Vec<SequenceMeta>, DbError> {
             let conn = Arc::clone(&self.conn);
             let schema = schema.to_string();

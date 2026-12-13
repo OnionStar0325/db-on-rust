@@ -1582,7 +1582,8 @@ async fn validate_sql(
                 None => profiles.iter().any(|p| p.warn_nolock && cache::ukey(&p.connection_url) == key),
             }
         });
-    let markers = validate::validate_with(&masked, req.kind, schema.as_ref(), validate::Checks { nolock });
+    let names = req.connection_url.as_deref().filter(|_| schema.is_some()).map(|url| cache::names_for_validation(&state, url));
+    let markers = validate::validate_full(&masked, req.kind, schema.as_ref(), names.as_ref(), validate::Checks { nolock });
     Json(ValidateResponse { markers, schema_checked: schema.is_some() })
 }
 

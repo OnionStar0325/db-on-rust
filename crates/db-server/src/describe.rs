@@ -283,6 +283,7 @@ mod tests {
                     source: Some("CREATE OR REPLACE FUNCTION GET_SAL ...".into()),
                 }]),
                 synonyms: Some(vec![db_core::SynonymMeta { owner: "PUBLIC".into(), name: "STAFF".into(), target_owner: "HR".into(), target_name: "EMP".into() }]),
+                packages: None,
                 sequences: Some(vec![SequenceMeta {
                     schema: "HR".into(),
                     name: "SEQ_EMP".into(),
