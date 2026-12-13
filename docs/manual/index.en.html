@@ -952,6 +952,11 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. Version history</h2>
 <p>What changed in each version. Each link in an entry jumps to the paragraph that describes the feature and highlights it. In the other direction, the version tag next to a feature (for example <a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a>) links here. Versions with <code>-rc</code> in the name are pre-releases.</p>
+<h3 id="next" class="ver-entry">Next version (unreleased)<span class="meta">In development</span></h3>
+<ul>
+  <li>Inline views inside correlated subqueries (including table function arguments) can refer to outer query aliases again. In v0.2.0-rc.9, SQL check wrongly reported <code>Unknown table or alias</code> and autocomplete showed no columns. Other tables in the <code>FROM</code> that holds the inline view stay hidden.</li>
+  <li>Autocomplete suggests outer alias columns inside <code>OUTER APPLY</code> (including <code>UNION</code>). <code>b.*</code> in a CTE expands only the columns of <code>b</code>.</li>
+</ul>
 <h3 id="v0.2.0-rc.9" class="ver-entry">v0.2.0-rc.9<span class="meta">2026-12-13</span></h3>
 <ul>
   <li><a href="#complete-cte">CTE column completion</a>: suggests the columns of CTEs used in <code>FROM</code> (including CTEs built with <code>UNION</code>) and CTE names.</li>

@@ -952,6 +952,11 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. 버전 기록</h2>
 <p>버전마다 바뀐 내용입니다. 항목의 링크를 누르면 그 기능을 설명한 문단으로 가고, 그 문단이 표시됩니다. 거꾸로 본문에서 기능 옆의 버전 표시(예: <a class="since" href="#v0.2.0-rc.3" title="v0.2.0-rc.3에서 바뀐 내용 (버전 기록)">v0.2.0-rc.3</a>)를 누르면 여기로 옵니다. 버전 이름에 <code>-rc</code>가 붙은 것은 시험판입니다.</p>
+<h3 id="next" class="ver-entry">다음 버전 (출시 전)<span class="meta">개발 중</span></h3>
+<ul>
+  <li>상관 서브쿼리 안의 인라인 뷰(테이블 함수 인자 포함)에서 바깥 쿼리의 별칭을 다시 참조합니다. v0.2.0-rc.9에서 SQL 검사가 <code>Unknown table or alias</code>로 잘못 표시하고 자동 완성이 컬럼을 보여 주지 않던 문제입니다. 인라인 뷰를 둔 <code>FROM</code>의 다른 테이블은 그대로 보이지 않습니다.</li>
+  <li><code>OUTER APPLY</code> 안(<code>UNION</code> 포함)에서 바깥 별칭의 컬럼을 자동 완성합니다. CTE의 <code>b.*</code>는 <code>b</code>의 컬럼만 펼칩니다.</li>
+</ul>
 <h3 id="v0.2.0-rc.9" class="ver-entry">v0.2.0-rc.9<span class="meta">2026-12-13</span></h3>
 <ul>
   <li><a href="#complete-cte">CTE 컬럼 자동 완성</a>: <code>FROM</code>에 쓴 CTE(<code>UNION</code>으로 묶은 것 포함)의 컬럼과 CTE 이름을 추천합니다.</li>

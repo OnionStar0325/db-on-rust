@@ -502,8 +502,12 @@ struct Collector {
     branches: HashMap<usize, Vec<(Pos, usize)>>,
     /// 집합 연산 쿼리의 ORDER BY 식별자 위치 -> 쿼리 frame (마지막 가지가 아니라 결과 전체를 가리킨다)
     order_idents: HashMap<(u64, u64), usize>,
-    /// 바깥 쿼리의 FROM 이 보이지 않는 쿼리(CTE 본문, LATERAL/APPLY 가 아닌 인라인 뷰)의 본문 시작 위치
+    /// CTE 본문의 시작 위치: 본문에서는 문장의 FROM 이 보이지 않는다
     isolated: HashSet<(u64, u64)>,
+    /// LATERAL/APPLY 가 아닌 인라인 뷰 본문의 시작 위치: 같은 FROM 의 다른 테이블은 보이지 않지만,
+    /// 그 FROM 을 가진 쿼리가 상관 서브쿼리면 더 바깥 쿼리의 별칭은 보인다
+    /// (`SELECT (SELECT .. FROM (SELECT .. FROM fn(o.x)) v) FROM outer_t o` 의 o)
+    derived: HashSet<(u64, u64)>,
     /// CROSS/OUTER APPLY 의 인라인 뷰 본문 시작 위치 (바깥 FROM 이 보인다)
     applied: HashSet<(u64, u64)>,
 }
@@ -522,6 +526,7 @@ impl Default for Collector {
             branches: HashMap::new(),
             order_idents: HashMap::new(),
             isolated: HashSet::new(),
+            derived: HashSet::new(),
             applied: HashSet::new(),
         }
     }
@@ -575,10 +580,13 @@ impl Visitor for Collector {
         collect_aliases(&query.body, &mut self.select_aliases);
         collect_applied(&query.body, &mut self.applied);
         // 서브쿼리·인라인 뷰마다 별칭 범위를 따로 둔다 (같은 별칭을 안팎에서 써도 섞이지 않게).
-        // 상관 서브쿼리는 바깥 범위도 보지만, CTE 본문과 인라인 뷰는 바깥 FROM 을 보지 않는다
+        // 상관 서브쿼리는 바깥 범위도 보지만, CTE 본문은 바깥 FROM 을 보지 않고 인라인 뷰는 자기를 둔 FROM 을 건너뛴다
         let start = body_start(&query.body);
-        let parent = if start.is_some_and(|p| p.0 > 0 && self.isolated.contains(&p) && !self.applied.contains(&p)) {
+        let known = start.filter(|p| p.0 > 0 && !self.applied.contains(p));
+        let parent = if known.is_some_and(|p| self.isolated.contains(&p)) {
             None
+        } else if known.is_some_and(|p| self.derived.contains(&p)) {
+            self.frames[self.current(start)].parent
         } else {
             Some(self.current(start))
         };
@@ -666,7 +674,7 @@ impl Visitor for Collector {
             other => {
                 if let TableFactor::Derived { lateral: false, subquery, .. } = other {
                     if let Some(p) = body_start(&subquery.body) {
-                        self.isolated.insert(p);
+                        self.derived.insert(p);
                     }
                 }
                 // 인라인 뷰·테이블 함수의 별칭은 범위에 등록한다 (a.col 의 컬럼은 검사하지 않음)
@@ -1199,6 +1207,24 @@ select a.b_col1, a.b_col2
         // 괄호로 묶은 가지, CTE 본문의 UNION
         assert!(check("(SELECT a.col1 FROM tbl_a a) UNION (SELECT a.b_col1 FROM tbl_b a)").is_empty());
         assert!(check("WITH w AS (SELECT a.col1 k FROM tbl_a a UNION ALL SELECT a.b_col1 FROM tbl_b a) SELECT w.k FROM w").is_empty());
+    }
+
+    #[test]
+    fn inline_views_in_correlated_subqueries_see_outer_queries() {
+        let mut s = Schema::new();
+        s.insert("tbl_a".into(), ["id", "a_nm"].iter().map(|c| c.to_string()).collect());
+        s.insert("tbl_b".into(), ["a_id", "tbl_b_column", "b_col2"].iter().map(|c| c.to_string()).collect());
+        s.insert("tbl_d".into(), ["k"].iter().map(|c| c.to_string()).collect());
+        // CTE c = a JOIN b (b.*). 스칼라 서브쿼리 안 인라인 뷰의 테이블 함수 인자, OUTER APPLY(UNION) 의 WHERE 에서 바깥 c / cc 를 쓴다
+        let cte = "WITH c AS (SELECT a.id, b.* FROM tbl_a a JOIN tbl_b b ON b.a_id = a.id) ";
+        for (kind, sql) in [
+            (DatabaseKind::Oracle, format!("{cte}SELECT c.id, CASE WHEN c.id > 0 THEN (SELECT MAX(x.column_value) FROM (SELECT t.column_value FROM TABLE(fn_list(c.tbl_b_column, 1)) t WHERE t.column_value > c.b_col2) x) END v, o.k FROM c OUTER APPLY (SELECT d.k FROM tbl_d d WHERE d.k = c.tbl_b_column UNION ALL SELECT e.k FROM tbl_d e WHERE e.k = c.b_col2) o")),
+            (DatabaseKind::Oracle, format!("{cte}SELECT cc.id, CASE WHEN cc.id > 0 THEN (SELECT MAX(x.column_value) FROM (SELECT t.column_value FROM TABLE(fn_list(cc.tbl_b_column, 1)) t WHERE t.column_value > cc.b_col2) x) END v, o.k FROM c cc OUTER APPLY (SELECT d.k FROM tbl_d d WHERE d.k = cc.tbl_b_column UNION ALL SELECT e.k FROM tbl_d e WHERE e.k = cc.b_col2) o")),
+            (DatabaseKind::Mssql, format!("{cte}SELECT cc.id, CASE WHEN cc.id > 0 THEN (SELECT MAX(x.v) FROM (SELECT t.v FROM dbo.fn_list(cc.tbl_b_column, 1) t WHERE t.v > cc.b_col2) x) END v, o.k FROM c cc OUTER APPLY (SELECT d.k FROM tbl_d d WHERE d.k = cc.tbl_b_column UNION ALL SELECT e.k FROM tbl_d e WHERE e.k = cc.b_col2) o")),
+        ] {
+            let m: Vec<String> = validate(&sql, kind, Some(&s)).into_iter().map(|m| m.message).collect();
+            assert!(m.is_empty(), "{kind:?}: {m:?}");
+        }
     }
 
     #[test]

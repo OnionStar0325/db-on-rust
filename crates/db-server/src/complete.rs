@@ -131,7 +131,7 @@ fn is_table_context(before: &str) -> bool {
     tail.is_empty() || tail.ends_with(',')
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Clone)]
 struct TableRef {
     schema: Option<String>,
     table: String,
@@ -168,7 +168,7 @@ fn extract_refs(sql: &str) -> Vec<TableRef> {
     let alias_ok = |a: &str| !a.is_empty() && !NOT_ALIAS.contains(&a.to_lowercase().as_str());
 
     // FROM a x, b y ...
-    let from_re = Regex::new(r"(?is)\bfrom\b(.*?)(?:\bwhere\b|\bgroup\b|\border\b|\bhaving\b|\bunion\b|\bconnect\b|\bfetch\b|\blimit\b|\bjoin\b|\bleft\b|\bright\b|\binner\b|\bfull\b|\bcross\b|;|\(|\)|$)")
+    let from_re = Regex::new(r"(?is)\bfrom\b(.*?)(?:\bwhere\b|\bgroup\b|\border\b|\bhaving\b|\bunion\b|\bconnect\b|\bfetch\b|\blimit\b|\bjoin\b|\bleft\b|\bright\b|\binner\b|\bfull\b|\bcross\b|\bouter\b|\bapply\b|\bnatural\b|\bminus\b|\bexcept\b|\bintersect\b|\bstart\b|\bpivot\b|\bunpivot\b|;|\(|\)|$)")
         .expect("valid regex");
     let item_re = Regex::new(r#"^\s*([A-Za-z0-9_$#."`\[\]]+)(?:\s+(?:as\s+)?([A-Za-z_][A-Za-z0-9_$#]*))?\s*$"#).expect("valid regex");
     for cap in from_re.captures_iter(sql) {
@@ -588,6 +588,8 @@ struct InlineView {
     columns: Vec<(String, String)>,
     /// `*` / `t.*` 가 펼칠 안쪽 SQL (안쪽 FROM 의 테이블 컬럼으로 채운다)
     star_sql: Option<String>,
+    /// `t.*` 만 있으면 그 한정자들 (그 테이블의 컬럼만 펼친다). 비어 있으면 `*` 로 모든 테이블
+    star_only: Vec<String>,
     /// FROM 에서 참조한 CTE (설명에 `CTE` 로 보인다)
     cte: bool,
 }
@@ -602,6 +604,7 @@ struct Cte {
     /// 컬럼 목록이 있으면 그 이름, 없으면 첫 SELECT 의 목록 (UNION 이면 첫 SELECT 의 이름이 CTE 의 컬럼 이름이다)
     columns: Vec<(String, String)>,
     star_sql: Option<String>,
+    star_only: Vec<String>,
 }
 
 fn tok_word(toks: &[Lexed], i: usize) -> Option<&str> {
@@ -631,7 +634,7 @@ fn paren_pairs(toks: &[Lexed]) -> Vec<Option<usize>> {
 
 /// `( SELECT ...` 의 SELECT 목록 (open: 여는 괄호 토큰, end: 닫는 괄호 토큰): 괄호 단계 0 의 항목을 FROM(또는 끝)까지 쉼표로 나눈다.
 /// 반환: (이름, 원문 삽입 문자열) 목록과 `*` 를 펼칠 안쪽 SQL
-fn select_list(chars: &[char], toks: &[Lexed], open: usize, end: usize) -> (Vec<(String, String)>, Option<String>) {
+fn select_list(chars: &[char], toks: &[Lexed], open: usize, end: usize) -> (Vec<(String, String)>, Option<String>, Vec<String>) {
     let word = |i: usize| tok_word(toks, i);
     let mut items: Vec<Vec<usize>> = vec![Vec::new()];
     let mut depth = 0usize;
@@ -662,10 +665,21 @@ fn select_list(chars: &[char], toks: &[Lexed], open: usize, end: usize) -> (Vec<
     }
     let mut columns = Vec::new();
     let mut star = false;
+    let mut bare_star = false;
+    let mut star_only: Vec<String> = Vec::new();
     for item in items.iter().filter(|x| !x.is_empty()) {
         let last = *item.last().unwrap();
         match &toks[last].tok {
-            Tok::Punct('*') => star = true,
+            Tok::Punct('*') => {
+                star = true;
+                // `b.*`: 한정자 b 의 컬럼만
+                let n = item.len();
+                if n >= 3 && toks[item[n - 2]].tok == Tok::Punct('.') && matches!(toks[item[n - 3]].tok, Tok::Word(_)) {
+                    star_only.push(ident_text(chars, toks[item[n - 3]].start));
+                } else {
+                    bare_star = true;
+                }
+            }
             Tok::Word(_) => columns.push((ident_text(chars, toks[last].start), ident_source(chars, toks[last].start))),
             _ => {}
         }
@@ -675,7 +689,10 @@ fn select_list(chars: &[char], toks: &[Lexed], open: usize, end: usize) -> (Vec<
         let to = toks.get(end).map(|t| t.start).unwrap_or(chars.len());
         chars[from..to].iter().collect::<String>()
     });
-    (columns, star_sql)
+    if bare_star {
+        star_only.clear();
+    }
+    (columns, star_sql, star_only)
 }
 
 /// 문장의 CTE 정의들 (`WITH a AS (...), b (x, y) AS (...)`)
@@ -716,10 +733,10 @@ fn ctes(sql: &str) -> Vec<Cte> {
             continue;
         }
         let end = close_of[i].unwrap_or(toks.len());
-        let (columns, star_sql) = select_list(&chars, &toks, i, end);
+        let (columns, star_sql, star_only) = select_list(&chars, &toks, i, end);
         let range_end = toks.get(end).map(|t| t.start).unwrap_or(chars.len());
         let columns = if listed.is_empty() { columns } else { listed };
-        out.push(Cte { name: ident_text(&chars, toks[n].start), start: t.start, end: range_end, columns, star_sql });
+        out.push(Cte { name: ident_text(&chars, toks[n].start), start: t.start, end: range_end, columns, star_sql, star_only });
     }
     out
 }
@@ -778,9 +795,9 @@ fn inline_views(sql: &str) -> Vec<InlineView> {
         let alias = word(k)
             .filter(|w| !NOT_ALIAS.contains(w) && *w != "as")
             .map(|_| ident_text(&chars, toks[k].start));
-        let (columns, star_sql) = select_list(&chars, &toks, i, end);
+        let (columns, star_sql, star_only) = select_list(&chars, &toks, i, end);
         let range_end = toks.get(end).map(|t| t.start).unwrap_or(chars.len());
-        out.push(InlineView { start: t.start, end: range_end, alias, columns, star_sql, cte: false });
+        out.push(InlineView { start: t.start, end: range_end, alias, columns, star_sql, star_only, cte: false });
     }
     out
 }
@@ -1057,9 +1074,16 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
     let other_ctes: Vec<&Cte> = all_ctes.iter().filter(|c| !inside(c.start, c.end)).collect();
     // `SELECT a.x FROM t1 a UNION ALL SELECT a.| FROM t2 a`: 커서가 없는 집합 연산 가지의 FROM 은 보지 않는다
     let other_branches = other_set_branches(&chars, pos0);
-    // `( SELECT ... )` 괄호 (여는 괄호, 닫는 괄호 문자 위치, 벽 여부). 벽 = CTE 본문 또는 FROM 의 인라인 뷰 (LATERAL/APPLY 제외):
-    // 그 안에서는 바깥 쿼리의 FROM 이 보이지 않는다. WHERE / SELECT 목록의 서브쿼리(상관 서브쿼리)는 바깥 FROM 이 보인다
-    let groups: Vec<(usize, usize, bool)> = {
+    // `( SELECT ... )` 괄호 (여는 괄호, 닫는 괄호 문자 위치, 종류).
+    // 종류: Sub = WHERE / SELECT 목록의 서브쿼리와 LATERAL/APPLY (바깥 쿼리가 모두 보인다),
+    // Derived = FROM 의 인라인 뷰 (그 FROM 의 다른 테이블은 보이지 않지만 더 바깥 쿼리는 보인다), Cte = CTE 본문 (문장의 FROM 이 보이지 않는다)
+    #[derive(Clone, Copy, PartialEq)]
+    enum Group {
+        Sub,
+        Derived,
+        Cte,
+    }
+    let groups: Vec<(usize, usize, Group)> = {
         let toks = lex(&chars);
         let close_of = paren_pairs(&toks);
         let mut out = Vec::new();
@@ -1072,26 +1096,37 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
             let lateral = matches!(prev, Some("lateral" | "apply"));
             let derived = matches!(prev, Some("from" | "join"))
                 || (i > 0 && toks[i - 1].tok == Tok::Punct(',') && analyze_clause(&chars, t.start).clause == Clause::From);
-            let cte = all_ctes.iter().any(|c| c.start == t.start);
-            out.push((t.start, end, cte || (derived && !lateral)));
+            let kind = if all_ctes.iter().any(|c| c.start == t.start) {
+                Group::Cte
+            } else if derived && !lateral {
+                Group::Derived
+            } else {
+                Group::Sub
+            };
+            out.push((t.start, end, kind));
         }
         out
     };
-    // 커서를 감싼 쿼리 단계 (안쪽부터, 각 [시작, 끝)). 벽에서 멈추고, 벽이 없으면 문장 전체가 마지막
-    let levels: Vec<(usize, usize)> = {
-        let mut containing: Vec<&(usize, usize, bool)> = groups.iter().filter(|g| inside(g.0, g.1)).collect();
+    // 커서에서 보이는 쿼리 단계 (안쪽부터): (시작, 끝, 이 단계 안쪽의 한 단계 범위 — 그 FROM 은 안쪽 단계 몫이라 뺀다).
+    // 인라인 뷰를 둔 단계는 건너뛰고, CTE 본문에서 멈춘다
+    let levels: Vec<(usize, usize, Option<(usize, usize)>)> = {
+        let mut containing: Vec<&(usize, usize, Group)> = groups.iter().filter(|g| inside(g.0, g.1)).collect();
         containing.sort_by_key(|g| std::cmp::Reverse(g.0));
+        let mut all: Vec<(usize, usize, Option<Group>)> = containing.iter().map(|g| (g.0 + 1, g.1, Some(g.2))).collect();
+        all.push((0, chars.len(), None));
         let mut out = Vec::new();
-        let mut walled = false;
-        for g in containing {
-            out.push((g.0 + 1, g.1));
-            if g.2 {
-                walled = true;
-                break;
+        let mut skip = false;
+        let mut inner: Option<(usize, usize)> = None;
+        for (lo, hi, kind) in all {
+            if !skip {
+                out.push((lo, hi, inner));
             }
-        }
-        if !walled {
-            out.push((0, chars.len()));
+            inner = Some((lo, hi));
+            match kind {
+                Some(Group::Cte) => break,
+                Some(Group::Derived) => skip = true,
+                _ => skip = false,
+            }
         }
         out
     };
@@ -1112,20 +1147,13 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
         m
     };
     let hidden_at = |p: usize| hidden_mask.get(p).copied().unwrap_or(false);
-    // 범위 [lo, hi) 에서 보이는 (테이블 참조, CTE 참조, 인라인 뷰·CTE 뷰)
-    let scan = |(lo, hi): (usize, usize)| -> (Vec<TableRef>, Vec<TableRef>, Vec<InlineView>) {
-        let masked: String = chars
-            .iter()
-            .enumerate()
-            .map(|(i, &c)| if c != '\n' && (i < lo || i >= hi || hidden_at(i)) { ' ' } else { c })
-            .collect();
+    // 한 단계 [lo, hi) 에서 보이는 (테이블 참조, CTE 참조, 인라인 뷰·CTE 뷰). 안쪽 단계(inner)는 지우고 본다
+    let scan = |(lo, hi, inner): (usize, usize, Option<(usize, usize)>)| -> (Vec<TableRef>, Vec<TableRef>, Vec<InlineView>) {
+        let out_of = |i: usize| i < lo || i >= hi || hidden_at(i) || inner.is_some_and(|(s, e)| i >= s && i < e);
+        let masked: String = chars.iter().enumerate().map(|(i, &c)| if c != '\n' && out_of(i) { ' ' } else { c }).collect();
         let (cte_refs, table_refs): (Vec<TableRef>, Vec<TableRef>) =
             extract_refs(&masked).into_iter().partition(|r| r.schema.is_none() && other_ctes.iter().any(|c| eq(&c.name, &r.table)));
-        let mut views: Vec<InlineView> = all_views
-            .iter()
-            .filter(|v| !inside(v.start, v.end) && v.start >= lo && v.start < hi && !hidden_at(v.start))
-            .cloned()
-            .collect();
+        let mut views: Vec<InlineView> = all_views.iter().filter(|v| !inside(v.start, v.end) && !out_of(v.start)).cloned().collect();
         views.extend(cte_refs.iter().filter_map(|r| {
             let c = other_ctes.iter().find(|c| eq(&c.name, &r.table))?;
             Some(InlineView {
@@ -1134,22 +1162,25 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                 alias: Some(r.alias.clone().unwrap_or_else(|| c.name.clone())),
                 columns: c.columns.clone(),
                 star_sql: c.star_sql.clone(),
+                star_only: c.star_only.clone(),
                 cte: true,
             })
         }));
         (table_refs, cte_refs, views)
     };
-    let region = *levels.last().unwrap_or(&(0, chars.len()));
-    let (refs, cte_refs, region_views) = scan(region);
-    let views: Vec<&InlineView> = region_views.iter().collect();
+    let scans: Vec<(Vec<TableRef>, Vec<TableRef>, Vec<InlineView>)> = levels.iter().map(|&l| scan(l)).collect();
+    // 보이는 모든 단계의 참조 (접두어 없는 컬럼 제안)
+    let refs: Vec<TableRef> = scans.iter().flat_map(|s| s.0.iter().cloned()).collect();
+    let cte_refs: Vec<TableRef> = scans.iter().flat_map(|s| s.1.iter().cloned()).collect();
+    let views: Vec<&InlineView> = scans.iter().flat_map(|s| s.2.iter()).collect();
     // `별칭.`: 안쪽 쿼리의 같은 별칭이 먼저다 (상관 서브쿼리 안의 `e.` 는 바깥의 e 가 아니라 서브쿼리의 e)
     let qualifier_scan = cur.qualifier.as_deref().and_then(|q| {
-        levels.iter().map(|&l| scan(l)).find(|(rs, _, vs)| {
+        scans.iter().find(|(rs, _, vs)| {
             vs.iter().any(|v| v.alias.as_deref().is_some_and(|a| eq(a, q)))
                 || rs.iter().any(|r| r.alias.as_deref().map(|a| eq(a, q)).unwrap_or(false) || (r.alias.is_none() && eq(&r.table, q)))
         })
     });
-    let (qrefs, qviews): (&[TableRef], Vec<&InlineView>) = match &qualifier_scan {
+    let (qrefs, qviews): (&[TableRef], Vec<&InlineView>) = match qualifier_scan {
         Some((rs, _, vs)) => (rs, vs.iter().collect()),
         None => (&refs, views.clone()),
     };
@@ -1161,7 +1192,10 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
         let label = v.alias.as_ref().map(|a| format!("{a} ({kind})")).unwrap_or_else(|| kind.to_string());
         let mut cols: Vec<(String, String, String)> = v.columns.iter().map(|(n, src)| (n.clone(), src.clone(), label.clone())).collect();
         if let Some(inner) = &v.star_sql {
-            for r in extract_refs(inner) {
+            let wanted = |r: &TableRef| {
+                v.star_only.is_empty() || v.star_only.iter().any(|q| r.alias.as_deref().map(|a| eq(a, q)).unwrap_or_else(|| eq(&r.table, q)))
+            };
+            for r in extract_refs(inner).into_iter().filter(wanted) {
                 for (_, t) in ctx.find_tables(r.schema.as_deref(), &r.table) {
                     cols.extend(t.columns.iter().map(|c| (c.name.clone(), ident_for(ctx.kind, &c.name), label.clone())));
                 }
@@ -1699,6 +1733,18 @@ mod tests {
         assert_eq!(labels(&r), vec!["DEPT_ID", "EMP_ID", "EMP_NAME"]);
         let r = run("SELECT x.k FROM (SELECT e.emp_id k FROM sample_emp e UNION SELECT e.| FROM sample_dept e) x");
         assert_eq!(labels(&r), vec!["DEPT_ID", "DEPT_NAME"]);
+    }
+
+    #[test]
+    fn cte_star_columns_in_inline_view_function_args_and_outer_apply() {
+        // CTE c = a JOIN b, `b.*` 는 b 의 컬럼만. 상관 서브쿼리 안 인라인 뷰의 테이블 함수 인자, OUTER APPLY(UNION) 의 WHERE 에서 바깥 cc 가 보인다
+        let q = "WITH c AS (SELECT d.dept_name, e.* FROM sample_dept d JOIN sample_emp e ON e.dept_id = d.dept_id) SELECT CASE WHEN cc.emp_id > 0 THEN (SELECT MAX(x.v) FROM (SELECT t.v FROM TABLE(fn_list(cc.@, 1)) t WHERE t.v > 0) x) END v FROM c cc OUTER APPLY (SELECT d.dept_id FROM sample_dept d WHERE d.dept_id = cc.emp_id UNION ALL SELECT d.dept_id FROM sample_dept d WHERE d.dept_name = cc.#) o";
+        let want = vec!["DEPT_ID", "dept_name", "EMP_ID", "EMP_NAME"];
+        assert_eq!(labels(&run(&q.replace('@', "|").replace('#', "x"))), want);
+        assert_eq!(labels(&run(&q.replace('@', "x").replace('#', "|"))), want);
+        // 인라인 뷰를 둔 FROM 의 다른 테이블은 보이지 않는다
+        let r = run("SELECT * FROM sample_dept d, (SELECT e.emp_id FROM sample_emp e WHERE d.|) v");
+        assert!(labels(&r).is_empty(), "{:?}", labels(&r));
     }
 
     #[test]
