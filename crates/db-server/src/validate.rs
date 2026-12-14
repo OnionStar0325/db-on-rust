@@ -102,9 +102,33 @@ pub fn validate_full(sql: &str, kind: DatabaseKind, schema: Option<&Schema>, nam
     if sql.trim().is_empty() {
         return vec![];
     }
+    // Oracle 계층 쿼리: 파서가 모르는 NOCYCLE / SIBLINGS / CONNECT_BY_ROOT / PRIOR 는 공백으로 지운다 (위치 유지)
+    let hier = if kind == DatabaseKind::Oracle { mask_oracle_hierarchy(sql, dialect.as_ref()) } else { None };
+    let sql = hier.as_deref().unwrap_or(sql);
+    // START WITH 없는 CONNECT BY, 계층 절 뒤의 GROUP BY 는 정상 문법이지만 파서가 받지 않는다.
+    // 파서가 받는 모양으로 바꿔 검사하고 마커 위치를 원래 SQL 로 되돌린다
+    if kind == DatabaseKind::Oracle {
+        if let Some((patched, pieces)) = rewrite_hierarchy(sql, dialect.as_ref()) {
+            let markers = parse_and_check(&patched, dialect.as_ref(), kind, schema, names, checks);
+            if let Some(mapped) = map_markers(markers, &patched, &pieces, sql) {
+                return mapped;
+            }
+            // 넣은 글자에 걸린 오류(조건이 덜 쓰인 경우 등)는 원래 SQL 로 검사한다
+        }
+    }
+    parse_and_check(sql, dialect.as_ref(), kind, schema, names, checks)
+}
 
-    match Parser::parse_sql(dialect.as_ref(), sql) {
+fn parse_and_check(sql: &str, dialect: &dyn Dialect, kind: DatabaseKind, schema: Option<&Schema>, names: Option<&Names>, checks: Checks) -> Vec<Marker> {
+    match Parser::parse_sql(dialect, sql) {
         Ok(statements) => {
+            // GenericDialect 는 ClickHouse 의 `LIMIT n BY expr` 를 받아 `FROM t conect BY x` 같은 오타도 통과시킨다.
+            // Oracle 에는 이 문법이 없으므로 구문 오류로 본다
+            if kind == DatabaseKind::Oracle {
+                if let Some(err) = limit_by_error(sql, dialect, &statements) {
+                    return syntax_markers(sql, dialect, &err, schema);
+                }
+            }
             let mut markers = match schema {
                 Some(schema) => check_schema(&statements, schema, names.unwrap_or(&Names::default()), kind),
                 None => vec![],
@@ -114,8 +138,216 @@ pub fn validate_full(sql: &str, kind: DatabaseKind, schema: Option<&Schema>, nam
             }
             markers
         }
-        Err(err) => syntax_markers(sql, dialect.as_ref(), &err.to_string(), schema),
+        Err(err) => syntax_markers(sql, dialect, &err.to_string(), schema),
     }
+}
+
+// ---------------------------------------------------------------- Oracle 계층 쿼리
+
+/// Oracle 계층 쿼리에서 파서가 모르는 단어를 같은 길이의 공백으로 바꾼 SQL. 없으면 None.
+/// - `CONNECT BY NOCYCLE` 의 NOCYCLE, `ORDER SIBLINGS BY` 의 SIBLINGS
+/// - 단항 연산자 `CONNECT_BY_ROOT expr`, `PRIOR expr` (PRIOR 는 Oracle 예약어. CONNECT BY 밖의 select 목록에서도 쓴다)
+///
+/// CONNECT BY 가 있는 문장에서만 지운다.
+fn mask_oracle_hierarchy(sql: &str, dialect: &dyn Dialect) -> Option<String> {
+    let tokens = Tokenizer::new(dialect, sql).tokenize_with_location().ok()?;
+    let solid: Vec<_> = tokens.iter().filter(|t| !matches!(t.token, Token::Whitespace(_))).collect();
+    let is = |i: usize, w: &str| matches!(solid.get(i).map(|t| &t.token), Some(Token::Word(x)) if x.quote_style.is_none() && x.value.eq_ignore_ascii_case(w));
+    // 문장 번호 (`;` 로 나눈다). CONNECT BY 가 있는 문장에서만 지운다 (다른 문장의 오타 `conect by prior` 등은 그대로 오류)
+    let stmt: Vec<usize> = solid.iter().scan(0, |n, t| {
+        let cur = *n;
+        if matches!(t.token, Token::SemiColon) {
+            *n += 1;
+        }
+        Some(cur)
+    }).collect();
+    let hierarchical: HashSet<usize> = (0..solid.len()).filter(|&i| is(i, "connect") && is(i + 1, "by")).map(|i| stmt[i]).collect();
+    let ranges: Vec<TextRange> = (0..solid.len())
+        .filter(|&i| hierarchical.contains(&stmt[i]))
+        .filter(|&i| {
+            (is(i, "nocycle") && i >= 2 && is(i - 2, "connect") && is(i - 1, "by"))
+                || (is(i, "siblings") && i >= 1 && is(i - 1, "order") && is(i + 1, "by"))
+                || ((is(i, "connect_by_root") || is(i, "prior")) && !matches!(solid.get(i + 1).map(|t| &t.token), None | Some(Token::EOF | Token::Comma | Token::RParen | Token::SemiColon | Token::Period)))
+        })
+        .map(|i| ((solid[i].span.start.line, solid[i].span.start.column), (solid[i].span.end.line, solid[i].span.end.column)))
+        .collect();
+    blank_ranges(sql, &ranges)
+}
+
+/// 바꾼 SQL 의 조각: 바꾼 SQL 의 [시작, 끝) 글자 위치와, 원래 SQL 에서 온 조각이면 원래 시작 위치 (넣은 글자면 None)
+type Piece = (usize, usize, Option<usize>);
+
+/// 넣는 START WITH (조건은 항상 참)
+const START_WITH_FILLER: &str = " START WITH 1=1";
+
+/// 파서가 받는 모양으로 바꾼 Oracle 계층 쿼리 절. 바꿀 것이 없으면 None.
+/// - START WITH 없는 `CONNECT BY` 조건 뒤에 `START WITH 1=1` 을 넣는다
+/// - 계층 절(START WITH / CONNECT BY) 뒤의 `GROUP BY` / `HAVING` 을 계층 절 앞으로 옮긴다 (파서는 계층 절이 HAVING 뒤에 와야 한다)
+///
+/// 같은 괄호 깊이에서 본다. 계층 절은 다음 절 키워드(ORDER, UNION 등), 닫는 괄호, `;`, 문서 끝에서 끝난다.
+fn rewrite_hierarchy(sql: &str, dialect: &dyn Dialect) -> Option<(String, Vec<Piece>)> {
+    let tokens = Tokenizer::new(dialect, sql).tokenize_with_location().ok()?;
+    let solid: Vec<_> = tokens.iter().filter(|t| !matches!(t.token, Token::Whitespace(_) | Token::EOF)).collect();
+    let word = |i: usize| match solid.get(i).map(|t| &t.token) {
+        Some(Token::Word(w)) if w.quote_style.is_none() => Some(w.value.to_uppercase()),
+        _ => None,
+    };
+    let is = |i: usize, w: &str| word(i).as_deref() == Some(w);
+    // 줄·칸 → 글자 위치
+    let mut line_starts = vec![0usize];
+    for (i, c) in sql.chars().enumerate() {
+        if c == '\n' {
+            line_starts.push(i + 1);
+        }
+    }
+    let off = |line: u64, col: u64| line_starts.get(line as usize - 1).map_or(usize::MAX, |s| s + col as usize - 1);
+    let start_of = |i: usize| off(solid[i].span.start.line, solid[i].span.start.column);
+    let end_of = |i: usize| off(solid[i].span.end.line, solid[i].span.end.column);
+    let mut depth = Vec::with_capacity(solid.len());
+    let mut d = 0i32;
+    for t in &solid {
+        if matches!(t.token, Token::RParen) {
+            d -= 1;
+        }
+        depth.push(d);
+        if matches!(t.token, Token::LParen) {
+            d += 1;
+        }
+    }
+    // 같은 깊이에서 i 부터 절이 끝나는 토큰 (ends 중 하나, 더 얕은 괄호, `;`, 끝)
+    let clause_end = |i: usize, ends: &[&str]| {
+        let mut k = i;
+        while k < solid.len() && depth[k] >= depth[i] && !matches!(solid[k].token, Token::SemiColon) {
+            if depth[k] == depth[i] && k > i && word(k).is_some_and(|w| ends.contains(&w.as_str())) {
+                break;
+            }
+            k += 1;
+        }
+        k
+    };
+    const AFTER_HIERARCHY: &[&str] = &["GROUP", "HAVING", "ORDER", "UNION", "INTERSECT", "MINUS", "EXCEPT", "FETCH", "OFFSET", "FOR", "MODEL", "WINDOW", "LIMIT"];
+    const AFTER_GROUP: &[&str] = &["ORDER", "UNION", "INTERSECT", "MINUS", "EXCEPT", "FETCH", "OFFSET", "FOR", "MODEL", "WINDOW", "LIMIT", "START", "CONNECT"];
+    // (계층 절 시작, 끝(exclusive) 토큰, START WITH 넣을 토큰 위치(그 토큰 끝 뒤), GROUP/HAVING 끝 토큰(exclusive))
+    let mut edits: Vec<(usize, usize, Option<usize>, Option<usize>)> = Vec::new();
+    let mut i = 0;
+    while i < solid.len() {
+        let starts = (is(i, "START") && is(i + 1, "WITH")) || (is(i, "CONNECT") && is(i + 1, "BY"));
+        // `WITH` 앞의 START 만: CTE 의 `WITH` 와 헷갈리지 않게 SELECT 안(앞에 FROM 이 있는)에서만 본다
+        if !starts || !(0..i).rev().take_while(|&j| depth[j] >= depth[i]).any(|j| depth[j] == depth[i] && is(j, "FROM")) {
+            i += 1;
+            continue;
+        }
+        // 계층 절: START WITH 와 CONNECT BY 두 부분 (어느 쪽이 먼저든)
+        let first_end = clause_end(i + 2, &[AFTER_HIERARCHY, &["START", "CONNECT"]].concat());
+        let (h_end, start_with_at) = if first_end < solid.len() && depth[first_end] == depth[i] && (is(first_end, "START") || is(first_end, "CONNECT")) {
+            (clause_end(first_end + 2, AFTER_HIERARCHY), None)
+        } else if is(i, "CONNECT") {
+            (first_end, Some(first_end - 1))
+        } else {
+            (first_end, None)
+        };
+        let group_end = (h_end < solid.len() && depth[h_end] == depth[i] && (is(h_end, "GROUP") || is(h_end, "HAVING")))
+            .then(|| clause_end(h_end, AFTER_GROUP));
+        if start_with_at.is_some() || group_end.is_some() {
+            edits.push((i, h_end, start_with_at, group_end));
+        }
+        i = group_end.unwrap_or(h_end).max(i + 1);
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    let chars: Vec<char> = sql.chars().collect();
+    let mut out = String::with_capacity(sql.len() + 32);
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut n = 0usize;
+    let mut push = |out: &mut String, pieces: &mut Vec<Piece>, from: Option<usize>, text: &str| {
+        let len = text.chars().count();
+        if len > 0 {
+            out.push_str(text);
+            pieces.push((n, n + len, from));
+            n += len;
+        }
+    };
+    let orig = |a: usize, b: usize| chars[a..b].iter().collect::<String>();
+    let mut prev = 0usize;
+    for (hs, he, sw, ge) in edits {
+        let (h_from, h_to) = (start_of(hs), end_of(he - 1));
+        push(&mut out, &mut pieces, Some(prev), &orig(prev, h_from));
+        if let Some(ge) = ge {
+            let (g_from, g_to) = (start_of(he), end_of(ge - 1));
+            push(&mut out, &mut pieces, Some(g_from), &orig(g_from, g_to));
+            push(&mut out, &mut pieces, None, " ");
+        }
+        push(&mut out, &mut pieces, Some(h_from), &orig(h_from, h_to));
+        if sw.is_some() {
+            push(&mut out, &mut pieces, None, START_WITH_FILLER);
+        }
+        prev = match ge {
+            Some(ge) => end_of(ge - 1),
+            None => h_to,
+        };
+    }
+    push(&mut out, &mut pieces, Some(prev), &orig(prev, chars.len()));
+    Some((out, pieces))
+}
+
+/// 바꾼 SQL 의 마커를 원래 SQL 위치로. 넣은 글자에 걸린 마커가 있으면 None
+fn map_markers(markers: Vec<Marker>, patched: &str, pieces: &[Piece], sql: &str) -> Option<Vec<Marker>> {
+    let starts = |text: &str| {
+        let mut v = vec![0usize];
+        v.extend(text.chars().enumerate().filter(|(_, c)| *c == '\n').map(|(i, _)| i + 1));
+        v
+    };
+    let (p_lines, o_lines) = (starts(patched), starts(sql));
+    let to_orig = |at: usize| pieces.iter().find(|p| at >= p.0 && at < p.1).and_then(|p| p.2.map(|o| o + at - p.0));
+    let line_col = |at: usize| {
+        let line = o_lines.partition_point(|&s| s <= at);
+        (line as u64, (at - o_lines[line - 1] + 1) as u64)
+    };
+    markers
+        .into_iter()
+        .map(|m| {
+            let base = *p_lines.get(m.line as usize - 1)?;
+            let s = to_orig(base + m.start_col as usize - 1)?;
+            let width = m.end_col.saturating_sub(m.start_col).max(1) as usize;
+            let e = to_orig(base + m.start_col as usize - 1 + width - 1).filter(|&e| e >= s).map_or(s + 1, |e| e + 1);
+            let (line, start_col) = line_col(s);
+            let (end_line, end_col) = line_col(e - 1);
+            Some(Marker { line, start_col, end_col: if end_line == line { end_col + 1 } else { start_col + 1 }, ..m })
+        })
+        .collect()
+}
+
+/// 쿼리에 `... BY expr`(ClickHouse LIMIT BY)가 있으면 그 BY 위치의 구문 오류 메시지
+fn limit_by_error(sql: &str, dialect: &dyn Dialect, statements: &[Statement]) -> Option<String> {
+    struct Find(Option<(u64, u64)>);
+    impl Visitor for Find {
+        type Break = ();
+        fn pre_visit_query(&mut self, q: &Query) -> ControlFlow<()> {
+            if let Some(e) = q.limit_by.first() {
+                let s = sqlparser::ast::Spanned::span(e).start;
+                self.0 = Some((s.line, s.column));
+                return ControlFlow::Break(());
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let mut f = Find(None);
+    for s in statements {
+        if s.visit(&mut f).is_break() {
+            break;
+        }
+    }
+    let at = f.0?;
+    // 첫 식 앞의 마지막 BY
+    let tokens = Tokenizer::new(dialect, sql).tokenize_with_location().ok()?;
+    let by = tokens
+        .iter()
+        .filter(|t| matches!(&t.token, Token::Word(w) if w.quote_style.is_none() && w.value.eq_ignore_ascii_case("by")))
+        .rfind(|t| (t.span.start.line, t.span.start.column) < at)
+        .map(|t| (t.span.start.line, t.span.start.column))
+        .unwrap_or(at);
+    Some(format!("Expected: end of statement, found: BY at Line: {}, Column: {}", by.0, by.1))
 }
 
 // ---------------------------------------------------------------- SQL Server NOLOCK 경고
@@ -1237,6 +1469,9 @@ const BUILTIN_IDENTS: &[&str] = &[
     "localtimestamp", "current_user", "session_user", "sysdate", "rowid", "rownum",
 ];
 
+/// Oracle 계층 쿼리(CONNECT BY) 의사 컬럼
+const ORACLE_HIERARCHY_IDENTS: &[&str] = &["level", "connect_by_isleaf", "connect_by_iscycle"];
+
 fn check_schema(statements: &[Statement], schema: &Schema, names: &Names, kind: DatabaseKind) -> Vec<Marker> {
     let mut markers = Vec::new();
 
@@ -1304,7 +1539,9 @@ fn check_schema(statements: &[Statement], schema: &Schema, names: &Names, kind: 
                 continue;
             }
             let lname = last.value.to_lowercase();
-            if BUILTIN_IDENTS.contains(&lname.as_str()) {
+            if BUILTIN_IDENTS.contains(&lname.as_str())
+                || (kind == DatabaseKind::Oracle && ids.len() == 1 && ORACLE_HIERARCHY_IDENTS.contains(&lname.as_str()))
+            {
                 continue;
             }
 
@@ -1667,6 +1904,69 @@ select * from", DatabaseKind::Oracle, None);
 
     fn check(kind: DatabaseKind, sql: &str) -> Vec<String> {
         validate(sql, kind, Some(&emp_dept())).into_iter().map(|m| m.message).collect()
+    }
+
+    #[test]
+    fn oracle_connect_by_without_start_with() {
+        use DatabaseKind::Oracle;
+        let mut schema = emp_dept();
+        schema.insert("org".into(), ["id", "mgr_id", "name"].iter().map(|s| s.to_string()).collect());
+        let at = |sql: &str| -> Vec<(u64, String)> {
+            validate(sql, Oracle, Some(&schema))
+                .into_iter()
+                .map(|m| (m.line, sql.lines().nth(m.line as usize - 1).unwrap().chars().skip(m.start_col as usize - 1).take((m.end_col - m.start_col) as usize).collect()))
+                .collect()
+        };
+        for sql in [
+            "select *
+    from dual 
+connect by level <= 2;",
+            "select * from dual start with 1=1 connect by level <= 2",
+            "select * from dual connect by level <= 2 start with 1=1",
+            "select level, o.name from org o connect by prior o.id = o.mgr_id",
+            "select x.n from (select level n from dual connect by level <= 3) x where x.n > 1",
+            "select level from dual connect by level <= 3 union all select 1 from dual",
+            "select level from dual connect by level <= 3 order by 1;
+select level from dual connect by level <= 2",
+            "select level, connect_by_isleaf, connect_by_iscycle from org start with mgr_id is null connect by prior id = mgr_id",
+        ] {
+            assert!(at(sql).is_empty(), "{sql}: {:?}", at(sql));
+        }
+        // 넣은 글자 뒤 같은 줄의 오류도 원래 위치에 표시
+        assert_eq!(at("select * from org connect by level <= 2 order by nope"), vec![(1, "nope".to_string())]);
+        assert_eq!(at("select nope from org connect by level <= 2"), vec![(1, "nope".to_string())]);
+        // 조건이 빠진 CONNECT BY 는 여전히 오류
+        assert!(!at("select * from dual connect by;").is_empty());
+        // 계층 쿼리 문법: NOCYCLE, ORDER SIBLINGS BY, CONNECT_BY_ROOT, select 목록의 PRIOR, 계층 절 뒤의 GROUP BY / HAVING
+        for sql in [
+            "select level, name from org connect by nocycle prior id = mgr_id start with mgr_id is null",
+            "select level, name from org start with mgr_id is null connect by nocycle prior id = mgr_id",
+            "select name from org connect by prior id = mgr_id order siblings by name desc",
+            "select connect_by_root name, connect_by_root name as r, connect_by_root(name) r2 from org connect by prior id = mgr_id",
+            "select prior name, name, sys_connect_by_path(name, '/') from org start with mgr_id is null connect by prior id = mgr_id",
+            "select level, count(*) from org start with mgr_id is null connect by prior id = mgr_id group by level having count(*) > 0",
+            "select level, count(*) from org
+connect by prior id = mgr_id
+group by level
+having count(*) > 0
+order by 1",
+        ] {
+            assert!(at(sql).is_empty(), "{sql}: {:?}", at(sql));
+        }
+        // 옮기거나 지운 절 안의 오류도 원래 위치에
+        assert_eq!(at("select level, count(*) from org
+connect by prior id = mgr_id
+group by level
+having max(nope) > 0"), vec![(4, "nope".to_string())]);
+        assert_eq!(at("select level from org connect by prior id = mgr_id group by nope"), vec![(1, "nope".to_string())]);
+        assert_eq!(at("select level from org start with nope is null connect by nocycle prior id = mgr_id"), vec![(1, "nope".to_string())]);
+        assert_eq!(at("select prior nope from org connect by prior id = mgr_id"), vec![(1, "nope".to_string())]);
+        // CONNECT BY 가 없는 문장의 SIBLINGS / PRIOR, CONNECT 오타는 오류
+        assert!(!at("select name from org order siblings by name").is_empty());
+        assert!(!at("select name from org conect by prior id = mgr_id").is_empty());
+        assert_eq!(at("select name from org conect by id = mgr_id"), vec![(1, "by".to_string())]);
+        // 다른 DB 에서 level 은 의사 컬럼이 아니다
+        assert_eq!(check(DatabaseKind::Postgres, "SELECT level FROM emp"), vec!["Unknown column 'level'"]);
     }
 
     #[test]
