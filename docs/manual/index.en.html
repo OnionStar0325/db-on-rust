@@ -824,6 +824,10 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 
 <h3 id="terminal">Integrated terminal<a class="since" href="#v0.2.0-rc.14" title="Changed in v0.2.0-rc.14 (version history)">v0.2.0-rc.14</a></h3>
 <p>The <b>Terminal</b> tab of the bottom panel opens a shell on the PC that runs the app, like the integrated terminal of VS Code.</p>
+<figure>
+  <img src="img/38-terminal.png" alt="Terminal tab in the bottom panel: Windows PowerShell and Git Bash terminals and the shell menu" width="1440" height="860">
+  <figcaption>Figure 32. Terminal tab: two terminals (Windows PowerShell, Git Bash) and the <b>▾</b> shell menu</figcaption>
+</figure>
 <ul>
   <li><kbd>Ctrl+'</kbd> (<kbd>⌘'</kbd> on macOS) opens a new terminal and moves to the Terminal tab. It works from the editor, the grid or a terminal. You can change it in Settings &gt; Keymap. <b>New terminal</b> in the command palette does the same.</li>
   <li>The Terminal tab holds several terminals. Pick one in the list at the top; close it with <b>X</b>, a middle click or the trash button (this ends the shell). When a shell ends, its exit code is shown and its name is struck through.</li>
@@ -838,7 +842,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <h2 id="cache">10. Schema cache</h2>
 <figure>
   <img src="img/21-schema-cache.png" alt="Schema cache window: number of tables, views, routines and columns per schema, and when each was refreshed" width="1440" height="860">
-  <figcaption>Figure 32. Schema cache window (the archive icon in the sidebar header). It also shows the number of sequences.</figcaption>
+  <figcaption>Figure 33. Schema cache window (the archive icon in the sidebar header). It also shows the number of sequences.</figcaption>
 </figure>
 <p>The cache holds tables, views, columns, primary keys, procedures and functions, synonyms (Oracle) and sequences (Oracle, PostgreSQL, SQL Server). A cache saved before sequences were supported is read again once, the first time it is used.</p>
 <p>The cache is used by the sidebar tree, column lookups, auto-completion, the syntax check, grid editing (key columns) and quick definition (<kbd>Ctrl+Q</kbd>). It never expires; it is refreshed automatically when you run DDL (CREATE, ALTER, DROP). For other changes, refresh a schema or object in this window or from the tree's context menu. If you set schemas to cache for the connection, only those schemas are cached.</p>
@@ -849,19 +853,19 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <div class="grid2">
   <figure>
     <img src="img/22-settings-editor.png" alt="Settings: Editor" width="1440" height="860">
-    <figcaption>Figure 33. Editor settings (the current version also shows the editor font and wheel zoom settings below)</figcaption>
+    <figcaption>Figure 34. Editor settings (the current version also shows the editor font and wheel zoom settings below)</figcaption>
   </figure>
   <figure>
     <img src="img/23-settings-exec.png" alt="Settings: Query execution" width="1440" height="860">
-    <figcaption>Figure 34. Query execution</figcaption>
+    <figcaption>Figure 35. Query execution</figcaption>
   </figure>
   <figure>
     <img src="img/24-settings-keymap.png" alt="Settings: Keymap" width="1440" height="860">
-    <figcaption>Figure 35. Keymap</figcaption>
+    <figcaption>Figure 36. Keymap</figcaption>
   </figure>
   <figure>
     <img src="img/25-settings-templates.png" alt="Settings: Live Templates" width="1440" height="860">
-    <figcaption>Figure 36. Live Templates</figcaption>
+    <figcaption>Figure 37. Live Templates</figcaption>
   </figure>
 </div>
 <div class="table-wrap"><table>
@@ -888,7 +892,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 </table></div>
 <figure>
   <img src="img/26-settings-storage.png" alt="Settings: Storage. A note that saving to files is off because the web build was started without --persist" width="1440" height="860">
-  <figcaption>Figure 37. Storage. In a web build started without <code>--persist</code>, it tells you that saving to files is off.</figcaption>
+  <figcaption>Figure 38. Storage. In a web build started without <code>--persist</code>, it tells you that saving to files is off.</figcaption>
 </figure>
 
 <!-- ============================================================ 12 -->
@@ -947,7 +951,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <h2 id="layout">13. Narrow screens</h2>
 <figure>
   <img src="img/28-narrow.png" alt="A 420px-wide window: the sidebar and right panel turn into collapsed bars" width="420" height="800" style="max-width:320px">
-  <figcaption>Figure 38. A 420px-wide window. The sidebar and the right panel become collapsed bars.</figcaption>
+  <figcaption>Figure 39. A 420px-wide window. The sidebar and the right panel become collapsed bars.</figcaption>
 </figure>
 <p>When the window is narrower than 900px, the right panel collapses and, when opened, appears over the editor. Narrower than 640px, the sidebar becomes a drawer that you open with the bar on the left. You can drag the panel borders to resize the panels.</p>
 

@@ -824,6 +824,10 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 
 <h3 id="terminal">통합 터미널<a class="since" href="#v0.2.0-rc.14" title="v0.2.0-rc.14에서 바뀐 내용 (버전 기록)">v0.2.0-rc.14</a></h3>
 <p>하단 패널의 <b>터미널</b> 탭에서 앱을 실행한 PC의 셸을 엽니다 (VS Code의 통합 터미널과 같습니다).</p>
+<figure>
+  <img src="img/38-terminal.png" alt="하단 패널의 터미널 탭: Windows PowerShell과 Git Bash 터미널, 셸 선택 메뉴" width="1440" height="860">
+  <figcaption>그림 32. 터미널 탭: 터미널 두 개(Windows PowerShell, Git Bash)와 <b>▾</b> 셸 메뉴</figcaption>
+</figure>
 <ul>
   <li><kbd>Ctrl+'</kbd>(macOS <kbd>⌘'</kbd>): 새 터미널을 열고 터미널 탭으로 옮깁니다. 에디터·그리드·터미널 어디서 눌러도 됩니다. 설정 &gt; 키맵에서 바꿀 수 있습니다. 명령 팔레트의 <b>새 터미널</b>도 같습니다.</li>
   <li>터미널 탭 하나에 터미널을 여러 개 엽니다. 위쪽 목록에서 터미널을 고르고, <b>X</b>나 가운데 버튼 클릭, 휴지통 버튼으로 닫습니다 (셸도 끝납니다). 셸이 끝나면 화면에 종료 코드가 나오고 목록의 이름에 줄이 그어집니다.</li>
@@ -838,7 +842,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 <h2 id="cache">10. 스키마 캐시</h2>
 <figure>
   <img src="img/21-schema-cache.png" alt="스키마 캐시 관리 창: 스키마별 테이블·뷰·루틴·컬럼 수와 갱신 시각" width="1440" height="860">
-  <figcaption>그림 32. 스키마 캐시 관리 (사이드바 머리글의 보관함 아이콘). 시퀀스 수도 보여 줍니다.</figcaption>
+  <figcaption>그림 33. 스키마 캐시 관리 (사이드바 머리글의 보관함 아이콘). 시퀀스 수도 보여 줍니다.</figcaption>
 </figure>
 <p>캐시에는 테이블·뷰·컬럼·PK, 프로시저/함수, 시노님(Oracle), 시퀀스(Oracle·PostgreSQL·SQL Server)가 들어갑니다. 시퀀스가 생기기 전에 저장된 캐시는 처음 쓸 때 한 번 다시 읽습니다.</p>
 <p>캐시는 사이드바 트리, 컬럼 조회, 자동 완성, 구문 검사, 그리드 편집(키 컬럼), 정의 보기(<kbd>Ctrl+Q</kbd>)에 쓰입니다. 시간이 지나도 만료되지 않으며 DDL(CREATE/ALTER/DROP)을 실행하면 자동으로 갱신됩니다. 그 밖의 변경은 이 창이나 트리 우클릭에서 스키마/오브젝트 단위로 갱신합니다. 캐시 대상 스키마를 지정하면 그 스키마만 캐시합니다.</p>
@@ -849,19 +853,19 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 <div class="grid2">
   <figure>
     <img src="img/22-settings-editor.png" alt="설정: 에디터" width="1440" height="860">
-    <figcaption>그림 33. 에디터 설정 (현재 버전에는 아래에 에디터 글꼴·휠 확대 설정이 함께 표시됩니다)</figcaption>
+    <figcaption>그림 34. 에디터 설정 (현재 버전에는 아래에 에디터 글꼴·휠 확대 설정이 함께 표시됩니다)</figcaption>
   </figure>
   <figure>
     <img src="img/23-settings-exec.png" alt="설정: 쿼리 실행" width="1440" height="860">
-    <figcaption>그림 34. 쿼리 실행</figcaption>
+    <figcaption>그림 35. 쿼리 실행</figcaption>
   </figure>
   <figure>
     <img src="img/24-settings-keymap.png" alt="설정: 키맵" width="1440" height="860">
-    <figcaption>그림 35. 키맵</figcaption>
+    <figcaption>그림 36. 키맵</figcaption>
   </figure>
   <figure>
     <img src="img/25-settings-templates.png" alt="설정: Live Templates" width="1440" height="860">
-    <figcaption>그림 36. Live Templates</figcaption>
+    <figcaption>그림 37. Live Templates</figcaption>
   </figure>
 </div>
 <div class="table-wrap"><table>
@@ -888,7 +892,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 </table></div>
 <figure>
   <img src="img/26-settings-storage.png" alt="설정: 저장소. --persist 없이 실행한 웹 빌드라 파일 저장이 꺼져 있다는 안내" width="1440" height="860">
-  <figcaption>그림 37. 저장소. <code>--persist</code> 없이 실행한 웹 빌드에서는 파일 저장이 꺼져 있다고 알려 줍니다.</figcaption>
+  <figcaption>그림 38. 저장소. <code>--persist</code> 없이 실행한 웹 빌드에서는 파일 저장이 꺼져 있다고 알려 줍니다.</figcaption>
 </figure>
 
 <!-- ============================================================ 12 -->
@@ -947,7 +951,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 <h2 id="layout">13. 좁은 화면</h2>
 <figure>
   <img src="img/28-narrow.png" alt="너비 420px 화면: 사이드바와 오른쪽 패널이 접힌 막대로 바뀜" width="420" height="800" style="max-width:320px">
-  <figcaption>그림 38. 너비 420px. 사이드바와 오른쪽 패널은 접힌 막대가 됩니다.</figcaption>
+  <figcaption>그림 39. 너비 420px. 사이드바와 오른쪽 패널은 접힌 막대가 됩니다.</figcaption>
 </figure>
 <p>창 너비가 900px보다 좁으면 오른쪽 패널이 접히고 열면 에디터 위에 겹쳐 뜹니다. 640px보다 좁으면 사이드바가 왼쪽 막대를 눌러 여는 서랍이 됩니다. 패널 경계선은 끌어서 크기를 바꿀 수 있습니다.</p>
 
