@@ -315,3 +315,42 @@ export const nameAt = (sql: string, offset: number): { name: string; start: numb
   const qualifier = tokens[idx - 1]?.text === '.' && isName(tokens[idx - 2]) ? unquoteName(tokens[idx - 2].text) : undefined;
   return { name: unquoteName(t.text), start: t.start, end: t.end, qualifier, followedByDot: tokens[idx + 1]?.text === '.' };
 };
+
+/**
+ * offset 이 프로시저/함수 호출 이름(`HR.GET_SAL` 전체) 위이면 그 이름.
+ *  - 이름 바로 뒤에 `(` 가 오는 호출 (`get_sal(1)`, `FROM my_func(1) f`)
+ *  - `EXEC` / `EXECUTE` / `CALL` 뒤의 이름 (괄호 없는 `EXEC dbo.proc @a = 1`)
+ * 테이블 자리(`INSERT INTO t (a)`, `CREATE TABLE t (`), 별칭·CTE 이름, `exclude`(대문자 키워드·내장 함수)는 제외한다.
+ */
+const NOT_ROUTINE_AFTER = new Set(['INTO', 'TABLE', 'VIEW', 'INDEX', 'REFERENCES', 'KEY', 'ON', 'UPDATE', 'TYPE']);
+
+export const routineRefAt = (
+  sql: string,
+  offset: number,
+  exclude: ReadonlySet<string> = new Set(),
+  defs: AliasDef[] = findAliases(sql),
+): { parts: string[]; start: number; end: number } | null => {
+  const tokens = tokenize(sql);
+  const idx = tokens.findIndex((t) => offset >= t.start && offset <= t.end && isName(t));
+  if (idx < 0) return null;
+  // 점으로 이어진 이름 전체
+  let a = idx;
+  while (tokens[a - 1]?.text === '.' && isName(tokens[a - 2])) a -= 2;
+  let b = idx;
+  while (tokens[b + 1]?.text === '.' && isName(tokens[b + 2])) b += 2;
+  const parts: string[] = [];
+  for (let i = a; i <= b; i += 2) parts.push(unquoteName(tokens[i].text));
+  const start = tokens[a].start;
+  const end = tokens[b].end;
+  const prev = upper(tokens[a - 1]);
+  const called = tokens[b + 1]?.text === '(' && tokens[b + 1].type === 'punct';
+  const executed = ['EXEC', 'EXECUTE', 'CALL'].includes(prev);
+  if (!called && !executed) return null;
+  // 테이블·인덱스 이름 뒤의 컬럼 목록 (`INSERT INTO t (a)`, `CREATE TABLE t (`, `REFERENCES t (id)`)
+  if (NOT_ROUTINE_AFTER.has(prev)) return null;
+  // 따옴표 없는 한 단어가 키워드·내장 함수면 아니다 (`IN (`, `COUNT(`)
+  if (parts.length === 1 && tokens[a].type === 'word' && exclude.has(parts[0].toUpperCase())) return null;
+  const cteName = (d: AliasDef) => d.cte && parts.length === 1 && d.alias.toLowerCase() === parts[0].toLowerCase();
+  if (!executed && defs.some((d) => d.aliasStart === start || (!d.cte && d.target.kind === 'table' && d.target.start === start) || cteName(d))) return null;
+  return { parts, start, end };
+};

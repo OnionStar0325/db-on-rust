@@ -592,6 +592,7 @@ export const ko = {
   'tree.searchMatches': '{n}개 일치',
   'tree.searchNone': '일치하는 오브젝트가 없습니다.',
   'app.routineSourceFailed': '{name} 정의를 가져오지 못했습니다',
+  'app.routineNotFound': '스키마 캐시에 {name} 프로시저/함수가 없습니다',
   'app.routineCacheDiffers': '{name}의 DB 정의가 캐시된 정의와 다릅니다.\n\n캐시를 DB 정의로 갱신할까요?\n(확인: 캐시 갱신 · 취소: 캐시 유지 — 선택과 관계없이 새 탭에는 최신 DB 정의를 엽니다)',
   'app.routineCacheUpdateFailed': '{name} 캐시를 갱신하지 못했습니다',
   'app.routineFromCache': 'DB에서 {name} 정의를 읽지 못해 캐시된 정의를 엽니다. ({error})',

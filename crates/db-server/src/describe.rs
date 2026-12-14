@@ -27,6 +27,9 @@ pub struct DescribeRequest {
     #[serde(default)]
     pub schema: Option<String>,
     pub name: String,
+    /// 프로시저/함수만 찾는다 (에디터 Ctrl+클릭). 정의(text)는 읽지 않는다
+    #[serde(default)]
+    pub routine: bool,
 }
 
 #[derive(Serialize, Default, Debug, PartialEq, Eq)]
@@ -59,12 +62,17 @@ pub(crate) enum Found {
 
 /// 캐시에서 찾는다. 스키마를 주면 그 스키마에서만, 아니면 기본 스키마 → 나머지 순서
 pub(crate) fn find_in(schemas: &BTreeMap<String, SchemaEntry>, schema: Option<&str>, default_schema: Option<&str>, name: &str) -> Option<(String, Found)> {
+    find_kinds(schemas, schema, default_schema, name, false)
+}
+
+/// find_in 과 같지만 routine_only 면 프로시저/함수만 본다
+fn find_kinds(schemas: &BTreeMap<String, SchemaEntry>, schema: Option<&str>, default_schema: Option<&str>, name: &str, routine_only: bool) -> Option<(String, Found)> {
     let mut order: Vec<(&String, &SchemaEntry)> =
         schemas.iter().filter(|(k, e)| schema.is_none_or(|s| eq(k, s) || e.tables.first().is_some_and(|t| eq(&t.schema, s)))).collect();
     if let Some(d) = default_schema.filter(|_| schema.is_none()) {
         order.sort_by_key(|(k, _)| !eq(k, d));
     }
-    for (key, e) in &order {
+    for (key, e) in order.iter().filter(|_| !routine_only) {
         if let Some(t) = e.tables.iter().find(|t| eq(&t.name, name)) {
             let display = if t.schema.is_empty() { (*key).clone() } else { t.schema.clone() };
             return Some((display, Found::Table(t.clone())));
@@ -76,7 +84,7 @@ pub(crate) fn find_in(schemas: &BTreeMap<String, SchemaEntry>, schema: Option<&s
             return Some((display, Found::Routine(r.clone())));
         }
     }
-    for (key, e) in &order {
+    for (key, e) in order.iter().filter(|_| !routine_only) {
         if let Some(s) = e.sequences.iter().flatten().find(|s| eq(&s.name, name)) {
             return Some(((*key).clone(), Found::Sequence(s.clone())));
         }
@@ -159,11 +167,11 @@ pub async fn describe(State(state): State<AppState>, Json(req): Json<DescribeReq
 
     // 1) 캐시: 오브젝트, 없으면 시노님을 따라 대상
     let (found, via) = cache::with_schemas(&state, req.kind, &url, |schemas| {
-        if let Some(f) = find_in(schemas, schema.as_deref(), default.as_deref(), &name) {
+        if let Some(f) = find_kinds(schemas, schema.as_deref(), default.as_deref(), &name, req.routine) {
             return (Some(f), None);
         }
         if let Some((syn, owner, target)) = find_synonym(schemas, schema.as_deref(), default.as_deref(), &name) {
-            return (find_in(schemas, Some(&owner), None, &target), Some(syn));
+            return (find_kinds(schemas, Some(&owner), None, &target, req.routine), Some(syn));
         }
         (None, None)
     });
@@ -189,6 +197,12 @@ pub async fn describe(State(state): State<AppState>, Json(req): Json<DescribeReq
         }
         Some((sch, Found::Routine(r))) => {
             out.kind = Some(if r.is_function { "FUNCTION" } else { "PROCEDURE" }.into());
+            if req.routine {
+                // 이름만 알려 준다 (정의는 routine-source 로 연다)
+                out.schema = Some(sch);
+                out.name = Some(r.name);
+                return Json(out);
+            }
             let text = match r.source.clone() {
                 Some(src) => src,
                 None => {
@@ -212,6 +226,7 @@ pub async fn describe(State(state): State<AppState>, Json(req): Json<DescribeReq
             out.schema = Some(sch);
             out.name = Some(s.name);
         }
+        None if req.routine => {}
         None => {
             // 2) 캐시가 없거나 캐시에 없는 테이블: DB 에서 컬럼을 직접 읽어 본다
             let work = async {
@@ -307,6 +322,10 @@ mod tests {
         let Some((sch, Found::Table(t))) = find_in(&s, None, None, "emp") else { panic!("table") };
         assert_eq!(table_text(&sch, &t), "CREATE TABLE HR.EMP (\n  ID NUMBER(10) NOT NULL,\n  NAME VARCHAR2(50),\n  PRIMARY KEY (ID)\n)");
         assert!(matches!(find_in(&s, Some("hr"), None, "GET_SAL"), Some((_, Found::Routine(_)))));
+        // 프로시저/함수만: 테이블·시퀀스는 건너뛴다
+        assert!(matches!(find_kinds(&s, None, None, "get_sal", true), Some((_, Found::Routine(_)))));
+        assert!(find_kinds(&s, None, None, "emp", true).is_none());
+        assert!(find_kinds(&s, None, None, "seq_emp", true).is_none());
         let Some((sch, Found::Sequence(q))) = find_in(&s, None, None, "seq_emp") else { panic!("sequence") };
         assert_eq!(sequence_text(&sch, &q), "CREATE SEQUENCE HR.SEQ_EMP\n  INCREMENT BY 1\n  MINVALUE 1\n  NOCYCLE\n  CACHE 20\n-- last value: 21");
         assert!(find_in(&s, Some("SCOTT"), None, "EMP").is_none());

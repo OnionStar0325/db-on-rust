@@ -8,13 +8,13 @@ import { ACTION_IDS, parseKeybinding } from '../settings/keymap';
 import { EDITOR_FONT_FAMILY, EDITOR_FONT_MAX, EDITOR_FONT_MIN, EDITOR_FONT_SIZE } from '../settings/defaults';
 import { releaseConflictingMonacoKeys } from '../utils/monacoKeys';
 import { toMonacoSnippet } from '../settings/liveTemplate';
-import { registerSqlLanguage, SQL_LANGUAGE_ID } from './sqlLanguage';
+import { registerSqlLanguage, routineExcludeFor, SQL_LANGUAGE_ID } from './sqlLanguage';
 import { splitOptionsFor, statementAtOffset } from '../utils/sqlStatements';
 import { nameOccurrences, nextOccurrence } from '../utils/sqlOccurrences';
 import { expandSelection } from '../utils/sqlExpandSelection';
 import { postJson } from '../utils/api';
 import { limitSuggestWidth, SUGGEST_MAX_WIDTH_RATIO } from '../utils/suggestWidth';
-import { AliasDef, findAliases, nameAt, resolveAlias, tableRefAt } from '../utils/sqlAliases';
+import { AliasDef, findAliases, nameAt, resolveAlias, routineRefAt, tableRefAt } from '../utils/sqlAliases';
 import { isMac } from '../utils/keyLabel';
 
 /** 에디터마다 다른 자동 완성 선택 명령 id 를 만들기 위한 번호 */
@@ -81,6 +81,8 @@ interface SqlEditorProps {
   onSelectionChange: (info: SelectionInfo) => void;
   /** FROM/JOIN/UPDATE/INTO 자리의 테이블 이름(별칭 아님) Ctrl+클릭: 테이블 정의 탭을 연다 */
   onOpenTable?: (ref: { schema: string | null; name: string }) => void;
+  /** Ctrl+클릭한 프로시저/함수 호출 이름 (정의를 새 탭에 연다) */
+  onOpenRoutine?: (ref: { schema: string | null; name: string }) => void;
   /** 실행 오류 마킹: 실패한 문장의 문서 오프셋과 오류 메시지 */
   errorMarks?: { offset: number; message: string }[] | null;
   /** 실행 표시: 실행 중(회전)/완료(녹색)인 문장의 문서 오프셋 */
@@ -99,6 +101,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
   onAction,
   onSelectionChange,
   onOpenTable,
+  onOpenRoutine,
   errorMarks = null,
   runMarks = null,
   columnMode = false,
@@ -122,6 +125,8 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
   onSelectionRef.current = onSelectionChange;
   const onOpenTableRef = useRef(onOpenTable);
   onOpenTableRef.current = onOpenTable;
+  const onOpenRoutineRef = useRef(onOpenRoutine);
+  onOpenRoutineRef.current = onOpenRoutine;
   const tRef = useRef(t);
   tRef.current = t;
   const connectionUrlRef = useRef(connectionUrl);
@@ -609,11 +614,13 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
 
   // ---- 별칭/인라인 뷰: Ctrl+클릭(정의로 이동), 마우스 hover(테이블 이름 또는 인라인 뷰 정의).
   // ---- 테이블 이름(별칭 아님): Ctrl+클릭으로 테이블 정의 탭을 연다 (Ctrl 을 누르고 올리면 밑줄).
+  // ---- 프로시저/함수 호출 이름: Ctrl+클릭으로 정의를 새 탭에 연다.
   // ---- Ctrl+Q(quickDefinition): 커서 위치 오브젝트의 정의를 hover 로 보여 준다
   useEffect(() => {
     if (!ready) return;
     const monaco = monacoRef.current;
 
+    const editorKind = () => (connectionUrlRef.current ? dbKindFromUrl(connectionUrlRef.current) : 'custom');
     // 커서가 있는 문장과 그 안의 상대 위치 (스크립트 전체가 아니라 문장 하나만 본다)
     const statementAt = (model: any, position: any) => {
       const full: string = model.getValue();
@@ -660,24 +667,31 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
         // 테이블 이름 위: 제자리를 정의로 돌려 Ctrl 밑줄만 보이게 한다 (탭 열기는 아래 마우스 처리)
         const table = onOpenTableRef.current ? tableRefAt(text, rel) : null;
         if (table) return { uri: model.uri, range: rangeOf(model, base, table.start, table.end) };
+        const routine = onOpenRoutineRef.current ? routineRefAt(text, rel, routineExcludeFor(editorKind())) : null;
+        if (routine) return { uri: model.uri, range: rangeOf(model, base, routine.start, routine.end) };
         return null;
       },
     });
 
-    // Ctrl(macOS ⌘)+클릭한 자리가 테이블 이름이면 테이블 정의 탭
+    // Ctrl(macOS ⌘)+클릭한 자리가 테이블 이름이면 테이블 정의 탭, 프로시저/함수 호출이면 그 정의 탭
     const mac = isMac();
     const mouse = editorRef.current.onMouseUp((e: any) => {
       const ev = e.event;
       if (!(mac ? ev.metaKey : ev.ctrlKey) || ev.altKey || ev.shiftKey || !e.target?.position) return;
       if (e.target.type !== monaco.editor.MouseTargetType.CONTENT_TEXT) return;
       const model = editorRef.current?.getModel();
-      const open = onOpenTableRef.current;
-      if (!model || !open) return;
+      if (!model) return;
       const { text, rel } = statementAt(model, e.target.position);
-      const table = tableRefAt(text, rel);
-      if (!table) return;
-      const parts = table.parts;
-      open({ schema: parts.length > 1 ? parts[parts.length - 2] : null, name: parts[parts.length - 1] });
+      const ref = (parts: string[]) => ({ schema: parts.length > 1 ? parts[parts.length - 2] : null, name: parts[parts.length - 1] });
+      const open = onOpenTableRef.current;
+      const table = open ? tableRefAt(text, rel) : null;
+      if (open && table) {
+        open(ref(table.parts));
+        return;
+      }
+      const openRoutine = onOpenRoutineRef.current;
+      const routine = openRoutine ? routineRefAt(text, rel, routineExcludeFor(editorKind())) : null;
+      if (openRoutine && routine) openRoutine(ref(routine.parts));
     });
 
     const hover = monaco.languages.registerHoverProvider(SQL_LANGUAGE_ID, {

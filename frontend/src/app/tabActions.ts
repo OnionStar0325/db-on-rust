@@ -320,6 +320,31 @@ export function createTabActions(
     }
   };
 
+  // 에디터에서 프로시저/함수 호출 이름을 Ctrl+클릭: 스키마 캐시에서 프로시저/함수를 찾아 정의를 새 탭에 연다
+  const openRoutineByName = async (ref: { schema: string | null; name: string }) => {
+    const conn = currentConnection;
+    if (!conn) return;
+    const label = ref.schema ? `${ref.schema}.${ref.name}` : ref.name;
+    try {
+      const res = await postJson('/api/schema/describe', {
+        kind: dbKindFromUrl(conn.connection_url),
+        connection_url: conn.connection_url,
+        connection_id: conn.id,
+        schema: ref.schema,
+        name: ref.name,
+        routine: true,
+      });
+      const d: { kind?: string; schema?: string; name?: string } = res.ok ? await res.json() : {};
+      if ((d.kind !== 'FUNCTION' && d.kind !== 'PROCEDURE') || !d.name) {
+        message.warning(t('app.routineNotFound', { name: label }));
+        return;
+      }
+      await openRoutineDefinition({ schema: d.schema ?? '', name: d.name, is_function: d.kind === 'FUNCTION' });
+    } catch (err) {
+      message.error(t('app.routineSourceFailed', { name: label }), String(err));
+    }
+  };
+
   // 접속 선택. 접속별 세트 모드에서는 그 접속의 탭 세트(가장 최근 탭)로 전환하고, 탭이 없으면 빈 콘솔을 만든다.
   const selectConnection = async (conn: ConnectionProfile | null, base: TabState[] = syncedTabs()) => {
     if (!conn) {
@@ -508,7 +533,7 @@ export function createTabActions(
 
   return {
     openTableDefinition, resolveTableTab,
-    liveOf, loadTab, syncedTabs, activate, switchTab, addTab, addMultiTab, openRoutineDefinition, selectConnection,
+    liveOf, loadTab, syncedTabs, activate, switchTab, addTab, addMultiTab, openRoutineDefinition, openRoutineByName, selectConnection,
     closeTabs, closeTab, renameTab, persistNow, handleTableDoubleClick, focusPane, splitTab, openConnectionInNewPane, openConnectionTab,
     closePaneOf, switchResult, closeResult, closeResultNow, resultLocked,
   };

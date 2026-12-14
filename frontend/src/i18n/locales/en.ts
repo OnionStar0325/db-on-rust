@@ -577,6 +577,7 @@ export const en: Record<MessageKey, string> = {
   'tree.searchMatches': '{n} matches',
   'tree.searchNone': 'No matching objects.',
   'app.routineSourceFailed': 'Could not load the definition of {name}',
+  'app.routineNotFound': 'No procedure or function named {name} in the schema cache',
   'app.routineCacheDiffers': 'The database definition of {name} differs from the cached definition.\n\nUpdate the cache with the database definition?\n(OK: update cache · Cancel: keep cache — the tab opens the database definition either way)',
   'app.routineCacheUpdateFailed': 'Could not update the cache of {name}',
   'app.routineFromCache': 'Could not read {name} from the database; opening the cached definition. ({error})',

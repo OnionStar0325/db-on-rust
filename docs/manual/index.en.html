@@ -467,7 +467,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
   <li id="tree-by-group"><b>Groups</b> (off by default): shows the root nodes in folders by connection group (set in the Connection Manager). Groups are in the same order as in the Connection Manager, and connections without a group go in the <b>Ungrouped</b> folder. Groups with no open connection are not shown. Click a folder to expand or collapse it; selecting a connection expands its folder.<a class="since" href="#v0.2.0-rc.5" title="Changed in v0.2.0-rc.5 (version history)">v0.2.0-rc.5</a></li>
   <li>Expanding a table shows its columns and types; primary key columns are marked with a key icon.</li>
   <li><b>sequences</b> folder (Oracle, PostgreSQL, SQL Server): shows the schema's sequences and their last values. Hover over a sequence to see its increment, range, CACHE and CYCLE settings. Right-click to copy its name.</li>
-  <li><b>Double-click</b>: on a table, opens a Quick Query (the top rows) in a new tab; on a procedure or function, opens its definition in a new tab.</li>
+  <li id="tree-dblclick"><b>Double-click</b>: on a table, opens a Quick Query (the top rows) in a new tab; on a procedure or function, opens its definition in a new tab.</li>
   <li><b>Right-click</b>: copy name, copy qualified name, refresh the cache of the selected objects, refresh everything, disconnect. Select several nodes with Ctrl/Shift+click to refresh them together.</li>
   <li id="tree-table-def">Right-click a table or view &gt; <b>Open Table Definition</b>: opens the <a href="#table-definition">table definition tab</a> with columns, constraints, indexes, triggers, referencing foreign keys, table info and DDL.<a class="since" href="#v0.2.0-rc.7" title="Changed in v0.2.0-rc.7 (version history)">v0.2.0-rc.7</a></li>
 </ul>
@@ -558,6 +558,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
   <li><b>Alias hover</b>: hover over a table alias (the <code>o</code> in <code>o.</code> or in <code>FROM doc_orders o</code>) to see the table it refers to; for an inline view alias, the subquery is shown. For a CTE name, its <code>WITH</code> clause definition is shown.</li>
   <li><b>Ctrl+click</b> (or <kbd>F12</kbd>): moves the cursor from an alias to the table name in the <code>FROM</code> or <code>JOIN</code> clause, or to the inline view. If several subqueries use the same alias, it goes to the innermost definition that encloses the position.</li>
   <li id="table-def-click"><b>Ctrl+click</b> on a table name (<kbd>⌘</kbd>+click on macOS): click the table name itself (not an alias; a schema prefix such as <code>HR.EMP</code> is fine) in a <code>FROM</code>, <code>JOIN</code>, <code>UPDATE</code> or <code>INTO</code> position to open the <a href="#table-definition">table definition tab</a>. Hold <kbd>Ctrl</kbd> and hover to see the underline. Aliases and CTE names still go to their definitions as above.<a class="since" href="#v0.2.0-rc.7" title="Changed in v0.2.0-rc.7 (version history)">v0.2.0-rc.7</a></li>
+  <li id="routine-def-click"><b>Ctrl+click</b> on a procedure or function name (<kbd>⌘</kbd>+click on macOS): click a call followed by <code>(</code> (<code>HR.GET_SAL(e.id)</code>, <code>FROM my_func(1)</code>) or a name after <code>EXEC</code>, <code>EXECUTE</code> or <code>CALL</code>. The procedure or function is looked up in the schema cache and its definition opens in a new tab, the same as a <a href="#tree-dblclick">double-click</a> in the sidebar. Built-in functions of the connected DBMS (from its official function list: Oracle <code>NVL</code> and <code>DECODE</code>, MySQL <code>GROUP_CONCAT</code>, PostgreSQL <code>generate_series</code> and so on) are not included. A user function named like a built-in of another DBMS (such as <code>GETDATE</code> created in Oracle) can be opened. If the name is not in the cache, only a notice is shown. Procedures and functions inside an Oracle package (<code>PKG.PROC</code>) cannot be opened yet.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
   <li><b><kbd>Ctrl+Q</kbd></b>: shows the definition of the object at the cursor in a popup. Change the shortcut in Settings &gt; Keymap (Quick definition).
     <ul>
       <li>Table: a <code>CREATE TABLE</code> built from the columns, types, NOT NULL and primary key</li>
@@ -904,6 +905,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
     <tr><td>Quick definition (table, view, procedure, function, sequence, synonym or alias at the cursor)</td><td><kbd>Ctrl+Q</kbd></td><td><kbd>⌥Space</kbd></td><td>⚙</td></tr>
     <tr><td>Go to the alias or CTE definition (in the editor: the table name in the FROM clause / the inline view)</td><td><kbd>Ctrl</kbd>+click · <kbd>F12</kbd></td><td><kbd>⌘</kbd>+click · <kbd>F12</kbd></td><td></td></tr>
     <tr><td>Open the table definition tab (in the editor: a table name in a FROM, JOIN, UPDATE or INTO position)</td><td><kbd>Ctrl</kbd>+click</td><td><kbd>⌘</kbd>+click</td><td></td></tr>
+    <tr><td>Open a procedure or function definition in a new tab (in the editor: the call name)</td><td><kbd>Ctrl</kbd>+click</td><td><kbd>⌘</kbd>+click</td><td></td></tr>
     <tr><td>Auto-completion</td><td><kbd>Ctrl+Space</kbd></td><td><kbd>⌥Esc</kbd> · <kbd>⌘I</kbd> (<kbd>⌃Space</kbd> switches the macOS input source)</td><td></td></tr>
     <tr><td>Redo in the editor</td><td><kbd>Ctrl+Shift+Z</kbd></td><td><kbd>⇧⌘Z</kbd></td><td></td></tr>
     <tr><td colspan="4"><b>Result grid</b> (when the grid has focus)</td></tr>
@@ -952,6 +954,13 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. Version history</h2>
 <p>What changed in each version. Each link in an entry jumps to the paragraph that describes the feature and highlights it. In the other direction, the version tag next to a feature (for example <a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a>) links here. Versions with <code>-rc</code> in the name are pre-releases.</p>
+<h3 id="next" class="ver-entry">Next version (unreleased)<span class="meta">In development</span></h3>
+<ul>
+  <li><a href="#routine-def-click">Ctrl+click on a procedure or function call</a> opens its definition in a new tab.</li>
+  <li>Oracle: <code>CONNECT BY</code> without <code>START WITH</code> (<code>SELECT * FROM dual CONNECT BY LEVEL &lt;= 2</code>) is no longer marked as a syntax error. The hierarchical query pseudocolumns <code>LEVEL</code>, <code>CONNECT_BY_ISLEAF</code> and <code>CONNECT_BY_ISCYCLE</code> are no longer marked as unknown columns.</li>
+  <li>Oracle hierarchical queries: <code>CONNECT BY NOCYCLE</code>, <code>ORDER SIBLINGS BY</code>, <code>CONNECT_BY_ROOT</code>, <code>PRIOR</code> in the select list, and <code>GROUP BY</code> or <code>HAVING</code> after the hierarchical clause are no longer marked as syntax errors. Unknown columns inside these clauses are still marked at their own position.</li>
+  <li>Oracle: a statement with <code>BY</code> right after an alias, such as <code>FROM emp conect BY id = 1</code>, is now marked as a syntax error (it was accepted before).</li>
+</ul>
 <h3 id="v0.2.0-rc.12" class="ver-entry">v0.2.0-rc.12<span class="meta">2026-12-14</span></h3>
 <ul>
   <li>Ctrl+click on the alias of an inline view joined with <code>CROSS APPLY</code> or <code>OUTER APPLY</code> now goes to its definition. Alias hover and Ctrl+Q also work.</li>

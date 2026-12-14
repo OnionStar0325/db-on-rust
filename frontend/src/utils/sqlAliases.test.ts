@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findAliases, nameAt, resolveAlias, tableRefAt } from './sqlAliases';
+import { findAliases, nameAt, resolveAlias, routineRefAt, tableRefAt } from './sqlAliases';
 
 const at = (sql: string, marker: string, nth = 0) => {
   let i = -1;
@@ -129,5 +129,41 @@ describe('tableRefAt', () => {
     expect(tableRefAt(sql, at(sql, 'dept.id') + 5)).toBeNull();
     expect(tableRefAt(sql, at(sql, 'c ON'))).toBeNull();
     expect(tableRefAt('UPDATE "Emp" SET x = 1', 8)).toMatchObject({ parts: ['Emp'] });
+  });
+});
+
+describe('routineRefAt', () => {
+  const builtins = new Set(['COUNT', 'IN', 'EXISTS', 'VALUES', 'TABLE', 'NVL']);
+  it('returns function and procedure calls, with the schema', () => {
+    const sql = 'SELECT hr.get_sal(e.id), COUNT(*), NVL(e.x, 0) FROM emp e WHERE e.id IN (1) AND f2 (1) > 0';
+    expect(routineRefAt(sql, at(sql, 'get_sal'), builtins)).toMatchObject({ parts: ['hr', 'get_sal'] });
+    expect(routineRefAt(sql, at(sql, 'hr.get'), builtins)).toMatchObject({ parts: ['hr', 'get_sal'] });
+    expect(routineRefAt(sql, at(sql, 'f2'), builtins)).toMatchObject({ parts: ['f2'] });
+    // 내장 함수, 키워드, 컬럼, 테이블, 별칭은 아니다
+    expect(routineRefAt(sql, at(sql, 'COUNT'), builtins)).toBeNull();
+    expect(routineRefAt(sql, at(sql, 'NVL'), builtins)).toBeNull();
+    expect(routineRefAt(sql, at(sql, 'IN ('), builtins)).toBeNull();
+    expect(routineRefAt(sql, at(sql, 'e.id'), builtins)).toBeNull();
+    expect(routineRefAt(sql, at(sql, 'emp'), builtins)).toBeNull();
+  });
+  it('EXEC / CALL without parentheses, table functions', () => {
+    expect(routineRefAt('EXEC dbo.usp_load @a = 1', 6)).toMatchObject({ parts: ['dbo', 'usp_load'] });
+    expect(routineRefAt('exec p_job;', 6)).toMatchObject({ parts: ['p_job'] });
+    expect(routineRefAt('CALL [my proc](1)', 6)).toMatchObject({ parts: ['my proc'] });
+    const tf = 'SELECT * FROM TABLE(pkg_f(1)) t, my_tf(2) x';
+    expect(routineRefAt(tf, at(tf, 'pkg_f'), builtins)).toMatchObject({ parts: ['pkg_f'] });
+    expect(routineRefAt(tf, at(tf, 'my_tf'), builtins)).toMatchObject({ parts: ['my_tf'] });
+    expect(routineRefAt(tf, at(tf, 'TABLE'), builtins)).toBeNull();
+  });
+  it('column lists after table names and CTE names are not calls', () => {
+    for (const [sql, m] of [
+      ['INSERT INTO t (a) VALUES (1)', 't ('],
+      ['CREATE TABLE t2 (id INT)', 't2'],
+      ['ALTER TABLE x ADD FOREIGN KEY (a) REFERENCES dept (id)', 'dept'],
+      ['WITH c (a) AS (SELECT 1 FROM dual) SELECT * FROM c', 'c ('],
+      ['SELECT a FROM t', 'a'],
+    ]) {
+      expect(routineRefAt(sql, at(sql, m), builtins), sql).toBeNull();
+    }
   });
 });

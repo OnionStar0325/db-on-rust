@@ -467,7 +467,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
   <li id="tree-by-group"><b>그룹</b>(기본 끔): 루트 노드를 접속 그룹(Connection Manager에서 정함) 폴더로 묶어 보여 줍니다. 그룹 순서는 Connection Manager와 같고, 그룹이 없는 접속은 <b>미분류</b> 폴더에 들어갑니다. 열린 접속이 없는 그룹은 보이지 않습니다. 폴더를 클릭하면 펼치거나 접고, 접속을 선택하면 그 접속의 폴더를 폅니다.<a class="since" href="#v0.2.0-rc.5" title="v0.2.0-rc.5에서 바뀐 내용 (버전 기록)">v0.2.0-rc.5</a></li>
   <li>테이블을 펼치면 컬럼과 타입이 나오고, PK는 열쇠 아이콘으로 표시됩니다.</li>
   <li><b>sequences</b> 폴더(Oracle, PostgreSQL, SQL Server): 스키마의 시퀀스와 마지막 값을 보여 줍니다. 마우스를 올리면 증가값, 범위, CACHE, CYCLE 여부가 나옵니다. 우클릭으로 이름을 복사합니다.</li>
-  <li><b>더블클릭</b>: 테이블은 새 탭에 Quick Query(상위 행 조회), 프로시저/함수는 정의를 새 탭에 엽니다.</li>
+  <li id="tree-dblclick"><b>더블클릭</b>: 테이블은 새 탭에 Quick Query(상위 행 조회), 프로시저/함수는 정의를 새 탭에 엽니다.</li>
   <li><b>우클릭</b>: 이름 복사, 전체 이름 복사, 선택한 오브젝트의 캐시 갱신, 전체 갱신, 연결 끊기. Ctrl/Shift+클릭으로 여러 노드를 골라 함께 갱신합니다.</li>
   <li id="tree-table-def">테이블·뷰 우클릭 &gt; <b>테이블 정의 열기</b>: 컬럼, 제약조건, 인덱스, 트리거, 참조하는 FK, 테이블 정보, DDL을 보여 주는 <a href="#table-definition">테이블 정의 탭</a>을 엽니다.<a class="since" href="#v0.2.0-rc.7" title="v0.2.0-rc.7에서 바뀐 내용 (버전 기록)">v0.2.0-rc.7</a></li>
 </ul>
@@ -558,6 +558,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
   <li><b>별칭 hover</b>: 테이블 별칭(<code>o.</code>의 <code>o</code>나 <code>FROM doc_orders o</code>의 <code>o</code>)에 마우스를 올리면 가리키는 테이블 이름을, 인라인 뷰 별칭이면 그 서브쿼리를 보여 줍니다. CTE 이름은 <code>WITH</code> 절 정의를 보여 줍니다.</li>
   <li><b>Ctrl+클릭</b>(또는 <kbd>F12</kbd>): 별칭에서 <code>FROM</code>·<code>JOIN</code> 절의 테이블 이름이나 인라인 뷰로 커서를 옮깁니다. 같은 별칭이 여러 서브쿼리에 있으면 그 위치를 감싸는 가장 안쪽 정의로 갑니다.</li>
   <li id="table-def-click"><b>Ctrl+클릭</b>(테이블 이름, macOS는 <kbd>⌘</kbd>+클릭): <code>FROM</code>·<code>JOIN</code>·<code>UPDATE</code>·<code>INTO</code> 자리의 테이블 이름(별칭이 아닌 이름 자체, <code>HR.EMP</code>처럼 스키마를 붙여도 됨)을 누르면 <a href="#table-definition">테이블 정의 탭</a>을 엽니다. <kbd>Ctrl</kbd>을 누른 채 마우스를 올리면 밑줄이 생깁니다. 별칭과 CTE 이름은 위처럼 정의로 이동합니다.<a class="since" href="#v0.2.0-rc.7" title="v0.2.0-rc.7에서 바뀐 내용 (버전 기록)">v0.2.0-rc.7</a></li>
+  <li id="routine-def-click"><b>Ctrl+클릭</b>(프로시저·함수 이름, macOS는 <kbd>⌘</kbd>+클릭): 뒤에 <code>(</code>가 오는 호출(<code>HR.GET_SAL(e.id)</code>, <code>FROM my_func(1)</code>)이나 <code>EXEC</code>·<code>EXECUTE</code>·<code>CALL</code> 뒤의 이름을 누르면 스키마 캐시에서 프로시저·함수를 찾아 정의를 새 탭에 엽니다. 사이드바에서 <a href="#tree-dblclick">더블클릭</a>한 것과 같습니다. 접속한 DBMS의 내장 함수(공식 문서의 함수 목록: Oracle <code>NVL</code>·<code>DECODE</code>, MySQL <code>GROUP_CONCAT</code>, PostgreSQL <code>generate_series</code> 등)는 해당하지 않습니다. 다른 DBMS의 내장 함수와 이름이 같은 사용자 함수(Oracle에서 만든 <code>GETDATE</code> 등)는 열 수 있습니다. 캐시에 없는 이름은 알림만 띄웁니다. Oracle 패키지 안의 프로시저·함수(<code>PKG.PROC</code>)는 아직 열지 못합니다.<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></li>
   <li><b><kbd>Ctrl+Q</kbd></b>: 커서 위치 오브젝트의 정의를 팝업으로 보여 줍니다. 단축키는 설정 &gt; 키맵(정의 보기)에서 바꿉니다.
     <ul>
       <li>테이블: 컬럼·타입·NOT NULL·PK로 만든 <code>CREATE TABLE</code></li>
@@ -904,6 +905,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
     <tr><td>정의 보기 (커서 위치의 테이블·뷰·프로시저·함수·시퀀스·시노님·별칭)</td><td><kbd>Ctrl+Q</kbd></td><td><kbd>⌥Space</kbd></td><td>⚙</td></tr>
     <tr><td>별칭·CTE 정의로 이동 (에디터 안: FROM 절의 테이블 이름 / 인라인 뷰)</td><td><kbd>Ctrl</kbd>+클릭 · <kbd>F12</kbd></td><td><kbd>⌘</kbd>+클릭 · <kbd>F12</kbd></td><td></td></tr>
     <tr><td>테이블 정의 탭 열기 (에디터 안: FROM·JOIN·UPDATE·INTO 자리의 테이블 이름)</td><td><kbd>Ctrl</kbd>+클릭</td><td><kbd>⌘</kbd>+클릭</td><td></td></tr>
+    <tr><td>프로시저·함수 정의를 새 탭에 열기 (에디터 안: 호출 이름)</td><td><kbd>Ctrl</kbd>+클릭</td><td><kbd>⌘</kbd>+클릭</td><td></td></tr>
     <tr><td>자동 완성</td><td><kbd>Ctrl+Space</kbd></td><td><kbd>⌥Esc</kbd> · <kbd>⌘I</kbd> (<kbd>⌃Space</kbd>는 macOS 입력 소스 전환과 겹침)</td><td></td></tr>
     <tr><td>에디터 다시 실행</td><td><kbd>Ctrl+Shift+Z</kbd></td><td><kbd>⇧⌘Z</kbd></td><td></td></tr>
     <tr><td colspan="4"><b>결과 그리드</b> (그리드에 포커스가 있을 때)</td></tr>
@@ -952,6 +954,13 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. 버전 기록</h2>
 <p>버전마다 바뀐 내용입니다. 항목의 링크를 누르면 그 기능을 설명한 문단으로 가고, 그 문단이 표시됩니다. 거꾸로 본문에서 기능 옆의 버전 표시(예: <a class="since" href="#v0.2.0-rc.3" title="v0.2.0-rc.3에서 바뀐 내용 (버전 기록)">v0.2.0-rc.3</a>)를 누르면 여기로 옵니다. 버전 이름에 <code>-rc</code>가 붙은 것은 시험판입니다.</p>
+<h3 id="next" class="ver-entry">다음 버전 (출시 전)<span class="meta">개발 중</span></h3>
+<ul>
+  <li><a href="#routine-def-click">프로시저·함수 호출 이름 Ctrl+클릭</a>: 정의를 새 탭에 엽니다.</li>
+  <li>Oracle: <code>START WITH</code> 없이 쓴 <code>CONNECT BY</code>(<code>SELECT * FROM dual CONNECT BY LEVEL &lt;= 2</code>)를 구문 오류로 표시하던 문제를 고쳤습니다. 계층 쿼리의 의사 컬럼 <code>LEVEL</code>·<code>CONNECT_BY_ISLEAF</code>·<code>CONNECT_BY_ISCYCLE</code>도 없는 컬럼으로 표시하지 않습니다.</li>
+  <li>Oracle 계층 쿼리: <code>CONNECT BY NOCYCLE</code>, <code>ORDER SIBLINGS BY</code>, <code>CONNECT_BY_ROOT</code>, select 목록의 <code>PRIOR</code>, 계층 절 뒤의 <code>GROUP BY</code>·<code>HAVING</code>을 구문 오류로 표시하던 문제를 고쳤습니다. 이 절 안의 없는 컬럼은 그대로 제 위치에 표시합니다.</li>
+  <li>Oracle: <code>FROM emp conect BY id = 1</code>처럼 별칭 뒤에 <code>BY</code>가 오는 잘못된 문장을 구문 오류로 표시합니다 (전에는 정상으로 보았습니다).</li>
+</ul>
 <h3 id="v0.2.0-rc.12" class="ver-entry">v0.2.0-rc.12<span class="meta">2026-12-14</span></h3>
 <ul>
   <li><code>CROSS APPLY</code>·<code>OUTER APPLY</code>로 연결한 인라인 뷰의 별칭을 Ctrl+클릭하면 정의로 이동합니다. 별칭 hover와 Ctrl+Q 정의 보기도 같습니다.</li>

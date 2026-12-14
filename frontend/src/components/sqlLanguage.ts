@@ -12,8 +12,34 @@
  * (PostgreSQL 캐스트 `::type` 은 변수가 아니다. `v$session` 처럼 단어 중간의 `$` 는 이름의 일부).
  */
 import { conf, language } from 'monaco-editor/languages/definitions/sql/sql.js';
+import type { DatabaseKind } from '../types';
+import { builtinFunctionsFor } from '../utils/sqlBuiltins';
 
 export const SQL_LANGUAGE_ID = 'dbsql';
+
+const upperAll = (words: unknown) => (words as string[]).map((w) => w.toUpperCase());
+
+/** 에디터 Ctrl+클릭에서 사용자 프로시저/함수가 아닌 이름 (대문자) 캐시 */
+const routineExcludeCache = new Map<DatabaseKind, ReadonlySet<string>>();
+
+/**
+ * 사용자 프로시저/함수가 아닌 이름 (대문자): 키워드·연산자와 그 DBMS 의 빌트인 함수.
+ * Monaco 기본 목록의 내장 함수는 T-SQL 것이므로 SQL Server(와 알 수 없는 DBMS)에서만 더한다
+ * (Oracle 에서 사용자가 만든 GETDATE 같은 함수는 Ctrl+클릭으로 열 수 있게)
+ */
+export const routineExcludeFor = (kind: DatabaseKind): ReadonlySet<string> => {
+  let s = routineExcludeCache.get(kind);
+  if (!s) {
+    s = new Set([
+      ...upperAll(language.keywords),
+      ...upperAll(language.operators),
+      ...(kind === 'mssql' || kind === 'custom' ? upperAll(language.builtinFunctions) : []),
+      ...builtinFunctionsFor(kind),
+    ]);
+    routineExcludeCache.set(kind, s);
+  }
+  return s;
+};
 
 const QUOTED_NAME = /"[^"]*"|\[[^\]]*\]|`[^`]*`/;
 

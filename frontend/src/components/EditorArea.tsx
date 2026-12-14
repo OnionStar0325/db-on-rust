@@ -31,6 +31,8 @@ interface EditorAreaProps {
   onSelectionChange: (info: SelectionInfo) => void;
   /** 테이블 이름 Ctrl+클릭: 테이블 정의 탭을 연다 */
   onOpenTable?: (ref: { schema: string | null; name: string }) => void;
+  /** 프로시저/함수 호출 이름 Ctrl+클릭: 정의를 새 탭에 연다 */
+  onOpenRoutine?: (ref: { schema: string | null; name: string }) => void;
   onCheckVariables: () => void;
   /** 멀티 DB 탭의 대상 접속 (일반 탭이면 null) */
   multiTargets: ConnectionProfile[] | null;
@@ -65,6 +67,7 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
   onAction,
   onSelectionChange,
   onOpenTable,
+  onOpenRoutine,
   onCheckVariables,
   multiTargets,
   onEditTargets,
@@ -301,6 +304,7 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
           onAction={onAction}
           onSelectionChange={onSelectionChange}
           onOpenTable={onOpenTable}
+          onOpenRoutine={onOpenRoutine}
           errorMarks={errorMarks}
           runMarks={runMarks}
           columnMode={columnMode}

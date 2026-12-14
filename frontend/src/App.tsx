@@ -297,7 +297,7 @@ export default function App() {
   const { editMultiTargets, setMultiTargets } = multiDbActions;
   const { handleFormat, handleCheckVariables, resolveRunText, handleRun, runResolved, setTabRunError, handleCancel } = queryActions;
   const { triggerApplySqlGeneration, handleConfirmApply, handleCancelApply } = gridActions;
-  const { switchTab, addTab, addMultiTab, openRoutineDefinition, openTableDefinition, resolveTableTab, selectConnection, closeTabs, closeTab, renameTab, persistNow, handleTableDoubleClick } = tabActions;
+  const { switchTab, addTab, addMultiTab, openRoutineDefinition, openRoutineByName, openTableDefinition, resolveTableTab, selectConnection, closeTabs, closeTab, renameTab, persistNow, handleTableDoubleClick } = tabActions;
   const { focusPane, splitTab, openConnectionInNewPane, openConnectionTab, closePaneOf } = tabActions;
   const { handleSaveDataSource, reloadConnections, saveLayout, saveCacheSchemas, handleDeleteDataSource, handleTestDataSource, disconnectConnection } = connectionActions;
 
@@ -640,6 +640,7 @@ export default function App() {
           currentConnection={conn}
           tabBar={tabBar}
           onOpenTable={focused ? (ref) => openTableDefinition(ref) : noop}
+          onOpenRoutine={focused ? (ref) => void openRoutineByName(ref) : noop}
           // 컬럼 선택 모드(Ctrl+Shift+I)는 Monaco 가 마지막에 만든 에디터의 명령으로 실행하므로 어느 창에서 와도 받는다
           onAction={focused ? handleAction : (a) => a === 'toggleColumnMode' && handleAction(a)}
           onSelectionChange={
