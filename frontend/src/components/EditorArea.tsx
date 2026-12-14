@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import {
   Play,
   AlignLeft,
@@ -12,6 +12,7 @@ import {
   Undo2,
   AlertCircle,
   X,
+  Loader2,
   Settings as SettingsIcon
 } from 'lucide-react';
 import { SqlEditor, SelectionInfo, EditorDoc } from './Editor';
@@ -57,6 +58,8 @@ interface EditorAreaProps {
   runMarks?: RunMark[] | null;
   /** 컬럼(열) 블록 선택 모드 활성화 여부 */
   columnMode?: boolean;
+  /** 프로시저/함수 정의를 읽는 중 (탭을 먼저 열고 에디터 위에 읽는 중 표시) */
+  sourceLoading?: boolean;
 }
 
 export const EditorArea: React.FC<EditorAreaProps> = ({
@@ -83,9 +86,15 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
   onDismissError,
   runMarks = null,
   columnMode = false,
+  sourceLoading = false,
 }) => {
   const { t } = useI18n();
   const { settings } = useSettings();
+  // 정의를 읽기 시작하면 읽는 중 표시로 포커스를 옮긴다
+  const loadingRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (sourceLoading) loadingRef.current?.focus();
+  }, [sourceLoading]);
   const keys = settings.keymap;
   const primaryColor = currentConnection?.environment.primary_color || '#336fe6';
   const envLevel = typeof currentConnection?.environment.level === 'string'
@@ -309,6 +318,13 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
           runMarks={runMarks}
           columnMode={columnMode}
         />
+        {sourceLoading && (
+          // 읽는 동안 에디터를 덮고 포커스를 가져와 입력을 막는다 (읽은 정의가 입력 내용을 덮어쓰지 않도록)
+          <div role="status" tabIndex={-1} ref={loadingRef} className="absolute inset-0 z-10 bg-jb-bg flex items-start gap-2 px-3 py-2 text-[11px] text-jb-muted outline-none">
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            {t('app.routineLoading')}
+          </div>
+        )}
       </div>
 
       {/* 4. 실행 오류: 팝업 대신 에디터 아래에 둔다. X 로 지우고, 다음 실행 때 지워진다 */}

@@ -7,8 +7,9 @@ import { ACTION_IDS, comboFromEvent } from '../settings/keymap';
 import { formatKey } from '../utils/keyLabel';
 import { EDITOR_FONT_FAMILY, EDITOR_FONT_MAX, EDITOR_FONT_MIN, EDITOR_FONT_SIZE } from '../settings/defaults';
 import { StorageTab } from './StorageTab';
+import { ShellList, fetchShells } from '../terminal/terminalStore';
 
-type Tab = 'templates' | 'editor' | 'execution' | 'keymap' | 'storage';
+type Tab = 'templates' | 'editor' | 'execution' | 'keymap' | 'terminal' | 'storage';
 
 interface Props {
   isOpen: boolean;
@@ -48,6 +49,7 @@ export const SettingsModal: React.FC<Props> = ({ isOpen, initialTab = 'templates
     { id: 'templates', label: t('settings.tab.templates') },
     { id: 'execution', label: t('settings.tab.execution') },
     { id: 'keymap', label: t('settings.tab.keymap') },
+    { id: 'terminal', label: t('settings.tab.terminal') },
     { id: 'storage', label: t('settings.tab.storage') },
   ];
 
@@ -81,6 +83,7 @@ export const SettingsModal: React.FC<Props> = ({ isOpen, initialTab = 'templates
             {tab === 'templates' && <TemplatesTab />}
             {tab === 'execution' && <ExecutionTab />}
             {tab === 'keymap' && <KeymapTab />}
+            {tab === 'terminal' && <TerminalTab />}
             {tab === 'storage' && (
               <StorageTab onConnectionsChanged={() => onConnectionsChanged?.()} onCacheChanged={() => onCacheChanged?.()} />
             )}
@@ -202,6 +205,64 @@ const TemplatesTab: React.FC = () => {
 };
 
 /* ------------------------------------------------------------------ Query Execution */
+
+/* ------------------------------------------------------------------ Terminal */
+
+/** 통합 터미널: 새 터미널에 쓸 기본 셸 (서버가 이 OS 에서 찾은 셸 중에서) */
+const TerminalTab: React.FC = () => {
+  const { t } = useI18n();
+  const { settings, setTerminal } = useSettings();
+  const [list, setList] = useState<ShellList | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    fetchShells().then(setList, () => setFailed(true));
+  }, []);
+  const chosen = settings.terminal.defaultShell;
+  const serverDefault = list?.shells.find((s) => s.id === list.default);
+  const missing = !!list?.enabled && !!chosen && !list.shells.some((s) => s.id === chosen);
+
+  return (
+    <div className="h-full overflow-y-auto p-4 space-y-4">
+      {failed ? (
+        <div className="text-[11px] text-jb-error">{t('terminal.loadFailed')}</div>
+      ) : !list ? (
+        <div className="text-[11px] text-jb-muted">{t('settings.terminal.loading')}</div>
+      ) : !list.enabled ? (
+        <div className="text-[11px] text-jb-muted">{t('settings.terminal.disabled')}</div>
+      ) : (
+        <div className="space-y-1.5">
+          <label htmlFor="terminal-default-shell" className="font-semibold block">
+            {t('settings.terminal.defaultShell')}
+          </label>
+          <select
+            id="terminal-default-shell"
+            value={missing ? '' : chosen}
+            onChange={(e) => setTerminal({ ...settings.terminal, defaultShell: e.target.value })}
+            className="w-72 bg-jb-bg border border-jb-border text-jb-text text-xs rounded px-2 py-1.5 focus:outline-none focus:border-jb-accent"
+          >
+            <option value="">{t('settings.terminal.serverDefault', { name: serverDefault?.name ?? '-' })}</option>
+            {list.shells.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+          {missing && <div className="text-[11px] text-jb-warn">{t('settings.terminal.missing', { id: chosen })}</div>}
+          <div className="text-[11px] text-jb-muted leading-relaxed">
+            {t('settings.terminal.defaultShellHint', { key: formatKey(settings.keymap.newTerminal) })}
+          </div>
+          <ul className="mt-2 space-y-0.5 text-[11px] text-jb-muted font-mono select-text">
+            {list.shells.map((s) => (
+              <li key={s.id}>
+                {s.name}: {[s.path, ...s.args].join(' ')}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+};
 
 const ExecutionTab: React.FC = () => {
   const { t } = useI18n();

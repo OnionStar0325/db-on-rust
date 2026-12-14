@@ -27,6 +27,7 @@ export const ACTION_IDS: ActionId[] = [
   'shrinkSelectionAlt',
   'commandPalette',
   'compareQueries',
+  'newTerminal',
 ];
 
 const NAMED: Record<string, string> = {
@@ -46,6 +47,8 @@ const NAMED: Record<string, string> = {
   '[': 'BracketLeft',
   ']': 'BracketRight',
   '\\': 'Backslash',
+  "'": 'Quote',
+  '`': 'Backquote',
 };
 
 /** "Ctrl+Shift+F10" → Monaco 키바인딩 숫자 (해석 불가 시 null) */
@@ -87,6 +90,8 @@ const CODE_NAMES: Record<string, string> = {
   BracketLeft: '[',
   BracketRight: ']',
   Backslash: '\\',
+  Quote: "'",
+  Backquote: '`',
 };
 
 interface KeyLike {

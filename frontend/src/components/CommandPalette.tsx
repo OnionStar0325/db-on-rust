@@ -18,6 +18,7 @@ export const PALETTE_ACTIONS: ActionId[] = [
   'switchConnection',
   'queryHistory',
   'toggleColumnMode',
+  'newTerminal',
   'settings',
 ];
 

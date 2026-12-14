@@ -1,10 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { setStoredItem } from '../utils/clientState';
-import { DEFAULT_EDITOR, DEFAULT_EXEC, DEFAULT_KEYMAP, DEFAULT_TEMPLATES, KEYMAP_REV, defaultKeymap, migrateKeymapForMac } from './defaults';
+import { DEFAULT_EDITOR, DEFAULT_EXEC, DEFAULT_KEYMAP, DEFAULT_TEMPLATES, DEFAULT_TERMINAL, KEYMAP_REV, defaultKeymap, migrateKeymapForMac } from './defaults';
 import { isMac } from '../utils/keyLabel';
-import type { ActionId, EditorOptions, ExecOptions, Keymap, LiveTemplate, Settings } from './types';
+import type { ActionId, EditorOptions, ExecOptions, Keymap, LiveTemplate, Settings, TerminalOptions } from './types';
 
-export type { ActionId, EditorOptions, ExecOptions, Keymap, LiveTemplate, Settings };
+export type { ActionId, EditorOptions, ExecOptions, Keymap, LiveTemplate, Settings, TerminalOptions };
 export { DEFAULT_EDITOR, DEFAULT_EXEC, DEFAULT_KEYMAP, DEFAULT_TEMPLATES };
 
 const STORAGE_KEY = 'dbms.settings.v1';
@@ -14,6 +14,7 @@ const defaults = (): Settings => ({
   exec: { ...DEFAULT_EXEC },
   keymap: defaultKeymap(isMac()),
   editor: { ...DEFAULT_EDITOR },
+  terminal: { ...DEFAULT_TERMINAL },
   keymapRev: KEYMAP_REV,
 });
 
@@ -32,6 +33,7 @@ const load = (): Settings => {
       exec: { ...base.exec, ...(saved.exec ?? {}) },
       keymap,
       editor: { ...base.editor, ...(saved.editor ?? {}) },
+      terminal: { ...base.terminal, ...(saved.terminal ?? {}) },
       keymapRev: KEYMAP_REV,
     };
   } catch {
@@ -45,6 +47,7 @@ interface SettingsContextValue {
   setExec: (exec: ExecOptions) => void;
   setKeymap: (keymap: Keymap) => void;
   setEditor: (editor: EditorOptions) => void;
+  setTerminal: (terminal: TerminalOptions) => void;
   resetTemplates: () => void;
   resetKeymap: () => void;
 }
@@ -66,6 +69,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const setExec = useCallback((exec: ExecOptions) => setSettings((s) => ({ ...s, exec })), []);
   const setKeymap = useCallback((keymap: Keymap) => setSettings((s) => ({ ...s, keymap })), []);
   const setEditor = useCallback((editor: EditorOptions) => setSettings((s) => ({ ...s, editor })), []);
+  const setTerminal = useCallback((terminal: TerminalOptions) => setSettings((s) => ({ ...s, terminal })), []);
   const resetTemplates = useCallback(
     () => setSettings((s) => ({ ...s, templates: DEFAULT_TEMPLATES.map((t) => ({ ...t })) })),
     [],
@@ -73,8 +77,8 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const resetKeymap = useCallback(() => setSettings((s) => ({ ...s, keymap: defaultKeymap(isMac()) })), []);
 
   const value = useMemo(
-    () => ({ settings, setTemplates, setExec, setKeymap, setEditor, resetTemplates, resetKeymap }),
-    [settings, setTemplates, setExec, setKeymap, setEditor, resetTemplates, resetKeymap],
+    () => ({ settings, setTemplates, setExec, setKeymap, setEditor, setTerminal, resetTemplates, resetKeymap }),
+    [settings, setTemplates, setExec, setKeymap, setEditor, setTerminal, resetTemplates, resetKeymap],
   );
   return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>;
 };

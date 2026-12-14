@@ -15,6 +15,7 @@ import {
   Rows3,
   PanelTop,
   History,
+  SquareTerminal,
   X
 } from 'lucide-react';
 import { ConnectionProfile, DatabaseKind, QueryResult, DataValue, ConsoleEntry, RecordField, MultiDbRun, MultiView, dbTimeOf } from '../types';
@@ -27,6 +28,8 @@ import { DmlKind, DmlTarget, dmlUnavailable, generateDml, keyColumnsOf } from '.
 import { mergeMultiRun } from '../utils/multiMerge';
 import { dbKindFromUrl } from '../utils/dbKind';
 import { isDml } from '../utils/sqlStatements';
+import { TerminalPanel } from './TerminalPanel';
+import type { ShellInfo } from '../terminal/terminalStore';
 
 // 멀티 DB 결과 그리드는 읽기 전용: 편집 관련 props 는 고정 값 (memo 가 깨지지 않도록 모듈 상수)
 const NO_DIRTY: Record<string, { original: DataValue; current: DataValue }> = {};
@@ -35,6 +38,7 @@ const NO_DELETED = new Set<number>();
 const NO_KEYS: string[] = [];
 const noop = () => undefined;
 const NO_CONNECTIONS: ConnectionProfile[] = [];
+const NO_SHELLS: ShellInfo[] = [];
 
 interface BottomPanelProps {
   data: QueryResult | null;
@@ -103,6 +107,20 @@ interface BottomPanelProps {
   onCloseResult?: (id: string) => void;
   /** 실행·더 불러오기·적용 중: 결과 그리드를 바꾸거나 닫지 않는다 */
   resultLocked?: boolean;
+  /** 통합 터미널을 쓸 수 있는지 (원격 허용 모드 서버면 false: 터미널 탭을 숨긴다) */
+  terminalEnabled?: boolean;
+  /** 서버의 셸 목록 */
+  shells?: ShellInfo[];
+  /** 새 터미널의 셸 ID (설정의 기본 셸, 없으면 서버 기본 셸) */
+  defaultShellId?: string | null;
+  /** 새 터미널을 연다 (shellId 가 없으면 기본 셸) */
+  onNewTerminal?: (shellId?: string) => void;
+  /** 새 터미널 단축키 (툴팁) */
+  newTerminalKey?: string;
+  /** 새 터미널을 열 때마다 바뀌는 값. 바뀌면 터미널 탭으로 전환한다 */
+  terminalSeq?: number;
+  /** 열려 있는 터미널 수 (터미널 탭을 처음 누를 때 없으면 새로 연다) */
+  terminalCount?: number;
 }
 
 /** 결과 그리드 탭 하나 (Result N): 테이블 이름, 받은 행 수(결과가 없으면 null), 더 불러올 행이 있는지, 적용하지 않은 변경이 있는지 */
@@ -167,10 +185,17 @@ export const BottomPanel = React.memo(function BottomPanel({
   onSelectResult = noop,
   onCloseResult = noop,
   resultLocked = false,
+  terminalEnabled = false,
+  shells = NO_SHELLS,
+  defaultShellId = null,
+  onNewTerminal = noop,
+  newTerminalKey = '',
+  terminalSeq = 0,
+  terminalCount = 0,
 }: BottomPanelProps) {
   const { t } = useI18n();
   const message = useMessage();
-  const [activeTab, setActiveTab] = useState<'result' | 'console' | 'multi' | 'history'>('result');
+  const [activeTab, setActiveTab] = useState<'result' | 'console' | 'multi' | 'history' | 'terminal'>('result');
   // 보고 있는 결과 그리드 탭이 보이게 스크롤 (새 결과 그리드를 열거나 전환했을 때)
   const resultTabsRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -204,6 +229,18 @@ export const BottomPanel = React.memo(function BottomPanel({
     lastResultSeq.current = resultSeq;
     setActiveTab('result');
   }, [resultSeq]);
+
+  // ---- 새 터미널을 열면 터미널 탭으로 전환
+  const lastTerminalSeq = useRef(terminalSeq);
+  useEffect(() => {
+    if (terminalSeq === lastTerminalSeq.current) return;
+    lastTerminalSeq.current = terminalSeq;
+    setActiveTab('terminal');
+  }, [terminalSeq]);
+  // 터미널을 쓸 수 없게 되면 (서버 응답) 결과 탭으로
+  useEffect(() => {
+    if (!terminalEnabled) setActiveTab((v) => (v === 'terminal' ? 'result' : v));
+  }, [terminalEnabled]);
 
   // ---- 콘솔 출력: 기본은 마지막 행을 따라간다 (툴바 버튼으로 켜고 끈다)
   const [followTail, setFollowTail] = useState(true);
@@ -384,6 +421,22 @@ export const BottomPanel = React.memo(function BottomPanel({
             <span>{t('bottom.history')}</span>
           </button>
 
+          {terminalEnabled && (
+            <button
+              onClick={() => {
+                // 열린 터미널이 없으면 기본 셸로 하나 연다 (VS Code 와 같이)
+                if (terminalCount === 0) onNewTerminal();
+                else setActiveTab('terminal');
+              }}
+              className={`shrink-0 flex items-center space-x-1.5 px-3 h-full font-medium text-xs border-r border-jb-border transition ${
+                activeTab === 'terminal' ? 'bg-jb-bg text-jb-accent border-b-2 border-b-jb-accent' : 'text-jb-muted hover:text-jb-text'
+              }`}
+            >
+              <SquareTerminal className="w-3.5 h-3.5" />
+              <span>{terminalCount > 0 ? t('bottom.terminalN', { n: terminalCount }) : t('bottom.terminal')}</span>
+            </button>
+          )}
+
           {multiRun && (
             <button
               onClick={() => setActiveTab('multi')}
@@ -413,6 +466,10 @@ export const BottomPanel = React.memo(function BottomPanel({
         )}
       </div>
 
+      {activeTab === 'terminal' ? (
+        <TerminalPanel shells={shells} defaultShellId={defaultShellId} onNew={onNewTerminal} newKey={newTerminalKey} />
+      ) : (
+      <>
       {/* 2. DataGrip 액션 툴바 */}
       <div className="h-7 bg-jb-panel border-b border-jb-border flex items-center justify-between px-2 text-[11px]">
         {activeTab === 'multi' && multiRun ? (
@@ -746,6 +803,8 @@ export const BottomPanel = React.memo(function BottomPanel({
             </div>
           )}
         </div>
+      )}
+      </>
       )}
     </div>
   );

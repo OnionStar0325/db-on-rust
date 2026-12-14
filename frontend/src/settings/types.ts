@@ -51,7 +51,8 @@ export type ActionId =
   | 'expandSelectionAlt'
   | 'shrinkSelectionAlt'
   | 'commandPalette'
-  | 'compareQueries';
+  | 'compareQueries'
+  | 'newTerminal';
 
 export type Keymap = Record<ActionId, string>;
 
@@ -90,11 +91,18 @@ export interface EditorOptions {
   wheelZoom?: boolean;
 }
 
+/** 통합 터미널 설정 */
+export interface TerminalOptions {
+  /** 새 터미널의 셸 ID (서버가 알려 준 목록의 ID). 비우면 서버가 정한 기본 셸 (PowerShell, 로그인 셸 등) */
+  defaultShell: string;
+}
+
 export interface Settings {
   templates: LiveTemplate[];
   exec: ExecOptions;
   keymap: Keymap;
   editor: EditorOptions;
+  terminal: TerminalOptions;
   /**
    * 키맵 기본값 판. 2: macOS 전용 기본 키(MAC_KEYMAP)를 들인 판.
    * 없거나 1 이면 불러올 때 macOS 에서 옛 기본값 그대로인 키만 Mac 기본 키로 바꾼다 (사용자가 바꾼 키는 그대로)

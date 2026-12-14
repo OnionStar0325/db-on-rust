@@ -220,7 +220,11 @@
     </li>
     <li><a href="#multi">7. 멀티 DB 탭</a></li>
     <li><a href="#safety">8. 안전 장치</a></li>
-    <li><a href="#history">9. 실행 기록</a></li>
+    <li><a href="#history">9. 실행 기록과 터미널</a>
+      <ol>
+        <li><a href="#terminal">통합 터미널</a></li>
+      </ol>
+    </li>
     <li><a href="#cache">10. 스키마 캐시</a></li>
     <li><a href="#settings">11. 설정</a></li>
     <li><a href="#keys">12. 단축키</a></li>
@@ -249,7 +253,7 @@
   <tbody>
     <tr><td>왼쪽 사이드바</td><td>접속 선택(Active Data Source), 오브젝트 검색, 접속 중인 DB마다 오브젝트 트리(스키마·테이블·뷰·루틴·시노님·시퀀스)</td></tr>
     <tr><td>가운데 위: 에디터</td><td>탭, 실행 도구 모음(실행·스크립트 실행·Explain·수동 커밋 시 커밋/롤백·실행 중 취소·포맷팅·변수 바인딩·설정), 현재 스키마와 트랜잭션 모드, SQL 에디터. 위쪽 선의 색이 접속 환경을 나타냅니다.</td></tr>
-    <tr><td>가운데 아래: 하단 패널</td><td>결과 그리드(Result), Console Output, 실행 기록, 멀티 DB 결과</td></tr>
+    <tr><td>가운데 아래: 하단 패널</td><td>결과 그리드(Result), Console Output, 실행 기록, <a href="#terminal">터미널</a>, 멀티 DB 결과</td></tr>
     <tr><td>오른쪽 패널</td><td>JSON View(선택한 행·셀의 값), Apply SQL(그리드 변경으로 만든 SQL 미리보기와 적용)</td></tr>
     <tr><td>상태 표시줄</td><td>현재 접속과 환경, 연결 상태, 읽기/쓰기, 실행 시간과 행 수, 커넥션 풀, 언어, 줄바꿈 방식</td></tr>
   </tbody>
@@ -559,6 +563,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
   <li><b>Ctrl+클릭</b>(또는 <kbd>F12</kbd>): 별칭에서 <code>FROM</code>·<code>JOIN</code> 절의 테이블 이름이나 인라인 뷰로 커서를 옮깁니다. 같은 별칭이 여러 서브쿼리에 있으면 그 위치를 감싸는 가장 안쪽 정의로 갑니다.</li>
   <li id="table-def-click"><b>Ctrl+클릭</b>(테이블 이름, macOS는 <kbd>⌘</kbd>+클릭): <code>FROM</code>·<code>JOIN</code>·<code>UPDATE</code>·<code>INTO</code> 자리의 테이블 이름(별칭이 아닌 이름 자체, <code>HR.EMP</code>처럼 스키마를 붙여도 됨)을 누르면 <a href="#table-definition">테이블 정의 탭</a>을 엽니다. <kbd>Ctrl</kbd>을 누른 채 마우스를 올리면 밑줄이 생깁니다. 별칭과 CTE 이름은 위처럼 정의로 이동합니다.<a class="since" href="#v0.2.0-rc.7" title="v0.2.0-rc.7에서 바뀐 내용 (버전 기록)">v0.2.0-rc.7</a></li>
   <li id="routine-def-click"><b>Ctrl+클릭</b>(프로시저·함수 이름, macOS는 <kbd>⌘</kbd>+클릭): 뒤에 <code>(</code>가 오는 호출(<code>HR.GET_SAL(e.id)</code>, <code>FROM my_func(1)</code>)이나 <code>EXEC</code>·<code>EXECUTE</code>·<code>CALL</code> 뒤의 이름을 누르면 스키마 캐시에서 프로시저·함수를 찾아 정의를 새 탭에 엽니다. 사이드바에서 <a href="#tree-dblclick">더블클릭</a>한 것과 같습니다. 접속한 DBMS의 내장 함수(공식 문서의 함수 목록: Oracle <code>NVL</code>·<code>DECODE</code>, MySQL <code>GROUP_CONCAT</code>, PostgreSQL <code>generate_series</code> 등)는 해당하지 않습니다. 다른 DBMS의 내장 함수와 이름이 같은 사용자 함수(Oracle에서 만든 <code>GETDATE</code> 등)는 열 수 있습니다. 캐시에 없는 이름은 알림만 띄웁니다. Oracle 패키지 안의 프로시저·함수(<code>PKG.PROC</code>)는 아직 열지 못합니다.<a class="since" href="#v0.2.0-rc.13" title="v0.2.0-rc.13에서 바뀐 내용 (버전 기록)">v0.2.0-rc.13</a></li>
+  <li id="routine-def-loading">탭은 바로 열리고, 정의를 읽는 동안 <b>정의를 읽는 중…</b>을 보여 줍니다(사이드바 더블클릭도 같습니다). 같은 정의가 열린 탭이 이미 있으면 그 탭으로 옮깁니다. 프로시저·함수를 찾지 못하거나 정의를 읽지 못하면 미리 연 탭을 닫고 알림을 띄웁니다.<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></li>
   <li><b><kbd>Ctrl+Q</kbd></b>: 커서 위치 오브젝트의 정의를 팝업으로 보여 줍니다. 단축키는 설정 &gt; 키맵(정의 보기)에서 바꿉니다.
     <ul>
       <li>테이블: 컬럼·타입·NOT NULL·PK로 만든 <code>CREATE TABLE</code></li>
@@ -804,7 +809,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 </ul>
 
 <!-- ============================================================ 9 -->
-<h2 id="history">9. 실행 기록</h2>
+<h2 id="history">9. 실행 기록과 터미널</h2>
 <div class="grid2">
   <figure>
     <img src="img/19-history.png" alt="하단 패널의 실행 기록 탭" width="1440" height="860">
@@ -816,6 +821,18 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
   </figure>
 </div>
 <p>실행한 문장은 접속별로 서버 데이터 폴더에 최근 1000건까지 남습니다 (성공/실패, 시간, 행 수). SQL로 검색하고, 더블클릭이나 팔레트의 <kbd>Enter</kbd>로 에디터에 넣거나 현재 접속에서 다시 실행합니다. "모든 커넥션"으로 전체를 보고, "기록 지우기"로 지웁니다.</p>
+
+<h3 id="terminal">통합 터미널<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></h3>
+<p>하단 패널의 <b>터미널</b> 탭에서 앱을 실행한 PC의 셸을 엽니다 (VS Code의 통합 터미널과 같습니다).</p>
+<ul>
+  <li><kbd>Ctrl+'</kbd>(macOS <kbd>⌘'</kbd>): 새 터미널을 열고 터미널 탭으로 옮깁니다. 에디터·그리드·터미널 어디서 눌러도 됩니다. 설정 &gt; 키맵에서 바꿀 수 있습니다. 명령 팔레트의 <b>새 터미널</b>도 같습니다.</li>
+  <li>터미널 탭 하나에 터미널을 여러 개 엽니다. 위쪽 목록에서 터미널을 고르고, <b>X</b>나 가운데 버튼 클릭, 휴지통 버튼으로 닫습니다 (셸도 끝납니다). 셸이 끝나면 화면에 종료 코드가 나오고 목록의 이름에 줄이 그어집니다.</li>
+  <li><b>+</b>는 기본 셸로, <b>▾</b>는 셸을 골라 엽니다. 셸 목록은 OS마다 다릅니다. Windows: PowerShell 7(설치된 경우), Windows PowerShell, 명령 프롬프트, Git Bash, WSL. macOS·Linux: <code>/etc/shells</code>에 있는 셸 (macOS는 로그인 셸로 엽니다).</li>
+  <li>기본 셸은 설정 &gt; 터미널에서 고릅니다. 고르지 않으면 서버 기본값(Windows: PowerShell, macOS·Linux: 로그인 셸 <code>$SHELL</code>)입니다. 셸은 홈 폴더에서 시작합니다.</li>
+  <li>터미널 안에서는 키 입력이 셸로 갑니다. 앱 단축키는 새 터미널, 명령 팔레트, 설정만 받습니다 (<kbd>Ctrl+E</kbd>, <kbd>Ctrl+D</kbd> 같은 키는 셸의 키입니다). 선택 영역이 있으면 <kbd>Ctrl+C</kbd>는 복사, 없으면 셸의 중단입니다. <kbd>Ctrl+Shift+C</kbd>는 언제나 복사, 붙여넣기는 <kbd>Ctrl+V</kbd>입니다.</li>
+  <li>다른 하단 탭으로 옮겨도 셸은 계속 실행됩니다. 새로고침하거나 앱을 닫으면 셸이 모두 끝납니다.</li>
+  <li><a href="#remote">원격 허용 모드</a>로 실행한 서버에서는 터미널을 쓸 수 없습니다 (탭이 보이지 않습니다). 서버 PC의 셸을 원격에 여는 것이기 때문입니다.</li>
+</ul>
 
 <!-- ============================================================ 10 -->
 <h2 id="cache">10. 스키마 캐시</h2>
@@ -863,6 +880,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
     <tr><td>스크립트 오류 시 중단</td><td>켬</td><td>끄면 오류 문장을 건너뛰고 계속</td></tr>
     <tr><td>사이드바 (화면 상단)</td><td>트리 표시 옵션</td><td>선택 시 펼침 켬, 활성 DB만 끔, 그룹 끔</td><td>사이드바의 체크박스로 바꿉니다 (설정으로 함께 저장됨)</td></tr>
     <tr><td>Apply 확인 창</td><td>문장 재사용 (바인드 변수)</td><td>끔</td><td>확인 창에서 켜면 설정으로 저장됨 (<a href="#grid-edit">6. 편집과 Apply</a>)</td></tr>
+    <tr><td>터미널</td><td>기본 셸</td><td>서버 기본값</td><td>새 터미널(<b>+</b>, <kbd>Ctrl+'</kbd>)에 쓰는 셸. 이 PC에서 찾은 셸 중에서 고릅니다 (<a href="#terminal">통합 터미널</a>)</td></tr>
     <tr><td>키맵</td><td colspan="3">입력란을 클릭한 뒤 원하는 키를 누릅니다. Backspace로 해제, "기본 키맵으로 복원". 다른 동작과 겹치면 알려 줍니다.</td></tr>
     <tr><td>Live Templates</td><td colspan="3">약어, 설명, 템플릿 텍스트. <code>$VAR$</code> 탭 이동 변수, <code>$END$</code> 최종 커서, <code>$SELECTION$</code> 선택한 텍스트, <code>$$</code> 리터럴 $.</td></tr>
     <tr><td>저장소</td><td colspan="3">저장 위치, 폴더 열기(데스크톱), 접속 내보내기/가져오기(비밀번호 포함은 선택, 평문), 저장된 캐시 파일 목록과 삭제</td></tr>
@@ -900,6 +918,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
     <tr><td>설정</td><td><kbd>Ctrl+Alt+S</kbd></td><td><kbd>⌥⌘S</kbd></td><td>⚙</td></tr>
     <tr><td>탭 전환 / 접속 전환 / 실행 기록</td><td><kbd>Ctrl+E</kbd> / <kbd>Ctrl+Shift+E</kbd> / <kbd>Ctrl+Alt+H</kbd></td><td><kbd>⌘E</kbd> / <kbd>⇧⌘E</kbd> / <kbd>⌥⌘Y</kbd></td><td>⚙</td></tr>
     <tr><td>명령 팔레트</td><td><kbd>Ctrl+Shift+P</kbd></td><td><kbd>⇧⌘P</kbd></td><td>⚙</td></tr>
+    <tr><td>새 터미널 (하단 패널)</td><td><kbd>Ctrl+'</kbd></td><td><kbd>⌘'</kbd></td><td>⚙</td></tr>
     <tr><td>쿼리 비교 (선택 영역 ↔ 클립보드)</td><td><kbd>Ctrl+Alt+D</kbd></td><td><kbd>⌥⇧⌘D</kbd></td><td>⚙</td></tr>
     <tr><td>새 콘솔 탭 / 탭 닫기</td><td><kbd>Ctrl+Alt+N</kbd> / <kbd>Ctrl+F4</kbd> (보조 키 <kbd>Ctrl+Alt+W</kbd>)</td><td><kbd>⌥⌘N</kbd> / <kbd>⌘W</kbd> (보조 키 <kbd>⌥⌘W</kbd>)</td><td>⚙</td></tr>
     <tr><td>정의 보기 (커서 위치의 테이블·뷰·프로시저·함수·시퀀스·시노님·별칭)</td><td><kbd>Ctrl+Q</kbd></td><td><kbd>⌥Space</kbd></td><td>⚙</td></tr>
@@ -954,6 +973,11 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. 버전 기록</h2>
 <p>버전마다 바뀐 내용입니다. 항목의 링크를 누르면 그 기능을 설명한 문단으로 가고, 그 문단이 표시됩니다. 거꾸로 본문에서 기능 옆의 버전 표시(예: <a class="since" href="#v0.2.0-rc.3" title="v0.2.0-rc.3에서 바뀐 내용 (버전 기록)">v0.2.0-rc.3</a>)를 누르면 여기로 옵니다. 버전 이름에 <code>-rc</code>가 붙은 것은 시험판입니다.</p>
+<h3 id="next" class="ver-entry">다음 버전 (출시 전)<span class="meta">개발 중</span></h3>
+<ul>
+  <li><a href="#terminal">통합 터미널</a>: 하단 패널에서 셸을 엽니다 (<kbd>Ctrl+'</kbd>, 여러 개, 셸 선택, 설정의 기본 셸).</li>
+  <li><a href="#routine-def-loading">프로시저·함수 정의 탭을 바로 열고</a> 읽는 중을 표시합니다.</li>
+</ul>
 <h3 id="v0.2.0-rc.13" class="ver-entry">v0.2.0-rc.13<span class="meta">2026-12-14</span></h3>
 <ul>
   <li><a href="#routine-def-click">프로시저·함수 호출 이름 Ctrl+클릭</a>: 정의를 새 탭에 엽니다.</li>

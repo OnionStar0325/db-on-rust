@@ -55,6 +55,8 @@ export interface TabState {
   freshResult?: boolean;
   /** 테이블 정의 탭이 보여 주는 테이블 (kind = 'table') */
   tableRef?: TableRef | null;
+  /** 프로시저/함수 정의를 읽는 중 (탭을 먼저 열고 읽은 정의를 나중에 넣는다). 저장하지 않는다 */
+  sourceLoading?: boolean;
 }
 
 /** 테이블 정의 탭의 대상: 서버가 찾은 실제 스키마와 이름 */

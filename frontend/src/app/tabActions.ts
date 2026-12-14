@@ -270,13 +270,61 @@ export function createTabActions(
     setTargetPickerOpen(true);
   };
 
-  // 사이드바에서 프로시저/함수를 더블클릭: DB 에서 정의를 읽어 새 탭(이름 = 오브젝트 이름)에 연다.
-  // 같은 접속에 같은 정의가 열린 탭이 있으면 그 탭으로 전환한다.
-  // onConn: 사이드바에서 현재 접속이 아닌 접속의 트리에서 열 때 (그 접속의 탭으로 연다)
-  const openRoutineDefinition = async (r: { schema: string; name: string; is_function: boolean }, onConn?: ConnectionProfile) => {
-    const conn = onConn ?? currentConnection;
-    if (!conn) return;
-    if (!confirmRunCancel(true, (a) => a.openRoutineDefinition(r, onConn))) return;
+  /** 프로시저/함수 정의 탭을 먼저 열어 옮긴다 (정의를 읽는 동안 읽는 중 표시). 새 탭 ID */
+  const openRoutinePlaceholder = (label: string, conn: ConnectionProfile): string => {
+    const base = syncedTabs();
+    const used = new Set(base.map((x) => x.name));
+    let name = label;
+    for (let i = 1; used.has(name); i++) name = `${label}_${i}`;
+    const fresh: TabState = { ...createTab(name, '', conn.id), sourceLoading: true };
+    activate(fresh, [...base, fresh], conn);
+    return fresh.id;
+  };
+
+  /**
+   * 읽은 정의를 미리 연 탭에 넣는다. 같은 접속에 같은 정의가 열린 탭이 있으면 그 탭으로 옮기고 이 탭은 닫는다.
+   * rename: 처음 연 이름(from)을 그대로 쓰고 있으면 실제 오브젝트 이름(to)으로 바꾼다 (사용자가 바꾼 이름은 둔다)
+   */
+  const fillRoutineTab = (tabId: string, source: string, rename?: { from: string; to: string }) => {
+    const base = syncedTabs();
+    const tab = base.find((x) => x.id === tabId);
+    // 읽는 동안 사용자가 탭을 닫았다
+    if (!tab) return;
+    const dup = base.find((x) => x.id !== tabId && !x.sourceLoading && x.connectionId === tab.connectionId && x.sql === source);
+    if (dup) {
+      // 미리 연 탭은 SQL 도 결과도 없으므로 확인 없이 빼고, 보고 있었으면 같은 정의 탭으로 바로 옮긴다
+      const rest = base.filter((x) => x.id !== tabId);
+      if (activeTabId === tabId) activate(dup, rest, undefined, true);
+      else setTabs(rest);
+      return;
+    }
+    let name = tab.name;
+    if (rename && rename.from !== rename.to && (tab.name === rename.from || tab.name.startsWith(`${rename.from}_`))) {
+      const used = new Set(base.filter((x) => x.id !== tabId).map((x) => x.name));
+      name = rename.to;
+      for (let i = 1; used.has(name); i++) name = `${rename.to}_${i}`;
+    }
+    const selection = { offset: 0, selectedText: '' };
+    if (activeTabId === tabId) {
+      replaceSql(source, selection);
+      selectionRef.current = selection;
+    }
+    setTabs((prev) => prev.map((x) => (x.id === tabId ? { ...x, name, sql: source, selection, sourceLoading: false } : x)));
+  };
+
+  /** 정의를 읽지 못함: 미리 연 탭을 닫는다 (읽는 동안 사용자가 닫았으면 아무 일도 없다) */
+  const dropRoutineTab = (tabId: string) => {
+    if (tabs.some((x) => x.id === tabId)) void closeTabs([tabId]);
+  };
+
+  /** DB 에서 정의를 읽어 미리 연 탭에 넣는다. 응답을 기다리는 동안 상태가 바뀌므로 탭 갱신은 최신 동작(tabActionsRef)으로 한다 */
+  const loadRoutineSource = async (
+    tabId: string,
+    r: { schema: string; name: string; is_function: boolean },
+    conn: ConnectionProfile,
+    rename?: { from: string; to: string },
+  ) => {
+    const latest = () => tabActionsRef.current;
     try {
       const res = await postJson('/api/schema/routine-source', { kind: dbKindFromUrl(conn.connection_url), connection_url: conn.connection_url, connection_id: conn.id, ...r });
       type SourceResponse = {
@@ -288,6 +336,7 @@ export function createTabActions(
       };
       const data: SourceResponse = res.ok ? await res.json() : { source: null, error: `HTTP ${res.status}` };
       if (!data.source) {
+        latest()?.dropRoutineTab(tabId);
         message.error(t('app.routineSourceFailed', { name: `${r.schema}.${r.name}` }), data.error ?? '');
         return;
       }
@@ -295,7 +344,9 @@ export function createTabActions(
         // DB 를 읽지 못해 캐시된 정의를 보여 준다
         message.warning(t('app.routineFromCache', { name: `${r.schema}.${r.name}`, error: data.error ?? '' }));
       } else if (data.differs) {
-        // 캐시된 정의가 DB 와 다름: 캐시를 DB 기준으로 갱신할지 묻는다 (탭에는 DB 정의를 연다)
+        // 캐시된 정의가 DB 와 다름: 캐시를 DB 기준으로 갱신할지 묻는다 (탭에는 DB 정의를 연다).
+        // 묻는 동안에도 탭에서 정의를 볼 수 있도록 먼저 넣는다
+        latest()?.fillRoutineTab(tabId, data.source, rename);
         if (await message.confirm({ message: t('app.routineCacheDiffers', { name: `${r.schema}.${r.name}` }) })) {
           const up = await postJson('/api/schema/routine-cache-update', { kind: dbKindFromUrl(conn.connection_url), connection_url: conn.connection_url, connection_id: conn.id, ...r })
             .then((x) => x.json() as Promise<{ ok: boolean; error: string | null }>)
@@ -303,28 +354,34 @@ export function createTabActions(
           if (up.ok) setCacheVersion((v) => v + 1);
           else message.error(t('app.routineCacheUpdateFailed', { name: `${r.schema}.${r.name}` }), up.error ?? '');
         }
-      }
-      const base = syncedTabs();
-      const existing = base.find((x) => x.connectionId === conn.id && x.sql === data.source);
-      if (existing) {
-        switchTab(existing.id);
         return;
       }
-      const used = new Set(base.map((x) => x.name));
-      let name = r.name;
-      for (let i = 1; used.has(name); i++) name = `${r.name}_${i}`;
-      const fresh = createTab(name, data.source, conn.id);
-      activate(fresh, [...base, fresh], conn);
+      latest()?.fillRoutineTab(tabId, data.source, rename);
     } catch (err) {
+      latest()?.dropRoutineTab(tabId);
       message.error(t('app.routineSourceFailed', { name: `${r.schema}.${r.name}` }), String(err));
     }
   };
 
-  // 에디터에서 프로시저/함수 호출 이름을 Ctrl+클릭: 스키마 캐시에서 프로시저/함수를 찾아 정의를 새 탭에 연다
+  // 사이드바에서 프로시저/함수를 더블클릭: 새 탭(이름 = 오브젝트 이름)을 먼저 열어 옮긴 뒤 DB 에서 정의를 읽어 넣는다 (읽는 중 표시).
+  // 같은 접속에 같은 정의가 열린 탭이 있으면 그 탭으로 전환한다.
+  // onConn: 사이드바에서 현재 접속이 아닌 접속의 트리에서 열 때 (그 접속의 탭으로 연다)
+  const openRoutineDefinition = async (r: { schema: string; name: string; is_function: boolean }, onConn?: ConnectionProfile) => {
+    const conn = onConn ?? currentConnection;
+    if (!conn) return;
+    if (!confirmRunCancel(true, (a) => a.openRoutineDefinition(r, onConn))) return;
+    const tabId = openRoutinePlaceholder(r.name, conn);
+    await loadRoutineSource(tabId, r, conn);
+  };
+
+  // 에디터에서 프로시저/함수 호출 이름을 Ctrl+클릭: 새 탭을 먼저 열어 옮긴 뒤 (읽는 중 표시)
+  // 스키마 캐시에서 프로시저/함수를 찾아 정의를 넣는다
   const openRoutineByName = async (ref: { schema: string | null; name: string }) => {
     const conn = currentConnection;
     if (!conn) return;
+    if (!confirmRunCancel(true, (a) => a.openRoutineByName(ref))) return;
     const label = ref.schema ? `${ref.schema}.${ref.name}` : ref.name;
+    const tabId = openRoutinePlaceholder(ref.name, conn);
     try {
       const res = await postJson('/api/schema/describe', {
         kind: dbKindFromUrl(conn.connection_url),
@@ -336,11 +393,13 @@ export function createTabActions(
       });
       const d: { kind?: string; schema?: string; name?: string } = res.ok ? await res.json() : {};
       if ((d.kind !== 'FUNCTION' && d.kind !== 'PROCEDURE') || !d.name) {
+        tabActionsRef.current?.dropRoutineTab(tabId);
         message.warning(t('app.routineNotFound', { name: label }));
         return;
       }
-      await openRoutineDefinition({ schema: d.schema ?? '', name: d.name, is_function: d.kind === 'FUNCTION' });
+      await loadRoutineSource(tabId, { schema: d.schema ?? '', name: d.name, is_function: d.kind === 'FUNCTION' }, conn, { from: ref.name, to: d.name });
     } catch (err) {
+      tabActionsRef.current?.dropRoutineTab(tabId);
       message.error(t('app.routineSourceFailed', { name: label }), String(err));
     }
   };
@@ -533,7 +592,7 @@ export function createTabActions(
 
   return {
     openTableDefinition, resolveTableTab,
-    liveOf, loadTab, syncedTabs, activate, switchTab, addTab, addMultiTab, openRoutineDefinition, openRoutineByName, selectConnection,
+    liveOf, loadTab, syncedTabs, activate, switchTab, addTab, addMultiTab, openRoutineDefinition, openRoutineByName, fillRoutineTab, dropRoutineTab, selectConnection,
     closeTabs, closeTab, renameTab, persistNow, handleTableDoubleClick, focusPane, splitTab, openConnectionInNewPane, openConnectionTab,
     closePaneOf, switchResult, closeResult, closeResultNow, resultLocked,
   };

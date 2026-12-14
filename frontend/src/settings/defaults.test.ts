@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_KEYMAP, MAC_KEYMAP, defaultKeymap, migrateKeymapForMac } from './defaults';
-import { ACTION_IDS } from './keymap';
+import { ACTION_IDS, comboFromEvent, parseKeybinding } from './keymap';
 import { formatKey } from '../utils/keyLabel';
 
 describe('defaultKeymap', () => {
@@ -48,5 +48,21 @@ describe('migrateKeymapForMac', () => {
     const next = migrateKeymapForMac({ ...DEFAULT_KEYMAP, format: 'Ctrl+.' });
     expect(next.cancel).toBe(DEFAULT_KEYMAP.cancel);
     expect(next.format).toBe('Ctrl+.');
+  });
+});
+
+describe('newTerminal key', () => {
+  it("binds Ctrl+' on every platform and reads it from a key event", () => {
+    expect(defaultKeymap(false).newTerminal).toBe("Ctrl+'");
+    expect(defaultKeymap(true).newTerminal).toBe("Ctrl+'");
+    expect(comboFromEvent({ code: 'Quote', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false })).toBe("Ctrl+'");
+    // macOS: ⌘' (앱의 Ctrl 은 macOS 에서 Cmd)
+    expect(comboFromEvent({ code: 'Quote', ctrlKey: false, metaKey: true, altKey: false, shiftKey: false })).toBe("Ctrl+'");
+    expect(formatKey("Ctrl+'", true)).toBe("⌘'");
+  });
+
+  it('turns into a Monaco key binding', () => {
+    const monaco = { KeyCode: { Quote: 85 }, KeyMod: { CtrlCmd: 2048, Shift: 1024, Alt: 512 } };
+    expect(parseKeybinding(monaco, "Ctrl+'")).toBe(2048 | 85);
   });
 });

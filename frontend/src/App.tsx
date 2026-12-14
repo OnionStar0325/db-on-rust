@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo, useSyncExternalStore } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { EditorArea } from './components/EditorArea';
 import { TableDefinitionView } from './components/TableDefinitionView';
@@ -38,6 +38,7 @@ import { DEFAULT_SQL, NO_KEYS, RunMode, firstLine, txModeOf } from './app/helper
 import type { AppState, FetchChunk } from './app/state';
 import { NARROW_RIGHT, NARROW_SIDEBAR, useCurrentSchema, useEditorSql, useGlobalShortcuts, useInitialConnections, useLeaveGuard, useTxHeartbeat, useViewportWidth } from './app/hooks';
 import { ChevronRight } from 'lucide-react';
+import { ShellList, createSession, fetchShells, getSnapshot as terminalSnapshot, setAppKeys, subscribe as subscribeTerminals } from './terminal/terminalStore';
 import { createCursorActions } from './app/cursorActions';
 import { createTxActions } from './app/txActions';
 import { createMultiDbActions } from './app/multiDbActions';
@@ -397,6 +398,7 @@ export default function App() {
       case 'toggleColumnMode': setColumnMode((c) => !c); break;
       case 'commandPalette': setPaletteOpen(true); break;
       case 'compareQueries': void openCompare(true); break;
+      case 'newTerminal': void openTerminal(); break;
       default: break; // duplicateLine / deleteLine 은 에디터가 직접 처리
     }
   };
@@ -451,6 +453,52 @@ export default function App() {
     const before = sqlRef.current.slice(0, from);
     replaceSqlRange(from, to, before && !before.endsWith('\n') ? `\n${text}` : text);
   };
+
+  // ---- 통합 터미널 (하단 패널의 터미널 탭)
+  const [shellList, setShellList] = useState<ShellList | null>(null);
+  useEffect(() => {
+    fetchShells().then(setShellList, () => setShellList(null));
+  }, []);
+  const terminalCount = useSyncExternalStore(subscribeTerminals, terminalSnapshot).sessions.length;
+  const [terminalSeq, setTerminalSeq] = useState(0);
+  // 터미널 안에서 셸로 보내지 않고 앱이 받을 단축키
+  useEffect(() => {
+    const k = settings.keymap;
+    setAppKeys([k.newTerminal, k.commandPalette, k.settings]);
+  }, [settings.keymap]);
+  // 설정의 기본 셸 (이 서버에 없으면 서버 기본 셸)
+  const defaultShellId =
+    shellList?.shells.find((s) => s.id === settings.terminal.defaultShell)?.id ?? shellList?.default ?? shellList?.shells[0]?.id ?? null;
+  // 새 터미널을 열고 터미널 탭으로 전환한다 (shellId 가 없으면 기본 셸)
+  const openTerminal = useStableCallback(async (shellId?: string) => {
+    let list: ShellList;
+    try {
+      list = await fetchShells();
+    } catch (err) {
+      message.error(t('terminal.loadFailed'), String(err));
+      return;
+    }
+    setShellList(list);
+    if (!list.enabled) {
+      message.warning(t('terminal.disabled'));
+      return;
+    }
+    const want = shellId ?? settings.terminal.defaultShell;
+    const shell = list.shells.find((s) => s.id === want) ?? list.shells.find((s) => s.id === list.default) ?? list.shells[0];
+    if (!shell) {
+      message.warning(t('terminal.noShell'));
+      return;
+    }
+    createSession(
+      shell,
+      {
+        exited: (code) => (code === null ? t('terminal.exitedUnknown') : t('terminal.exited', { code })),
+        failed: (reason) => t('terminal.failed', { reason }),
+      },
+      settings.editor.fontSize,
+    );
+    setTerminalSeq((n) => n + 1);
+  });
 
   const handleActionRef = useRef(handleAction);
   const queryActionsRef = useRef(queryActions);
@@ -667,6 +715,7 @@ export default function App() {
           runMarks={tab.runMarks ?? null}
           onDismissError={() => setTabRunError(tab.id, null)}
           columnMode={columnMode}
+          sourceLoading={!!tab.sourceLoading}
         />
         )}
       </div>
@@ -790,6 +839,13 @@ export default function App() {
               onSelectResult={handleSelectResult}
               onCloseResult={handleCloseResult}
               resultLocked={tabActions.resultLocked()}
+              terminalEnabled={!!shellList?.enabled}
+              shells={shellList?.shells}
+              defaultShellId={defaultShellId}
+              onNewTerminal={openTerminal}
+              newTerminalKey={settings.keymap.newTerminal}
+              terminalSeq={terminalSeq}
+              terminalCount={terminalCount}
             />
           </div>
         </main>

@@ -204,9 +204,19 @@ export function useTxHeartbeat(
 /** 에디터 밖(그리드 등)에서도 전역 단축키 동작. 에디터 안에서는 Monaco 가 처리하므로 중복 실행 방지. */
 export function useGlobalShortcuts(settings: Settings, handleActionRef: RefObject<(id: ActionId) => void>) {
   useEffect(() => {
-    const globalActions: ActionId[] = ['settings', 'switchTab', 'switchConnection', 'queryHistory', 'newTab', 'closeTab', 'closeTabAlt', 'toggleColumnMode', 'commandPalette', 'compareQueries'];
+    const globalActions: ActionId[] = ['settings', 'switchTab', 'switchConnection', 'queryHistory', 'newTab', 'closeTab', 'closeTabAlt', 'toggleColumnMode', 'commandPalette', 'compareQueries', 'newTerminal'];
+    // 터미널 안: 키 입력은 셸로 간다. 앱 단축키 중 이것만 받는다 (Ctrl+E·Ctrl+D 같은 셸 키를 가로채지 않도록)
+    const terminalActions: ActionId[] = ['newTerminal', 'commandPalette', 'settings'];
     const onKey = (e: KeyboardEvent) => {
       const combo = comboFromEvent(e);
+      if ((e.target as HTMLElement | null)?.closest?.('[data-terminal]')) {
+        const id = combo ? terminalActions.find((a) => settings.keymap[a] === combo) : undefined;
+        if (id) {
+          e.preventDefault();
+          handleActionRef.current(id);
+        }
+        return;
+      }
       // Ctrl+Shift+I 등 브라우저 기본 동작(개발자 도구 등) 방지
       if (combo && combo === settings.keymap.toggleColumnMode) {
         e.preventDefault();

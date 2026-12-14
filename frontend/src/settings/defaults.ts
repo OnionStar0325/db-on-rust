@@ -1,4 +1,4 @@
-import type { EditorOptions, ExecOptions, Keymap, LiveTemplate } from './types';
+import type { EditorOptions, ExecOptions, Keymap, LiveTemplate, TerminalOptions } from './types';
 
 /** SQL 에디터 기본 글꼴 (DESIGN.md code 글꼴: 설치돼 있지 않으면 다음 글꼴로) */
 export const EDITOR_FONT_FAMILY = "'JetBrains Mono', 'Fira Code', Consolas, monospace";
@@ -20,6 +20,10 @@ export const DEFAULT_EDITOR: EditorOptions = {
   fontWeight: 'normal',
   fontLigatures: false,
   wheelZoom: true,
+};
+
+export const DEFAULT_TERMINAL: TerminalOptions = {
+  defaultShell: '',
 };
 
 export const DEFAULT_EXEC: ExecOptions = {
@@ -67,6 +71,8 @@ export const DEFAULT_KEYMAP: Keymap = {
   commandPalette: 'Ctrl+Shift+P',
   // 쿼리 비교: 에디터의 선택 영역(없으면 커서의 문장)과 클립보드를 비교 창에 연다
   compareQueries: 'Ctrl+Alt+D',
+  // 하단 패널에 새 터미널 (VS Code 의 Ctrl+' 와 같은 키. macOS 는 ⌘')
+  newTerminal: "Ctrl+'",
 };
 
 /**

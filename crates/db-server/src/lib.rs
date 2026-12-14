@@ -9,6 +9,7 @@ pub mod secrets;
 pub mod storage;
 pub mod store;
 pub mod tabledef;
+pub mod terminal;
 pub mod validate;
 
 use axum::{
@@ -269,6 +270,8 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
     let _ = std::fs::create_dir_all(&cfg.data_dir);
     // 파일 브라우저(접속 정보의 파일 선택)는 서버 PC 의 폴더를 보여 주므로 원격 허용 모드에서는 끈다
     fsbrowse::set_enabled(cfg.access_token.is_none());
+    // 통합 터미널도 서버 PC 의 셸을 여는 것이므로 원격 허용 모드에서는 끈다
+    terminal::set_enabled(cfg.access_token.is_none());
     let demo_path = cfg.data_dir.join("local_demo.db");
     let demo_url = format!("sqlite://{}", demo_path.to_string_lossy().replace('\\', "/"));
 
@@ -466,6 +469,8 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
         )
         .route("/api/storage/info", get(storage::storage_info))
         .route("/api/fs/list", post(fsbrowse::list))
+        .route("/api/terminal/shells", get(terminal::shells))
+        .route("/api/terminal/ws", get(terminal::open))
         .route("/api/storage/open-folder", post(storage::open_data_folder))
         .route("/api/storage/reveal-export", post(storage::reveal_export))
         .route("/api/storage/cache/delete", post(storage::delete_cache))

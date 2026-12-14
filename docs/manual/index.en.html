@@ -219,7 +219,11 @@
     </li>
     <li><a href="#multi">7. Multi-DB tabs</a></li>
     <li><a href="#safety">8. Safeguards</a></li>
-    <li><a href="#history">9. Query history</a></li>
+    <li><a href="#history">9. Query history and terminal</a>
+      <ol>
+        <li><a href="#terminal">Integrated terminal</a></li>
+      </ol>
+    </li>
     <li><a href="#cache">10. Schema cache</a></li>
     <li><a href="#settings">11. Settings</a></li>
     <li><a href="#keys">12. Keyboard shortcuts</a></li>
@@ -249,7 +253,7 @@
   <tbody>
     <tr><td>Left sidebar</td><td>Connection selector (Active Data Source), object search, and an object tree (schemas, tables, views, routines, synonyms, sequences) for each connected database</td></tr>
     <tr><td>Top center: editor</td><td>Tabs; the run toolbar (Run, Run Script, Explain, Commit/Rollback in manual-commit mode, Cancel while a query runs, Format, Variable Binding, Settings); the current schema and transaction mode; the SQL editor. The color of the line along the top shows the connection's environment.</td></tr>
-    <tr><td>Bottom center: bottom panel</td><td>Result grid (Result), Console Output, query history, multi-DB results</td></tr>
+    <tr><td>Bottom center: bottom panel</td><td>Result grid (Result), Console Output, query history, <a href="#terminal">terminal</a>, multi-DB results</td></tr>
     <tr><td>Right panel</td><td>JSON View (the value of the selected row or cell) and Apply SQL (a preview of the SQL generated from grid changes, and the button to apply it)</td></tr>
     <tr><td>Status bar</td><td>Current connection and environment, connection state, read/write mode, execution time and row count, connection pool, language, line endings</td></tr>
   </tbody>
@@ -559,6 +563,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
   <li><b>Ctrl+click</b> (or <kbd>F12</kbd>): moves the cursor from an alias to the table name in the <code>FROM</code> or <code>JOIN</code> clause, or to the inline view. If several subqueries use the same alias, it goes to the innermost definition that encloses the position.</li>
   <li id="table-def-click"><b>Ctrl+click</b> on a table name (<kbd>⌘</kbd>+click on macOS): click the table name itself (not an alias; a schema prefix such as <code>HR.EMP</code> is fine) in a <code>FROM</code>, <code>JOIN</code>, <code>UPDATE</code> or <code>INTO</code> position to open the <a href="#table-definition">table definition tab</a>. Hold <kbd>Ctrl</kbd> and hover to see the underline. Aliases and CTE names still go to their definitions as above.<a class="since" href="#v0.2.0-rc.7" title="Changed in v0.2.0-rc.7 (version history)">v0.2.0-rc.7</a></li>
   <li id="routine-def-click"><b>Ctrl+click</b> on a procedure or function name (<kbd>⌘</kbd>+click on macOS): click a call followed by <code>(</code> (<code>HR.GET_SAL(e.id)</code>, <code>FROM my_func(1)</code>) or a name after <code>EXEC</code>, <code>EXECUTE</code> or <code>CALL</code>. The procedure or function is looked up in the schema cache and its definition opens in a new tab, the same as a <a href="#tree-dblclick">double-click</a> in the sidebar. Built-in functions of the connected DBMS (from its official function list: Oracle <code>NVL</code> and <code>DECODE</code>, MySQL <code>GROUP_CONCAT</code>, PostgreSQL <code>generate_series</code> and so on) are not included. A user function named like a built-in of another DBMS (such as <code>GETDATE</code> created in Oracle) can be opened. If the name is not in the cache, only a notice is shown. Procedures and functions inside an Oracle package (<code>PKG.PROC</code>) cannot be opened yet.<a class="since" href="#v0.2.0-rc.13" title="Changed in v0.2.0-rc.13 (version history)">v0.2.0-rc.13</a></li>
+  <li id="routine-def-loading">The tab opens at once and shows <b>Loading the definition…</b> while it reads (a double-click in the sidebar works the same). If a tab with the same definition already exists, you are moved to it. If the procedure or function is not found or its definition cannot be read, the new tab is closed and a notice is shown.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
   <li><b><kbd>Ctrl+Q</kbd></b>: shows the definition of the object at the cursor in a popup. Change the shortcut in Settings &gt; Keymap (Quick definition).
     <ul>
       <li>Table: a <code>CREATE TABLE</code> built from the columns, types, NOT NULL and primary key</li>
@@ -804,7 +809,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 </ul>
 
 <!-- ============================================================ 9 -->
-<h2 id="history">9. Query history</h2>
+<h2 id="history">9. Query history and terminal</h2>
 <div class="grid2">
   <figure>
     <img src="img/19-history.png" alt="Query history tab in the bottom panel" width="1440" height="860">
@@ -816,6 +821,18 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
   </figure>
 </div>
 <p>Executed statements are kept per connection in the server's data folder, up to the latest 1000 (with success or failure, time and row count). Search them by SQL text; double-click an entry, or press <kbd>Enter</kbd> in the palette, to insert it into the editor, or run it again on the current connection. "All connections" shows everything, and "Clear history" deletes it.</p>
+
+<h3 id="terminal">Integrated terminal<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></h3>
+<p>The <b>Terminal</b> tab of the bottom panel opens a shell on the PC that runs the app, like the integrated terminal of VS Code.</p>
+<ul>
+  <li><kbd>Ctrl+'</kbd> (<kbd>⌘'</kbd> on macOS) opens a new terminal and moves to the Terminal tab. It works from the editor, the grid or a terminal. You can change it in Settings &gt; Keymap. <b>New terminal</b> in the command palette does the same.</li>
+  <li>The Terminal tab holds several terminals. Pick one in the list at the top; close it with <b>X</b>, a middle click or the trash button (this ends the shell). When a shell ends, its exit code is shown and its name is struck through.</li>
+  <li><b>+</b> opens the default shell; <b>▾</b> lets you pick a shell. The list depends on the OS. Windows: PowerShell 7 (if installed), Windows PowerShell, Command Prompt, Git Bash, WSL. macOS and Linux: the shells in <code>/etc/shells</code> (macOS opens them as login shells).</li>
+  <li>Choose the default shell in Settings &gt; Terminal. If none is chosen, the server default is used (Windows: PowerShell; macOS and Linux: your login shell <code>$SHELL</code>). Shells start in your home folder.</li>
+  <li>Inside a terminal, keys go to the shell. Only these app shortcuts are taken: new terminal, command palette and settings (keys such as <kbd>Ctrl+E</kbd> and <kbd>Ctrl+D</kbd> belong to the shell). <kbd>Ctrl+C</kbd> copies when text is selected and interrupts the shell otherwise. <kbd>Ctrl+Shift+C</kbd> always copies; paste with <kbd>Ctrl+V</kbd>.</li>
+  <li>Shells keep running while you use other bottom tabs. Reloading the page or closing the app ends them all.</li>
+  <li>The terminal is not available when the server runs in <a href="#remote">remote mode</a> (the tab is hidden), because it would open the server PC's shell to remote users.</li>
+</ul>
 
 <!-- ============================================================ 10 -->
 <h2 id="cache">10. Schema cache</h2>
@@ -863,6 +880,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
     <tr><td>Stop the script on an error</td><td>On</td><td>When off, failed statements are skipped and the script continues</td></tr>
     <tr><td>Sidebar (top of the screen)</td><td>Tree display options</td><td>Expand on select on, Active DB only off, Groups off</td><td>Changed with the checkboxes in the sidebar (saved together with the settings)</td></tr>
     <tr><td>Apply confirmation dialog</td><td>Reuse statements (bind variables)</td><td>Off</td><td>Turning it on in the confirmation dialog saves it to the settings (<a href="#grid-edit">6. Editing and Apply</a>)</td></tr>
+    <tr><td>Terminal</td><td>Default shell</td><td>Server default</td><td>Shell for a new terminal (<b>+</b>, <kbd>Ctrl+'</kbd>), chosen from the shells found on this PC (<a href="#terminal">Integrated terminal</a>)</td></tr>
     <tr><td>Keymap</td><td colspan="3">Click a field and press the keys you want. Backspace clears the shortcut; "Restore default keymap" resets everything. You are warned if the keys are already used by another action.</td></tr>
     <tr><td>Live Templates</td><td colspan="3">Abbreviation, description and template text. <code>$VAR$</code> is a variable you move to with Tab, <code>$END$</code> is the final cursor position, <code>$SELECTION$</code> is the selected text, and <code>$$</code> is a literal $.</td></tr>
     <tr><td>Storage</td><td colspan="3">Where data is stored, open the folder (desktop app), export and import connections (including passwords is optional, and they are written as plain text), and list or delete the saved cache files</td></tr>
@@ -900,6 +918,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
     <tr><td>Settings</td><td><kbd>Ctrl+Alt+S</kbd></td><td><kbd>⌥⌘S</kbd></td><td>⚙</td></tr>
     <tr><td>Switch tab / switch connection / query history</td><td><kbd>Ctrl+E</kbd> / <kbd>Ctrl+Shift+E</kbd> / <kbd>Ctrl+Alt+H</kbd></td><td><kbd>⌘E</kbd> / <kbd>⇧⌘E</kbd> / <kbd>⌥⌘Y</kbd></td><td>⚙</td></tr>
     <tr><td>Command palette</td><td><kbd>Ctrl+Shift+P</kbd></td><td><kbd>⇧⌘P</kbd></td><td>⚙</td></tr>
+    <tr><td>New terminal (bottom panel)</td><td><kbd>Ctrl+'</kbd></td><td><kbd>⌘'</kbd></td><td>⚙</td></tr>
     <tr><td>Compare queries (selection ↔ clipboard)</td><td><kbd>Ctrl+Alt+D</kbd></td><td><kbd>⌥⇧⌘D</kbd></td><td>⚙</td></tr>
     <tr><td>New console tab / close tab</td><td><kbd>Ctrl+Alt+N</kbd> / <kbd>Ctrl+F4</kbd> (alternative key <kbd>Ctrl+Alt+W</kbd>)</td><td><kbd>⌥⌘N</kbd> / <kbd>⌘W</kbd> (second key <kbd>⌥⌘W</kbd>)</td><td>⚙</td></tr>
     <tr><td>Quick definition (table, view, procedure, function, sequence, synonym or alias at the cursor)</td><td><kbd>Ctrl+Q</kbd></td><td><kbd>⌥Space</kbd></td><td>⚙</td></tr>
@@ -954,6 +973,11 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. Version history</h2>
 <p>What changed in each version. Each link in an entry jumps to the paragraph that describes the feature and highlights it. In the other direction, the version tag next to a feature (for example <a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a>) links here. Versions with <code>-rc</code> in the name are pre-releases.</p>
+<h3 id="next" class="ver-entry">Next version (unreleased)<span class="meta">In development</span></h3>
+<ul>
+  <li><a href="#terminal">Integrated terminal</a>: open shells in the bottom panel (<kbd>Ctrl+'</kbd>, several at once, pick a shell, default shell in Settings).</li>
+  <li><a href="#routine-def-loading">The procedure or function definition tab opens at once</a> and shows that it is loading.</li>
+</ul>
 <h3 id="v0.2.0-rc.13" class="ver-entry">v0.2.0-rc.13<span class="meta">2026-12-14</span></h3>
 <ul>
   <li><a href="#routine-def-click">Ctrl+click on a procedure or function call</a> opens its definition in a new tab.</li>
