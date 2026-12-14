@@ -952,6 +952,10 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. Version history</h2>
 <p>What changed in each version. Each link in an entry jumps to the paragraph that describes the feature and highlights it. In the other direction, the version tag next to a feature (for example <a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a>) links here. Versions with <code>-rc</code> in the name are pre-releases.</p>
+<h3 id="next" class="ver-entry">Next version (unreleased)<span class="meta">In development</span></h3>
+<ul>
+  <li>Ctrl+click on the alias of an inline view joined with <code>CROSS APPLY</code> or <code>OUTER APPLY</code> now goes to its definition. Alias hover and Ctrl+Q also work.</li>
+</ul>
 <h3 id="v0.2.0-rc.11" class="ver-entry">v0.2.0-rc.11<span class="meta">2026-12-14</span></h3>
 <ul>
   <li>Oracle: SQL check no longer reports package functions called without parentheses (<code>pkg.f</code>, <code>schema.pkg.f</code>), schema functions, or Oracle-supplied packages (<code>DBMS_RANDOM.VALUE</code> and others) as alias errors. Package constants and variables (<code>pkg.c</code>) cannot be used in SQL (ORA-06553) and are reported as <code>Unknown function</code>. Autocomplete suggests a package's functions and procedures after <code>pkg.</code>.</li>

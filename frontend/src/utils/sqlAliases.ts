@@ -2,7 +2,7 @@
  * 문장 안의 테이블 별칭/인라인 뷰/CTE 정의 찾기 (에디터 Ctrl+클릭 이동, 별칭 hover, Ctrl+Q 정의 보기용).
  *
  * 스키마 캐시 없이 문장 텍스트만 본다.
- *  - FROM / JOIN / UPDATE / INTO 뒤와 FROM 목록의 쉼표 뒤: `이름[.이름...] [AS] 별칭` 또는 `( 서브쿼리 ) [AS] 별칭`
+ *  - FROM / JOIN / UPDATE / INTO / CROSS·OUTER APPLY 뒤와 FROM 목록의 쉼표 뒤: `이름[.이름...] [AS] 별칭` 또는 `( 서브쿼리 ) [AS] 별칭`
  *  - 별칭이 없는 테이블은 테이블 이름(마지막 부분)을 별칭으로 본다 (`EMP.ID` 의 EMP)
  *  - `WITH 이름 [(컬럼...)] AS ( ... )` 는 CTE 정의. FROM 에서 그 이름을 쓰면 CTE 로 이동한다
  * 같은 별칭이 여러 서브쿼리에 있으면 사용 위치를 감싸는 가장 안쪽 괄호 범위의 정의를 쓴다.
@@ -255,6 +255,11 @@ export const findAliases = (sql: string): AliasDef[] => {
       continue;
     }
     if (t.type === 'punct' && t.text === ',' && inFrom.get(scopeKey)) {
+      i = readRef(i + 1);
+      continue;
+    }
+    // SQL Server / Oracle `CROSS APPLY (...) v`, `OUTER APPLY (...) v`: FROM 목록 안의 테이블 자리
+    if (u === 'APPLY' && ['CROSS', 'OUTER'].includes(upper(tokens[i - 1]))) {
       i = readRef(i + 1);
       continue;
     }

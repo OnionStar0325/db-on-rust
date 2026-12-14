@@ -57,6 +57,40 @@ describe('findAliases / resolveAlias', () => {
     expect(resolveAlias(cte, 'v', at(cte, 'v.c'))!.cte).toBe(true);
   });
 
+  it('inline views after CROSS / OUTER APPLY', () => {
+    const sql =
+      'SELECT e.id, v.cnt, w.x FROM emp e OUTER APPLY (SELECT COUNT(*) cnt FROM dept d WHERE d.id = e.dept_id) v ' +
+      'CROSS APPLY (SELECT 1 x UNION ALL SELECT 2 FROM dual) AS w, bonus b WHERE v.cnt > 0 AND b.id = e.id';
+    const v = resolveAlias(sql, 'v', at(sql, 'v.cnt'))!;
+    expect(v.target.kind).toBe('subquery');
+    expect(v.target.text).toBe('(SELECT COUNT(*) cnt FROM dept d WHERE d.id = e.dept_id)');
+    expect(sql.slice(v.aliasStart, v.aliasEnd)).toBe('v');
+    expect(resolveAlias(sql, 'v', at(sql, 'v.cnt >'))!.aliasStart).toBe(v.aliasStart);
+    expect(resolveAlias(sql, 'w', at(sql, 'w.x'))!.target.text).toBe('(SELECT 1 x UNION ALL SELECT 2 FROM dual)');
+    // 안쪽 FROM 의 별칭과 APPLY 뒤 쉼표 항목
+    expect(resolveAlias(sql, 'd', at(sql, 'd.id'))!.target.text).toBe('dept');
+    expect(resolveAlias(sql, 'b', at(sql, 'b.id'))!.target.text).toBe('bonus');
+    expect(resolveAlias(sql, 'e', at(sql, 'e.dept_id'))!.target.text).toBe('emp');
+  });
+
+  it('same alias inside an APPLY view, on the APPLY view and on an outer table', () => {
+    const v = (sql: string, marker: string, nth: number) => resolveAlias(sql, 'v', at(sql, marker, nth))?.target.text;
+    const view = '(SELECT COUNT(*) cnt, v.id FROM dept v WHERE v.id = e.dept_id GROUP BY v.id)';
+    const sql = `SELECT v.cnt, e.id FROM emp e OUTER APPLY ${view} v WHERE v.cnt > 0 ORDER BY v.id`;
+    expect([0, 1, 2].map((n) => v(sql, 'v.id', n))).toEqual(['dept', 'dept', 'dept']);
+    expect([v(sql, 'v.cnt', 0), v(sql, 'v.cnt', 1), v(sql, 'v.id', 3)]).toEqual([view, view, view]);
+    // APPLY 안 UNION 가지마다 v
+    const u = '(SELECT v.a FROM t1 v WHERE v.a = e.id UNION ALL SELECT v.b FROM t2 v WHERE v.b = e.id)';
+    const sql2 = `SELECT v.a FROM emp e CROSS APPLY ${u} v WHERE v.a > 0`;
+    expect([v(sql2, 'v.a', 0), v(sql2, 'v.a', 1), v(sql2, 'v.b', 1), v(sql2, 'v.a', 3)]).toEqual([u, 't1', 't2', u]);
+    // 바깥 테이블 v, APPLY 안의 v, 그 안 APPLY 의 v
+    const inner = '(SELECT v.z FROM t3 v WHERE v.z = 1)';
+    const mid = `(SELECT v.y, w.z FROM t2 v OUTER APPLY ${inner} w WHERE v.y = 2)`;
+    const sql3 = `SELECT v.x, q.y FROM t1 v CROSS APPLY ${mid} q WHERE v.x = q.y`;
+    expect([v(sql3, 'v.x', 0), v(sql3, 'v.y', 0), v(sql3, 'v.z', 1), v(sql3, 'v.y', 1), v(sql3, 'v.x', 1)]).toEqual(['t1', 't2', 't3', 't2', 't1']);
+    expect(resolveAlias(sql3, 'w', at(sql3, 'w.z'))?.target.text).toBe(inner);
+  });
+
   it('UPDATE / DELETE / INSERT / MERGE targets and keywords are not aliases', () => {
     expect(resolveAlias('UPDATE emp e SET e.x = 1', 'e', 20)!.target.text).toBe('emp');
     expect(resolveAlias('DELETE FROM emp WHERE emp.id = 1', 'emp', 25)!.target.text).toBe('emp');

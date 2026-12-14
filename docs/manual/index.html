@@ -952,6 +952,10 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. 버전 기록</h2>
 <p>버전마다 바뀐 내용입니다. 항목의 링크를 누르면 그 기능을 설명한 문단으로 가고, 그 문단이 표시됩니다. 거꾸로 본문에서 기능 옆의 버전 표시(예: <a class="since" href="#v0.2.0-rc.3" title="v0.2.0-rc.3에서 바뀐 내용 (버전 기록)">v0.2.0-rc.3</a>)를 누르면 여기로 옵니다. 버전 이름에 <code>-rc</code>가 붙은 것은 시험판입니다.</p>
+<h3 id="next" class="ver-entry">다음 버전 (출시 전)<span class="meta">개발 중</span></h3>
+<ul>
+  <li><code>CROSS APPLY</code>·<code>OUTER APPLY</code>로 연결한 인라인 뷰의 별칭을 Ctrl+클릭하면 정의로 이동합니다. 별칭 hover와 Ctrl+Q 정의 보기도 같습니다.</li>
+</ul>
 <h3 id="v0.2.0-rc.11" class="ver-entry">v0.2.0-rc.11<span class="meta">2026-12-14</span></h3>
 <ul>
   <li>Oracle: 괄호 없이 부른 패키지 함수(<code>pkg.f</code>, <code>schema.pkg.f</code>), 스키마 함수, Oracle 제공 패키지(<code>DBMS_RANDOM.VALUE</code> 등)를 SQL 검사가 별칭 오류로 표시하지 않습니다. 패키지 상수·변수(<code>pkg.c</code>)는 SQL에서 쓸 수 없어(ORA-06553) <code>Unknown function</code>으로 표시합니다. <code>pkg.</code> 뒤에서 패키지의 함수·프로시저를 자동 완성합니다.</li>
