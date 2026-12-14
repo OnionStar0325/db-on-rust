@@ -275,7 +275,7 @@
     <tr><td>접속 정보 저장</td><td><code>--persist</code>를 줄 때만</td><td>항상</td></tr>
   </tbody>
 </table></div>
-<p id="app-version">앱의 버전은 제목 표시줄에 나옵니다 (예: <code>db-on-rust 0.2.0-rc.13</code>). 데스크톱 앱은 창 제목에, 웹 빌드는 브라우저 탭 제목에 표시합니다.<a class="since" href="#v0.2.0-rc.4" title="v0.2.0-rc.4에서 바뀐 내용 (버전 기록)">v0.2.0-rc.4</a></p>
+<p id="app-version">앱의 버전은 제목 표시줄에 나옵니다 (예: <code>db-on-rust 0.2.0-rc.14</code>). 데스크톱 앱은 창 제목에, 웹 빌드는 브라우저 탭 제목에 표시합니다.<a class="since" href="#v0.2.0-rc.4" title="v0.2.0-rc.4에서 바뀐 내용 (버전 기록)">v0.2.0-rc.4</a></p>
 
 <h3 id="download">내려받기<a class="since" href="#v0.2.0-rc.1" title="v0.2.0-rc.1에서 바뀐 내용 (버전 기록)">v0.2.0-rc.1</a></h3>
 <p>빌드된 실행 파일은 <a id="releases-link" href="https://github.com/OnionStar0325/db-on-rust/releases/latest">GitHub 저장소의 Releases</a>에서 내려받습니다. Windows·Linux는 압축 파일 하나에 웹 서버(<code>db-server</code>)와 데스크톱 앱(<code>db-on-rust</code>)이 들어 있습니다. macOS는 데스크톱 앱이 <code>.dmg</code>로, 웹 서버가 <code>.tar.gz</code>로 따로 올라갑니다. <code>.dmg</code>를 열고 <code>db-on-rust.app</code>을 응용 프로그램 폴더로 끌어다 놓으면 터미널 창 없이 실행됩니다.</p>
@@ -563,7 +563,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
   <li><b>Ctrl+클릭</b>(또는 <kbd>F12</kbd>): 별칭에서 <code>FROM</code>·<code>JOIN</code> 절의 테이블 이름이나 인라인 뷰로 커서를 옮깁니다. 같은 별칭이 여러 서브쿼리에 있으면 그 위치를 감싸는 가장 안쪽 정의로 갑니다.</li>
   <li id="table-def-click"><b>Ctrl+클릭</b>(테이블 이름, macOS는 <kbd>⌘</kbd>+클릭): <code>FROM</code>·<code>JOIN</code>·<code>UPDATE</code>·<code>INTO</code> 자리의 테이블 이름(별칭이 아닌 이름 자체, <code>HR.EMP</code>처럼 스키마를 붙여도 됨)을 누르면 <a href="#table-definition">테이블 정의 탭</a>을 엽니다. <kbd>Ctrl</kbd>을 누른 채 마우스를 올리면 밑줄이 생깁니다. 별칭과 CTE 이름은 위처럼 정의로 이동합니다.<a class="since" href="#v0.2.0-rc.7" title="v0.2.0-rc.7에서 바뀐 내용 (버전 기록)">v0.2.0-rc.7</a></li>
   <li id="routine-def-click"><b>Ctrl+클릭</b>(프로시저·함수 이름, macOS는 <kbd>⌘</kbd>+클릭): 뒤에 <code>(</code>가 오는 호출(<code>HR.GET_SAL(e.id)</code>, <code>FROM my_func(1)</code>)이나 <code>EXEC</code>·<code>EXECUTE</code>·<code>CALL</code> 뒤의 이름을 누르면 스키마 캐시에서 프로시저·함수를 찾아 정의를 새 탭에 엽니다. 사이드바에서 <a href="#tree-dblclick">더블클릭</a>한 것과 같습니다. 접속한 DBMS의 내장 함수(공식 문서의 함수 목록: Oracle <code>NVL</code>·<code>DECODE</code>, MySQL <code>GROUP_CONCAT</code>, PostgreSQL <code>generate_series</code> 등)는 해당하지 않습니다. 다른 DBMS의 내장 함수와 이름이 같은 사용자 함수(Oracle에서 만든 <code>GETDATE</code> 등)는 열 수 있습니다. 캐시에 없는 이름은 알림만 띄웁니다. Oracle 패키지 안의 프로시저·함수(<code>PKG.PROC</code>)는 아직 열지 못합니다.<a class="since" href="#v0.2.0-rc.13" title="v0.2.0-rc.13에서 바뀐 내용 (버전 기록)">v0.2.0-rc.13</a></li>
-  <li id="routine-def-loading">탭은 바로 열리고, 정의를 읽는 동안 <b>정의를 읽는 중…</b>을 보여 줍니다(사이드바 더블클릭도 같습니다). 같은 정의가 열린 탭이 이미 있으면 그 탭으로 옮깁니다. 프로시저·함수를 찾지 못하거나 정의를 읽지 못하면 미리 연 탭을 닫고 알림을 띄웁니다.<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></li>
+  <li id="routine-def-loading">탭은 바로 열리고, 정의를 읽는 동안 <b>정의를 읽는 중…</b>을 보여 줍니다(사이드바 더블클릭도 같습니다). 같은 정의가 열린 탭이 이미 있으면 그 탭으로 옮깁니다. 프로시저·함수를 찾지 못하거나 정의를 읽지 못하면 미리 연 탭을 닫고 알림을 띄웁니다.<a class="since" href="#v0.2.0-rc.14" title="v0.2.0-rc.14에서 바뀐 내용 (버전 기록)">v0.2.0-rc.14</a></li>
   <li><b><kbd>Ctrl+Q</kbd></b>: 커서 위치 오브젝트의 정의를 팝업으로 보여 줍니다. 단축키는 설정 &gt; 키맵(정의 보기)에서 바꿉니다.
     <ul>
       <li>테이블: 컬럼·타입·NOT NULL·PK로 만든 <code>CREATE TABLE</code></li>
@@ -822,7 +822,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 </div>
 <p>실행한 문장은 접속별로 서버 데이터 폴더에 최근 1000건까지 남습니다 (성공/실패, 시간, 행 수). SQL로 검색하고, 더블클릭이나 팔레트의 <kbd>Enter</kbd>로 에디터에 넣거나 현재 접속에서 다시 실행합니다. "모든 커넥션"으로 전체를 보고, "기록 지우기"로 지웁니다.</p>
 
-<h3 id="terminal">통합 터미널<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></h3>
+<h3 id="terminal">통합 터미널<a class="since" href="#v0.2.0-rc.14" title="v0.2.0-rc.14에서 바뀐 내용 (버전 기록)">v0.2.0-rc.14</a></h3>
 <p>하단 패널의 <b>터미널</b> 탭에서 앱을 실행한 PC의 셸을 엽니다 (VS Code의 통합 터미널과 같습니다).</p>
 <ul>
   <li><kbd>Ctrl+'</kbd>(macOS <kbd>⌘'</kbd>): 새 터미널을 열고 터미널 탭으로 옮깁니다. 에디터·그리드·터미널 어디서 눌러도 됩니다. 설정 &gt; 키맵에서 바꿀 수 있습니다. 명령 팔레트의 <b>새 터미널</b>도 같습니다.</li>
@@ -973,7 +973,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. 버전 기록</h2>
 <p>버전마다 바뀐 내용입니다. 항목의 링크를 누르면 그 기능을 설명한 문단으로 가고, 그 문단이 표시됩니다. 거꾸로 본문에서 기능 옆의 버전 표시(예: <a class="since" href="#v0.2.0-rc.3" title="v0.2.0-rc.3에서 바뀐 내용 (버전 기록)">v0.2.0-rc.3</a>)를 누르면 여기로 옵니다. 버전 이름에 <code>-rc</code>가 붙은 것은 시험판입니다.</p>
-<h3 id="next" class="ver-entry">다음 버전 (출시 전)<span class="meta">개발 중</span></h3>
+<h3 id="v0.2.0-rc.14" class="ver-entry">v0.2.0-rc.14<span class="meta">2026-12-14</span></h3>
 <ul>
   <li><a href="#terminal">통합 터미널</a>: 하단 패널에서 셸을 엽니다 (<kbd>Ctrl+'</kbd>, 여러 개, 셸 선택, 설정의 기본 셸).</li>
   <li><a href="#routine-def-loading">프로시저·함수 정의 탭을 바로 열고</a> 읽는 중을 표시합니다.</li>
