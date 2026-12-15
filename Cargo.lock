@@ -873,7 +873,7 @@ checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
 name = "db-cli"
-version = "0.2.0-rc.14"
+version = "0.2.0-rc.15"
 dependencies = [
  "db-core",
  "db-drivers",
@@ -885,7 +885,7 @@ dependencies = [
 
 [[package]]
 name = "db-core"
-version = "0.2.0-rc.14"
+version = "0.2.0-rc.15"
 dependencies = [
  "async-trait",
  "regex",
@@ -898,7 +898,7 @@ dependencies = [
 
 [[package]]
 name = "db-desktop"
-version = "0.2.0-rc.14"
+version = "0.2.0-rc.15"
 dependencies = [
  "db-server",
  "muda",
@@ -913,7 +913,7 @@ dependencies = [
 
 [[package]]
 name = "db-drivers"
-version = "0.2.0-rc.14"
+version = "0.2.0-rc.15"
 dependencies = [
  "async-trait",
  "bytes",
@@ -935,14 +935,14 @@ dependencies = [
 
 [[package]]
 name = "db-formatter"
-version = "0.2.0-rc.14"
+version = "0.2.0-rc.15"
 dependencies = [
  "sqlparser",
 ]
 
 [[package]]
 name = "db-server"
-version = "0.2.0-rc.14"
+version = "0.2.0-rc.15"
 dependencies = [
  "axum",
  "chrono",
