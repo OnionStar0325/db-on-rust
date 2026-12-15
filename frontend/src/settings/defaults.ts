@@ -71,8 +71,8 @@ export const DEFAULT_KEYMAP: Keymap = {
   commandPalette: 'Ctrl+Shift+P',
   // 쿼리 비교: 에디터의 선택 영역(없으면 커서의 문장)과 클립보드를 비교 창에 연다
   compareQueries: 'Ctrl+Alt+D',
-  // 하단 패널에 새 터미널 (VS Code 의 Ctrl+' 와 같은 키. macOS 는 ⌘')
-  newTerminal: "Ctrl+'",
+  // 하단 패널에 새 터미널 (VS Code 의 Ctrl+` 와 같은 키)
+  newTerminal: 'Ctrl+`',
 };
 
 /**
@@ -93,13 +93,29 @@ export const MAC_KEYMAP: Partial<Keymap> = {
   cancel: 'Ctrl+.',
   // ⌥⌘H 는 macOS 의 다른 앱 가리기
   queryHistory: 'Ctrl+Alt+Y',
+  // ⌘` 는 macOS 의 같은 앱 다음 창으로 이동 (시스템 전체 단축키): 새 터미널은 ⌘'
+  newTerminal: "Ctrl+'",
 };
 
 /** 이 플랫폼의 기본 키맵 (macOS 는 MAC_KEYMAP 을 덮어쓴다) */
 export const defaultKeymap = (mac: boolean): Keymap => (mac ? { ...DEFAULT_KEYMAP, ...MAC_KEYMAP } : { ...DEFAULT_KEYMAP });
 
 /** 지금 키맵 기본값 판 (Settings.keymapRev) */
-export const KEYMAP_REV = 2;
+export const KEYMAP_REV = 3;
+
+/** keymapRev 3 이전의 새 터미널 기본 키 (v0.2.0-rc.14) */
+const OLD_NEW_TERMINAL = "Ctrl+'";
+
+/**
+ * 저장된 키맵의 새 터미널 키를 지금 기본 키로 옮긴다 (keymapRev 3 이전에 저장된 설정).
+ * 옛 기본값 그대로일 때만 바꾸고, 새 키를 다른 동작이 이미 쓰고 있으면 두지 않는다.
+ */
+export const migrateNewTerminalKey = (keymap: Keymap, mac: boolean): Keymap => {
+  const key = defaultKeymap(mac).newTerminal;
+  if (keymap.newTerminal !== OLD_NEW_TERMINAL || key === OLD_NEW_TERMINAL) return keymap;
+  if (Object.entries(keymap).some(([other, combo]) => other !== 'newTerminal' && combo === key)) return keymap;
+  return { ...keymap, newTerminal: key };
+};
 
 /**
  * 저장된 키맵을 macOS 기본 키로 옮긴다 (keymapRev 2 이전에 저장된 설정, macOS 에서만).

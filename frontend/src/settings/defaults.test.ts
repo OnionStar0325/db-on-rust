@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_KEYMAP, MAC_KEYMAP, defaultKeymap, migrateKeymapForMac } from './defaults';
+import { DEFAULT_KEYMAP, MAC_KEYMAP, defaultKeymap, migrateKeymapForMac, migrateNewTerminalKey } from './defaults';
 import { ACTION_IDS, comboFromEvent, parseKeybinding } from './keymap';
 import { formatKey } from '../utils/keyLabel';
 
@@ -52,17 +52,29 @@ describe('migrateKeymapForMac', () => {
 });
 
 describe('newTerminal key', () => {
-  it("binds Ctrl+' on every platform and reads it from a key event", () => {
-    expect(defaultKeymap(false).newTerminal).toBe("Ctrl+'");
+  it("binds Ctrl+` (macOS: ⌘') and reads it from a key event", () => {
+    expect(defaultKeymap(false).newTerminal).toBe('Ctrl+`');
+    // macOS: ⌘` 는 시스템의 같은 앱 다음 창 키라 ⌘'
     expect(defaultKeymap(true).newTerminal).toBe("Ctrl+'");
-    expect(comboFromEvent({ code: 'Quote', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false })).toBe("Ctrl+'");
+    expect(comboFromEvent({ code: 'Backquote', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false })).toBe('Ctrl+`');
     // macOS: ⌘' (앱의 Ctrl 은 macOS 에서 Cmd)
     expect(comboFromEvent({ code: 'Quote', ctrlKey: false, metaKey: true, altKey: false, shiftKey: false })).toBe("Ctrl+'");
     expect(formatKey("Ctrl+'", true)).toBe("⌘'");
   });
 
   it('turns into a Monaco key binding', () => {
-    const monaco = { KeyCode: { Quote: 85 }, KeyMod: { CtrlCmd: 2048, Shift: 1024, Alt: 512 } };
+    const monaco = { KeyCode: { Quote: 85, Backquote: 86 }, KeyMod: { CtrlCmd: 2048, Shift: 1024, Alt: 512 } };
     expect(parseKeybinding(monaco, "Ctrl+'")).toBe(2048 | 85);
+    expect(parseKeybinding(monaco, 'Ctrl+`')).toBe(2048 | 86);
+  });
+
+  it("moves a saved old default (Ctrl+') to the new key only", () => {
+    const old = { ...DEFAULT_KEYMAP, newTerminal: "Ctrl+'" };
+    expect(migrateNewTerminalKey(old, false).newTerminal).toBe('Ctrl+`');
+    expect(migrateNewTerminalKey(old, true).newTerminal).toBe("Ctrl+'");
+    // 사용자가 바꾼 키는 그대로
+    expect(migrateNewTerminalKey({ ...DEFAULT_KEYMAP, newTerminal: 'Alt+T' }, false).newTerminal).toBe('Alt+T');
+    // 새 키를 다른 동작이 쓰면 그대로
+    expect(migrateNewTerminalKey({ ...old, format: 'Ctrl+`' }, false).newTerminal).toBe("Ctrl+'");
   });
 });

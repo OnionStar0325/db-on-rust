@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { setStoredItem } from '../utils/clientState';
-import { DEFAULT_EDITOR, DEFAULT_EXEC, DEFAULT_KEYMAP, DEFAULT_TEMPLATES, DEFAULT_TERMINAL, KEYMAP_REV, defaultKeymap, migrateKeymapForMac } from './defaults';
+import { DEFAULT_EDITOR, DEFAULT_EXEC, DEFAULT_KEYMAP, DEFAULT_TEMPLATES, DEFAULT_TERMINAL, KEYMAP_REV, defaultKeymap, migrateKeymapForMac, migrateNewTerminalKey } from './defaults';
 import { isMac } from '../utils/keyLabel';
 import type { ActionId, EditorOptions, ExecOptions, Keymap, LiveTemplate, Settings, TerminalOptions } from './types';
 
@@ -27,7 +27,9 @@ const load = (): Settings => {
     const saved = JSON.parse(raw) as Partial<Settings>;
     let keymap = { ...base.keymap, ...(saved.keymap ?? {}) };
     // 예전 판으로 저장된 macOS 설정: 옛 기본값 그대로인 키를 Mac 기본 키로 (한 번만)
-    if ((saved.keymapRev ?? 1) < KEYMAP_REV && isMac()) keymap = migrateKeymapForMac({ ...DEFAULT_KEYMAP, ...(saved.keymap ?? {}) });
+    if ((saved.keymapRev ?? 1) < 2 && isMac()) keymap = migrateKeymapForMac({ ...DEFAULT_KEYMAP, ...(saved.keymap ?? {}) });
+    // 3 이전 판: 옛 기본값(Ctrl+') 그대로인 새 터미널 키를 지금 기본 키로 (한 번만)
+    if ((saved.keymapRev ?? 1) < 3) keymap = migrateNewTerminalKey(keymap, isMac());
     return {
       templates: Array.isArray(saved.templates) ? saved.templates : base.templates,
       exec: { ...base.exec, ...(saved.exec ?? {}) },

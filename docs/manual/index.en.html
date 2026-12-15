@@ -829,7 +829,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
   <figcaption>Figure 32. Terminal tab: two terminals (Windows PowerShell, Git Bash) and the <b>▾</b> shell menu</figcaption>
 </figure>
 <ul>
-  <li><kbd>Ctrl+'</kbd> (<kbd>⌘'</kbd> on macOS) opens a new terminal and moves to the Terminal tab. It works from the editor, the grid or a terminal. You can change it in Settings &gt; Keymap. <b>New terminal</b> in the command palette does the same.</li>
+  <li id="terminal-key"><kbd>Ctrl+`</kbd> (<kbd>⌘'</kbd> on macOS) opens a new terminal and moves to the Terminal tab. It works from the editor, the grid or a terminal. You can change it in Settings &gt; Keymap. <b>New terminal</b> in the command palette does the same. macOS uses <kbd>⌘'</kbd> because <kbd>⌘`</kbd> is the system shortcut that moves to the next window of the same app. Settings that still use the v0.2.0-rc.14 default <kbd>Ctrl+'</kbd> are moved to <kbd>Ctrl+`</kbd>.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
   <li>The Terminal tab holds several terminals. Pick one in the list at the top; close it with <b>X</b>, a middle click or the trash button (this ends the shell). When a shell ends, its exit code is shown and its name is struck through.</li>
   <li><b>+</b> opens the default shell; <b>▾</b> lets you pick a shell. The list depends on the OS. Windows: PowerShell 7 (if installed), Windows PowerShell, Command Prompt, Git Bash, WSL. macOS and Linux: the shells in <code>/etc/shells</code> (macOS opens them as login shells).</li>
   <li>Choose the default shell in Settings &gt; Terminal. If none is chosen, the server default is used (Windows: PowerShell; macOS and Linux: your login shell <code>$SHELL</code>). Shells start in your home folder.</li>
@@ -884,7 +884,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
     <tr><td>Stop the script on an error</td><td>On</td><td>When off, failed statements are skipped and the script continues</td></tr>
     <tr><td>Sidebar (top of the screen)</td><td>Tree display options</td><td>Expand on select on, Active DB only off, Groups off</td><td>Changed with the checkboxes in the sidebar (saved together with the settings)</td></tr>
     <tr><td>Apply confirmation dialog</td><td>Reuse statements (bind variables)</td><td>Off</td><td>Turning it on in the confirmation dialog saves it to the settings (<a href="#grid-edit">6. Editing and Apply</a>)</td></tr>
-    <tr><td>Terminal</td><td>Default shell</td><td>Server default</td><td>Shell for a new terminal (<b>+</b>, <kbd>Ctrl+'</kbd>), chosen from the shells found on this PC (<a href="#terminal">Integrated terminal</a>)</td></tr>
+    <tr><td>Terminal</td><td>Default shell</td><td>Server default</td><td>Shell for a new terminal (<b>+</b>, <kbd>Ctrl+`</kbd>), chosen from the shells found on this PC (<a href="#terminal">Integrated terminal</a>)</td></tr>
     <tr><td>Keymap</td><td colspan="3">Click a field and press the keys you want. Backspace clears the shortcut; "Restore default keymap" resets everything. You are warned if the keys are already used by another action.</td></tr>
     <tr><td>Live Templates</td><td colspan="3">Abbreviation, description and template text. <code>$VAR$</code> is a variable you move to with Tab, <code>$END$</code> is the final cursor position, <code>$SELECTION$</code> is the selected text, and <code>$$</code> is a literal $.</td></tr>
     <tr><td>Storage</td><td colspan="3">Where data is stored, open the folder (desktop app), export and import connections (including passwords is optional, and they are written as plain text), and list or delete the saved cache files</td></tr>
@@ -922,7 +922,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
     <tr><td>Settings</td><td><kbd>Ctrl+Alt+S</kbd></td><td><kbd>⌥⌘S</kbd></td><td>⚙</td></tr>
     <tr><td>Switch tab / switch connection / query history</td><td><kbd>Ctrl+E</kbd> / <kbd>Ctrl+Shift+E</kbd> / <kbd>Ctrl+Alt+H</kbd></td><td><kbd>⌘E</kbd> / <kbd>⇧⌘E</kbd> / <kbd>⌥⌘Y</kbd></td><td>⚙</td></tr>
     <tr><td>Command palette</td><td><kbd>Ctrl+Shift+P</kbd></td><td><kbd>⇧⌘P</kbd></td><td>⚙</td></tr>
-    <tr><td>New terminal (bottom panel)</td><td><kbd>Ctrl+'</kbd></td><td><kbd>⌘'</kbd></td><td>⚙</td></tr>
+    <tr><td>New terminal (bottom panel)</td><td><kbd>Ctrl+`</kbd></td><td><kbd>⌘'</kbd></td><td>⚙</td></tr>
     <tr><td>Compare queries (selection ↔ clipboard)</td><td><kbd>Ctrl+Alt+D</kbd></td><td><kbd>⌥⇧⌘D</kbd></td><td>⚙</td></tr>
     <tr><td>New console tab / close tab</td><td><kbd>Ctrl+Alt+N</kbd> / <kbd>Ctrl+F4</kbd> (alternative key <kbd>Ctrl+Alt+W</kbd>)</td><td><kbd>⌥⌘N</kbd> / <kbd>⌘W</kbd> (second key <kbd>⌥⌘W</kbd>)</td><td>⚙</td></tr>
     <tr><td>Quick definition (table, view, procedure, function, sequence, synonym or alias at the cursor)</td><td><kbd>Ctrl+Q</kbd></td><td><kbd>⌥Space</kbd></td><td>⚙</td></tr>
@@ -977,6 +977,10 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. Version history</h2>
 <p>What changed in each version. Each link in an entry jumps to the paragraph that describes the feature and highlights it. In the other direction, the version tag next to a feature (for example <a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a>) links here. Versions with <code>-rc</code> in the name are pre-releases.</p>
+<h3 id="next" class="ver-entry">Next version (unreleased)<span class="meta">In development</span></h3>
+<ul>
+  <li>The default <a href="#terminal-key">new terminal shortcut</a> is now <kbd>Ctrl+`</kbd> (<kbd>⌘'</kbd> on macOS is unchanged).</li>
+</ul>
 <h3 id="v0.2.0-rc.14" class="ver-entry">v0.2.0-rc.14<span class="meta">2026-12-14</span></h3>
 <ul>
   <li><a href="#terminal">Integrated terminal</a>: open shells in the bottom panel (<kbd>Ctrl+'</kbd>, several at once, pick a shell, default shell in Settings).</li>
