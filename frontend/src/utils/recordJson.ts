@@ -4,6 +4,15 @@ export interface JsonLine {
   text: string;
   /** 클릭한 셀에 해당하는 줄인지 */
   selected: boolean;
+  /** 이 줄이 속한 컬럼의 레코드 순서 (= 그리드 컬럼 위치). 여는/닫는 중괄호 줄은 없음 */
+  field?: number;
+}
+
+/** JSON View 에서 줄을 눌렀을 때 그리드에 보내는 이벤트: 그 컬럼으로 이동 (detail: { col, name }) */
+export const GRID_GOTO_COLUMN_EVENT = 'dbr:grid-goto-column';
+export interface GridGotoColumnDetail {
+  col: number;
+  name: string;
 }
 
 /** 셀 값을 JSON 값으로 변환 (JSON 컬럼/JSON 문자열은 객체로 풀어서 보여줌) */
@@ -94,13 +103,13 @@ export const recordToJsonLines = (
   selected: string,
   matcher: JsonMatcher | null = null,
 ): JsonLine[] => {
-  let fields = record.map((f) => ({ name: f.name, json: toJsonValue(f.value) as unknown }));
+  let fields = record.map((f, idx) => ({ idx, name: f.name, json: toJsonValue(f.value) as unknown }));
 
   if (matcher) {
     fields = fields.flatMap((f) => {
       if (matcher.test(f.name)) return [f]; // 컬럼명이 맞으면 값 전체 유지
       const p = prune(f.json, matcher.test);
-      return p === undefined ? [] : [{ name: f.name, json: p }];
+      return p === undefined ? [] : [{ idx: f.idx, name: f.name, json: p }];
     });
     if (fields.length === 0) return [];
   }
@@ -112,7 +121,7 @@ export const recordToJsonLines = (
     body[0] = `  ${JSON.stringify(field.name)}: ${body[0]}`;
     for (let k = 1; k < body.length; k++) body[k] = '  ' + body[k];
     body[body.length - 1] += comma;
-    body.forEach((text) => lines.push({ text, selected: field.name === selected }));
+    body.forEach((text) => lines.push({ text, selected: field.name === selected, field: field.idx }));
   });
   lines.push({ text: '}', selected: false });
   return lines;

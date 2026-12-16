@@ -1,10 +1,12 @@
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { AlertCircle, ArrowDown, ArrowUp, ChevronDown, Copy, CopyPlus, Filter, GitCompareArrows, Pencil, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import { DatabaseKind, DataValue, QueryResult, RecordField } from '../types';
 import { useI18n } from '../i18n';
 import { parseEdited, rawOf, textOf, valuesEqual } from '../utils/dataValue';
 import type { ExportTable } from '../utils/exportResult';
 import { parseTsv } from '../utils/tsv';
+import { GRID_GOTO_COLUMN_EVENT, GridGotoColumnDetail } from '../utils/recordJson';
 import { toSqlInList } from '../utils/sqlInList';
 import { DmlKind, dmlUnavailable, generateDml, keyColumnsOf } from '../utils/sqlGenerate';
 import type { CompareRecord } from '../utils/rowCompare';
@@ -87,6 +89,9 @@ interface ResultGridProps {
 const EXPLAIN_MAX_WIDTH = 2400;
 
 // props 가 같으면 다시 그리지 않는다 (상위 패널의 무관한 상태 변경과 분리)
+/** 오른쪽 패널(JSON View)에 마지막으로 선택 셀을 알린 그리드 id */
+let selectionOwner: string | null = null;
+
 export const ResultGrid = React.memo(function ResultGrid({
   data, dirtyCells, onCellChange, onSelectCell, filterText, newRows, deletedRows, onNewRowChange, onSelectedRowsChange,
   editable, primaryKeys, notice, hasMore, fetching, fetchSize, onFetchMore, onFetchAll, exportRef, duplicateRef,
@@ -97,6 +102,11 @@ export const ResultGrid = React.memo(function ResultGrid({
   const containerRef = useRef<HTMLDivElement>(null);
   const headRef = useRef<HTMLTableSectionElement>(null);
   const gridId = useId().replace(/:/g, '');
+  // 오른쪽 패널에 선택 셀을 알린 그리드가 JSON View 의 컬럼 이동 요청을 받는다
+  const reportSelect: typeof onSelectCell = (...args) => {
+    selectionOwner = gridId;
+    onSelectCell(...args);
+  };
   // 고정 헤더의 실제 높이 (scroll-padding). 글꼴·확대 비율에 따라 28px 보다 조금 클 수 있다
   const [headHeight, setHeadHeight] = useState(28);
 
@@ -173,7 +183,7 @@ export const ResultGrid = React.memo(function ResultGrid({
     if (prevKey.current !== stateKey) return;
     if (!data || !sameColumns || !active || active.row >= rows.length + newRows.length || active.col >= columns.length) return;
     const record: RecordField[] = columns.map((c, i) => ({ name: c.name, value: effectiveCell(active.row, i) }));
-    onSelectCell(columns[active.col].name, effectiveCell(active.row, active.col), record, true);
+    reportSelect(columns[active.col].name, effectiveCell(active.row, active.col), record, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data]);
 
@@ -297,7 +307,7 @@ export const ResultGrid = React.memo(function ResultGrid({
     else setAnchor(null);
     setActive({ row, col });
     const record: RecordField[] = columns.map((c, i) => ({ name: c.name, value: effectiveCell(row, i) }));
-    onSelectCell(columns[col].name, effectiveCell(row, col), record);
+    reportSelect(columns[col].name, effectiveCell(row, col), record);
   };
 
   /* ---- 셀 영역 선택 */
@@ -485,12 +495,13 @@ export const ResultGrid = React.memo(function ResultGrid({
   // 그 blur 가 다시 commitEdit 을 부르면 Escape 취소가 확정으로 바뀌거나 Enter 가 두 번 확정된다.
   const editClosing = useRef(false);
 
-  const startEdit = (row: number, col: number) => {
+  /** 셀 편집 시작. initial 을 주면 기존 값 대신 그 값으로 시작한다 (글자 키로 바로 입력할 때 빈 값) */
+  const startEdit = (row: number, col: number, initial?: string) => {
     if (!editable || deletedRows.has(row)) return; // 편집 불가 결과 / 삭제 예정 행
     const cell = effectiveCell(row, col);
     editClosing.current = false;
     setEditing({ row, col });
-    setEditValue(rawOf(cell) === null ? '' : textOf(cell));
+    setEditValue(initial ?? (rawOf(cell) === null ? '' : textOf(cell)));
   };
 
   const commitEdit = () => {
@@ -562,7 +573,7 @@ export const ResultGrid = React.memo(function ResultGrid({
       setActive(start);
       const valueAt = (c: number) => pasted.get(`${start.row}_${c}`) ?? effectiveCell(start.row, c);
       const record: RecordField[] = columns.map((c, i) => ({ name: c.name, value: valueAt(i) }));
-      onSelectCell(columns[start.col].name, valueAt(start.col), record, true);
+      reportSelect(columns[start.col].name, valueAt(start.col), record, true);
     };
     for (let p = top; p <= bottom; p++) {
       const row = view[p];
@@ -771,7 +782,7 @@ export const ResultGrid = React.memo(function ResultGrid({
       name: c.name,
       value: i >= left && i <= right && !deletedRows.has(active.row) ? NULL_VALUE : effectiveCell(active.row, i),
     }));
-    onSelectCell(columns[active.col].name, record[active.col].value, record, true);
+    reportSelect(columns[active.col].name, record[active.col].value, record, true);
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -901,12 +912,30 @@ export const ResultGrid = React.memo(function ResultGrid({
         }
         return;
       default:
+        // 글자 키(한글 조합 포함): 선택 셀의 값을 지우고 그 글자부터 입력한다.
+        // 입력창을 이 keydown 안에서 바로 그려 포커스를 옮기고, 기본 동작은 막지 않아 눌린 글자가 입력창에 들어가게 한다
+        if (active && editable && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key.length === 1 || e.key === 'Process' || e.nativeEvent.isComposing)) {
+          flushSync(() => startEdit(active.row, active.col, ''));
+        }
         return;
     }
     e.preventDefault();
     // Shift+방향키/PageUp/PageDown/Home/End: 셀 영역을 넓힌다 (Shift+Tab 은 이전 셀로 이동)
     select(view[pos], col, e.shiftKey && e.key !== 'Tab');
   };
+
+  /* ---- JSON View 에서 누른 줄의 컬럼으로 이동 (컬럼 검색 이동과 같다: 선택 행은 그대로, 그 컬럼이 보이게) */
+  const gotoColumnRef = useRef<(d: GridGotoColumnDetail) => void>(() => {});
+  gotoColumnRef.current = ({ col, name }) => {
+    if (selectionOwner !== gridId || columns[col]?.name !== name) return;
+    const row = active && view.includes(active.row) ? active.row : view[0];
+    if (row !== undefined) select(row, col);
+  };
+  useEffect(() => {
+    const onGoto = (e: Event) => gotoColumnRef.current((e as CustomEvent<GridGotoColumnDetail>).detail);
+    window.addEventListener(GRID_GOTO_COLUMN_EVENT, onGoto);
+    return () => window.removeEventListener(GRID_GOTO_COLUMN_EVENT, onGoto);
+  }, []);
 
   /* ---- 정렬 */
   const toggleSort = (col: number, additive: boolean) => {

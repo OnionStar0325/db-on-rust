@@ -16,6 +16,7 @@ import { nameOccurrences, nextOccurrence } from '../utils/sqlOccurrences';
 import { expandSelection } from '../utils/sqlExpandSelection';
 import { postJson } from '../utils/api';
 import { limitSuggestWidth, SUGGEST_MAX_WIDTH_RATIO } from '../utils/suggestWidth';
+import { installSuggestKeyIcons, KeyInfo, registerKeyInfo } from '../utils/suggestKeyIcons';
 import { AliasDef, findAliases, nameAt, resolveAlias, routineRefAt, tableRefAt } from '../utils/sqlAliases';
 import { isMac } from '../utils/keyLabel';
 import { QuickAnchor, QuickViewContent, QuickViewWindow } from './QuickView';
@@ -612,7 +613,9 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
             limit: COMPLETION_LIMIT,
           });
           if (!res.ok) return { suggestions: [] };
-          const items: { label: string; kind: string; detail?: string; insert_text?: string; sort: string; note?: string }[] = await res.json();
+          const items: { label: string; kind: string; detail?: string; insert_text?: string; sort: string; note?: string; keys?: KeyInfo }[] = await res.json();
+          // 컬럼의 PK·인덱스: 목록에서 설명 글자(note)를 아이콘으로 바꿔 그릴 때 쓴다
+          for (const item of items) if (item.note && item.keys) registerKeyInfo(item.note, item.keys);
 
           return {
             // 글자를 칠 때마다 서버에 다시 묻는다. Monaco 는 완전한 목록이면 이어서 친 글자로 받아 둔 목록만 거르므로
@@ -1035,6 +1038,15 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
     );
 
     limitSuggestWidth(editor, SUGGEST_MAX_WIDTH_RATIO);
+    // 자동 완성 목록의 PK·인덱스 표시를 아이콘으로 (마우스를 올리면 상세)
+    const removeKeyIcons = installSuggestKeyIcons(editor, () => ({
+      pk: tRef.current('complete.keyPk'),
+      pkTitle: tRef.current('complete.keyPkTitle'),
+      indexes: (n: number) => tRef.current('complete.keyIndexes', { n }),
+      unique: 'UNIQUE',
+      position: (n: number) => tRef.current('complete.keyPosition', { n }),
+    }));
+    editor.onDidDispose(removeKeyIcons);
 
     setReady(true);
   };

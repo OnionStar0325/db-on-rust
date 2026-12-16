@@ -38,6 +38,7 @@ import { postJson } from '../utils/api';
 import { useSettings } from '../settings';
 import { useMessage } from './MessageDialog';
 import { CursorObject, cursorObjectKey } from '../utils/cursorObject';
+import { readableTextOn } from '../utils/readableText';
 
 interface SidebarProps {
   connections: ConnectionProfile[];
@@ -268,7 +269,14 @@ const ConnectionCombobox: React.FC<ComboProps> = ({ connections: unordered, grou
           setOpen(true);
         }}
         onKeyDown={onKeyDown}
-        className="w-full bg-jb-bg border border-jb-border text-jb-text text-xs rounded px-2 py-1.5 focus:outline-none focus:border-jb-accent font-mono truncate"
+        // 고른 접속은 그 환경 색을 배경으로 (검색 중에는 보통 입력창)
+        style={
+          !open && current
+            ? { backgroundColor: current.environment.primary_color, borderColor: current.environment.primary_color, color: readableTextOn(current.environment.primary_color) }
+            : undefined
+        }
+        data-testid="active-connection"
+        className="w-full bg-jb-bg border border-jb-border text-jb-text text-xs rounded px-2 py-1.5 focus:outline-none focus:border-jb-accent font-mono font-semibold truncate"
       />
       {open && (
         <div

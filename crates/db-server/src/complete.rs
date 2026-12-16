@@ -42,6 +42,25 @@ pub struct Suggestion {
     /// 목록에 바로 보이는 짧은 설명 (컬럼: PK, 인덱스와 그 안의 순서)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// 컬럼의 키 정보 (목록의 PK·인덱스 아이콘과 그 위에 마우스를 올렸을 때의 상세)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keys: Option<KeyInfo>,
+}
+
+/// 컬럼이 기본 키인지, 그리고 이 컬럼이 들어 있는 인덱스들
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct KeyInfo {
+    pub pk: bool,
+    pub indexes: Vec<KeyIndex>,
+}
+
+/// 컬럼이 들어 있는 인덱스 하나: 이름, UNIQUE, 인덱스의 컬럼들, 그 안에서 이 컬럼의 순서(1부터)
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct KeyIndex {
+    pub name: String,
+    pub unique: bool,
+    pub columns: Vec<String>,
+    pub position: usize,
 }
 
 // ---------------------------------------------------------------- 문맥 분석
@@ -859,6 +878,7 @@ fn keyword_suggestions(words: &[&'static str], prefix: &str, seen: &HashSet<&'st
                 insert_text: None,
                 sort: format!("{rank}{m}{idx:03}"),
                 note: None,
+                keys: None,
             })
         })
         .collect()
@@ -928,6 +948,23 @@ fn key_note(t: &CachedTable, c: &CachedColumn) -> Option<String> {
         }
     }
     (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// 컬럼의 키 정보 (PK, 이 컬럼이 들어 있는 인덱스). 둘 다 없으면 None
+fn key_info(t: &CachedTable, c: &CachedColumn) -> Option<KeyInfo> {
+    let indexes: Vec<KeyIndex> = t
+        .details
+        .as_ref()
+        .map(|d| {
+            d.column_positions(&c.name)
+                .into_iter()
+                .filter_map(|(name, position)| {
+                    d.indexes.iter().find(|i| i.name == name).map(|i| KeyIndex { name: i.name.clone(), unique: i.unique, columns: i.columns.clone(), position })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    (c.is_pk || !indexes.is_empty()).then_some(KeyInfo { pk: c.is_pk, indexes })
 }
 
 /// 스니펫(`${1:x}`)에 넣을 글자 이스케이프
@@ -1040,6 +1077,7 @@ impl<'a> Context<'a> {
             insert_text: Some(self.qualified(schema, &t.name)),
             sort: format!("{rank}{}", t.name.to_lowercase()),
             note: None,
+            keys: None,
         }
     }
 
@@ -1072,6 +1110,7 @@ impl<'a> Context<'a> {
             }),
             sort: format!("{rank}{}", r.name.to_lowercase()),
             note: None,
+            keys: None,
         }
     }
 
@@ -1083,6 +1122,7 @@ impl<'a> Context<'a> {
             insert_text: Some(if qualify { self.qualified(schema, &s.name) } else { ident_for(self.kind, &s.name) }),
             sort: format!("{rank}{}", s.name.to_lowercase()),
             note: None,
+            keys: None,
         }
     }
 
@@ -1118,6 +1158,7 @@ impl<'a> Context<'a> {
                     insert_text: Some(if visible { ident_for(self.kind, &s.name) } else { self.qualified(&s.owner, &s.name) }),
                     sort: format!("{rank}{m}{}", s.name.to_lowercase()),
                     note: None,
+                    keys: None,
                 });
             }
         }
@@ -1275,6 +1316,7 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
         insert_text: Some(insert.to_string()),
         sort: format!("{rank}{m}{}", name.to_lowercase()),
         note: None,
+        keys: None,
     };
     let mut out: Vec<Suggestion> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -1304,6 +1346,7 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                             insert_text: Some(ident_for(ctx.kind, &c.name)),
                             sort: format!("{}{}{}", rank, m, c.name.to_lowercase()),
                             note: key_note(t, c),
+                            keys: key_info(t, c),
                         },
                         out,
                     );
@@ -1372,6 +1415,7 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                             insert_text: Some(word.to_string()),
                             sort: format!("0{m}{rank}"),
                             note: None,
+                            keys: None,
                         },
                         &mut out,
                     );
@@ -1395,6 +1439,7 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                             insert_text: Some(ident_for(ctx.kind, m)),
                             sort: format!("0{rank}{}", m.to_lowercase()),
                             note: None,
+                            keys: None,
                         },
                         &mut out,
                     );
@@ -1431,6 +1476,7 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                         insert_text: Some(c.name.clone()),
                         sort: format!("0{m}{}", c.name.to_lowercase()),
                         note: None,
+                        keys: None,
                     },
                     &mut out,
                 );
@@ -1448,6 +1494,7 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                             insert_text: Some(format!("{}.", ident_for(ctx.kind, schema))),
                             sort: format!("1{m}{}", schema.to_lowercase()),
                             note: None,
+                            keys: None,
                         },
                         &mut out,
                     );
@@ -1500,6 +1547,7 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                                 insert_text: Some(format!("{a}.")),
                                 sort: format!("1{m}{}", a.to_lowercase()),
                                 note: None,
+                                keys: None,
                             },
                             &mut out,
                         );
@@ -1548,6 +1596,7 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                             insert_text: k.insert_text.clone(),
                             sort: format!("3{m}{}", k.label.to_lowercase()),
                             note: None,
+                            keys: None,
                         },
                         &mut out,
                     );
@@ -2012,10 +2061,20 @@ mod tests {
         // 두 번째 컬럼 (내림차순 표시는 떼고 비교)
         assert_eq!(note("EMP_NAME").as_deref(), Some("IDX IX_EMP_DEPT#2"));
         assert_eq!(note("DEPT_ID").as_deref(), Some("IDX IX_EMP_DEPT#1"));
+        // 아이콘·상세용 키 정보: PK 여부와 인덱스(이름, UNIQUE, 컬럼, 순서)
+        let keys = |n: &str| r.iter().find(|s| s.label == n).and_then(|s| s.keys.clone()).unwrap();
+        let k = keys("EMP_ID");
+        assert!(k.pk);
+        assert_eq!((k.indexes[0].name.as_str(), k.indexes[0].unique, k.indexes[0].position), ("PK_EMP", true, 1));
+        let k = keys("EMP_NAME");
+        assert!(!k.pk);
+        assert_eq!((k.indexes[0].name.as_str(), k.indexes[0].position, k.indexes[0].columns.len()), ("IX_EMP_DEPT", 2, 2));
         // 인덱스 정보가 없는 테이블: PK 만
         let r = run("SELECT d.| FROM sample_dept d");
         assert_eq!(r.iter().find(|s| s.label == "DEPT_ID").and_then(|s| s.note.as_deref()), Some("PK"));
         assert_eq!(r.iter().find(|s| s.label == "DEPT_NAME").and_then(|s| s.note.as_deref()), None);
+        assert_eq!(r.iter().find(|s| s.label == "DEPT_ID").and_then(|s| s.keys.clone()), Some(KeyInfo { pk: true, indexes: vec![] }));
+        assert_eq!(r.iter().find(|s| s.label == "DEPT_NAME").and_then(|s| s.keys.clone()), None);
     }
 
     #[test]

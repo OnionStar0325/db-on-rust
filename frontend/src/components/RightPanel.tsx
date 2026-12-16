@@ -10,7 +10,7 @@ import {
   Search
 } from 'lucide-react';
 import { SelectedCell } from '../types';
-import { makeMatcher, recordToJsonLines } from '../utils/recordJson';
+import { GRID_GOTO_COLUMN_EVENT, GridGotoColumnDetail, makeMatcher, recordToJsonLines } from '../utils/recordJson';
 import { useI18n } from '../i18n';
 
 interface RightPanelProps {
@@ -48,6 +48,8 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   const [searchPath, setSearchPath] = useState<string>('');
   const jsonScrollRef = useRef<HTMLDivElement>(null);
   const search = useMemo(() => makeMatcher(searchPath), [searchPath]);
+  /** 마지막으로 누른 JSON 줄 (같은 레코드를 보는 동안 강조). key 는 그 레코드의 JSON 전체 */
+  const [picked, setPicked] = useState<{ index: number; key: string } | null>(null);
 
   // 셀을 선택하면 레코드 JSON 안에서 해당 컬럼 영역이 보이도록 스크롤
   useEffect(() => {
@@ -210,7 +212,23 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                 <div
                   key={i}
                   data-hl={line.selected ? '1' : undefined}
-                  className={`whitespace-pre px-3 ${line.selected ? 'bg-jb-accent/25 border-l-2 border-jb-accent' : 'border-l-2 border-transparent'}`}
+                  data-picked={picked?.index === i && picked.key === jsonContent ? '1' : undefined}
+                  // 줄을 누르면 그 줄의 컬럼으로 그리드를 옮긴다 (컬럼 검색 이동과 같다). 글자를 드래그해 고른 경우는 제외
+                  onClick={() => {
+                    if (line.field === undefined || !selectedCellData) return;
+                    if (window.getSelection()?.toString()) return;
+                    setPicked({ index: i, key: jsonContent });
+                    const name = selectedCellData.record[line.field]?.name ?? '';
+                    window.dispatchEvent(new CustomEvent<GridGotoColumnDetail>(GRID_GOTO_COLUMN_EVENT, { detail: { col: line.field, name } }));
+                  }}
+                  // 강조 순서: 누른 줄 > 선택 컬럼의 줄 > 마우스를 올린 줄
+                  className={`whitespace-pre px-3 border-l-2 ${line.field !== undefined ? 'cursor-pointer' : ''} ${
+                    picked?.index === i && picked.key === jsonContent
+                      ? 'bg-jb-accent/50 border-jb-accent'
+                      : line.selected
+                        ? 'bg-jb-accent/25 border-jb-accent'
+                        : `border-transparent ${line.field !== undefined ? 'hover:bg-jb-hover' : ''}`
+                  }`}
                 >
                   {renderText(line.text)}
                 </div>
