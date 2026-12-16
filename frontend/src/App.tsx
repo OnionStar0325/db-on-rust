@@ -26,6 +26,7 @@ import { LoginDialog } from './components/LoginDialog';
 import { CommandPalette } from './components/CommandPalette';
 import { CompareInput, QueryCompare } from './components/QueryCompare';
 import { splitOptionsFor, statementAtOffset } from './utils/sqlStatements';
+import type { CursorObject } from './utils/cursorObject';
 import { SchemaCacheModal } from './components/SchemaCacheModal';
 import { TabState, loadInitialTabs } from './tabs/tabs';
 import { useStableCallback } from './utils/useStableCallback';
@@ -207,6 +208,8 @@ export default function App() {
 
   // 접속이 바뀌면 그 접속의 기본 스키마를 조회 (쿼리는 매번 새 세션에서 실행되므로 이 값이 실제 실행 스키마)
   const currentSchema = useCurrentSchema(currentConnection);
+  // 활성 에디터 커서가 가리키는 오브젝트 (사이드바 트리 동기화). 어느 접속의 에디터에서 왔는지 함께 둔다
+  const [cursorObject, setCursorObject] = useState<{ connId: string | null; obj: CursorObject | null }>({ connId: null, obj: null });
 
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
@@ -689,6 +692,7 @@ export default function App() {
           tabBar={tabBar}
           onOpenTable={focused ? (ref) => openTableDefinition(ref) : noop}
           onOpenRoutine={focused ? (ref) => void openRoutineByName(ref) : noop}
+          onCursorObject={focused ? (obj) => setCursorObject({ connId: conn?.id ?? null, obj }) : undefined}
           // 컬럼 선택 모드(Ctrl+Shift+I)는 Monaco 가 마지막에 만든 에디터의 명령으로 실행하므로 어느 창에서 와도 받는다
           onAction={focused ? handleAction : (a) => a === 'toggleColumnMode' && handleAction(a)}
           onSelectionChange={
@@ -765,6 +769,8 @@ export default function App() {
             groups={connectionGroups}
             connState={connState}
             onDisconnect={disconnectConnection}
+            cursorObject={cursorObject.connId && cursorObject.connId === currentConnection?.id ? cursorObject.obj : null}
+            defaultSchema={currentSchema}
           />
         </div>
         {!narrowSidebar && (

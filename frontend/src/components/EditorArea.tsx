@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef } from 'react';
+import type { CursorObject } from '../utils/cursorObject';
 import {
   Play,
   AlignLeft,
@@ -34,6 +35,8 @@ interface EditorAreaProps {
   onOpenTable?: (ref: { schema: string | null; name: string }) => void;
   /** 프로시저/함수 호출 이름 Ctrl+클릭: 정의를 새 탭에 연다 */
   onOpenRoutine?: (ref: { schema: string | null; name: string }) => void;
+  /** 커서가 가리키는 오브젝트 (사이드바 트리 동기화) */
+  onCursorObject?: (obj: CursorObject | null) => void;
   onCheckVariables: () => void;
   /** 멀티 DB 탭의 대상 접속 (일반 탭이면 null) */
   multiTargets: ConnectionProfile[] | null;
@@ -71,6 +74,7 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
   onSelectionChange,
   onOpenTable,
   onOpenRoutine,
+  onCursorObject,
   onCheckVariables,
   multiTargets,
   onEditTargets,
@@ -314,6 +318,7 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
           onSelectionChange={onSelectionChange}
           onOpenTable={onOpenTable}
           onOpenRoutine={onOpenRoutine}
+          onCursorObject={onCursorObject}
           errorMarks={errorMarks}
           runMarks={runMarks}
           columnMode={columnMode}

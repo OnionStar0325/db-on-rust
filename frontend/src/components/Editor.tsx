@@ -11,6 +11,7 @@ import { releaseConflictingMonacoKeys } from '../utils/monacoKeys';
 import { toMonacoSnippet } from '../settings/liveTemplate';
 import { registerSqlLanguage, routineExcludeFor, SQL_LANGUAGE_ID } from './sqlLanguage';
 import { splitOptionsFor, statementAtOffset } from '../utils/sqlStatements';
+import { CursorObject, cursorObjectAt } from '../utils/cursorObject';
 import { nameOccurrences, nextOccurrence } from '../utils/sqlOccurrences';
 import { expandSelection } from '../utils/sqlExpandSelection';
 import { postJson } from '../utils/api';
@@ -85,6 +86,8 @@ interface SqlEditorProps {
   onOpenTable?: (ref: { schema: string | null; name: string }) => void;
   /** Ctrl+클릭한 프로시저/함수 호출 이름 (정의를 새 탭에 연다) */
   onOpenRoutine?: (ref: { schema: string | null; name: string }) => void;
+  /** 커서가 가리키는 오브젝트 (테이블·컬럼·프로시저/함수, 없으면 null). 사이드바 트리 동기화용. 커서가 멈춘 뒤에 알린다 */
+  onCursorObject?: (obj: CursorObject | null) => void;
   /** 실행 오류 마킹: 실패한 문장의 문서 오프셋과 오류 메시지 */
   errorMarks?: { offset: number; message: string }[] | null;
   /** 실행 표시: 실행 중(회전)/완료(녹색)인 문장의 문서 오프셋 */
@@ -104,6 +107,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
   onSelectionChange,
   onOpenTable,
   onOpenRoutine,
+  onCursorObject,
   errorMarks = null,
   runMarks = null,
   columnMode = false,
@@ -129,6 +133,8 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
   onOpenTableRef.current = onOpenTable;
   const onOpenRoutineRef = useRef(onOpenRoutine);
   onOpenRoutineRef.current = onOpenRoutine;
+  const onCursorObjectRef = useRef(onCursorObject);
+  onCursorObjectRef.current = onCursorObject;
   const tRef = useRef(t);
   tRef.current = t;
   const connectionUrlRef = useRef(connectionUrl);
@@ -1000,6 +1006,27 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
         end: model.getOffsetAt(e.selection.getEndPosition()),
       });
     });
+
+    // 커서 위치 오브젝트 (사이드바 트리 동기화): 커서가 멈추면(또는 에디터에 포커스가 오면) 커서가 있는 문장만 분석
+    let objectTimer: ReturnType<typeof setTimeout> | null = null;
+    const reportObject = () => {
+      if (objectTimer) clearTimeout(objectTimer);
+      if (!onCursorObjectRef.current) return;
+      objectTimer = setTimeout(() => {
+        const report = onCursorObjectRef.current;
+        const model = editor.getModel();
+        const pos = editor.getPosition();
+        if (!report || !model || !pos) return;
+        const full: string = model.getValue();
+        const offset: number = model.getOffsetAt(pos);
+        const kind = connectionUrlRef.current ? dbKindFromUrl(connectionUrlRef.current) : 'custom';
+        const stmt = statementAtOffset(full, offset, splitOptionsFor(kind));
+        if (!stmt || offset < stmt.start || offset > stmt.end) return report(null);
+        report(cursorObjectAt(stmt.text, offset - stmt.start, routineExcludeFor(kind)));
+      }, 200);
+    };
+    editor.onDidChangeCursorPosition(reportObject);
+    editor.onDidFocusEditorText(reportObject);
 
     // Ctrl+Shift+I 직접 등록 (브라우저 DevTools 방지 및 컬럼 모드 토글)
     editor.addCommand(

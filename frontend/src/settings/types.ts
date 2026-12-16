@@ -71,10 +71,10 @@ export interface EditorOptions {
    *  ast: sqlparser 로 구문 분석해 정규화한 뒤 줄 배치 (분석 실패·줄 주석 있는 문장은 layout 으로 처리)
    */
   formatMode: 'layout' | 'ast';
-  /** 사이드바: 접속을 고르면 그 접속의 오브젝트 트리를 펼친다 (없으면 true) */
-  treeAutoExpand?: boolean;
-  /** 사이드바: 접속을 고르면 다른 접속의 트리를 접어 활성 데이터베이스의 트리만 펼쳐 둔다 (없으면 false) */
-  treeActiveOnly?: boolean;
+  /** 사이드바: 에디터 커서가 가리키는 테이블·컬럼·프로시저/함수의 트리 노드를 펼쳐 선택한다 (없으면 false) */
+  treeSyncEditor?: boolean;
+  /** 사이드바: 접속 중인 데이터베이스(현재 접속, DB 연결이 열린 접속)만 루트로 보여 준다. false 면 모든 접속 (없으면 true) */
+  treeConnectedOnly?: boolean;
   /** 사이드바: 접속 트리를 접속 그룹 폴더로 묶어 보여 준다 (없으면 false) */
   treeByGroup?: boolean;
   /** SQL 에디터 글꼴 (CSS font-family). 없으면 기본 */

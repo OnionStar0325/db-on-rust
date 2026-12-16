@@ -27,6 +27,7 @@ import {
   ChevronsUpDown,
   ListOrdered,
   TableProperties,
+  ArrowLeftRight,
 } from 'lucide-react';
 import { ContextMenu, ContextMenuState, MenuItem } from './ContextMenu';
 import { ConnState, ConnectionProfile } from '../types';
@@ -36,6 +37,7 @@ import { buildSections, flattenSections } from '../utils/groups';
 import { postJson } from '../utils/api';
 import { useSettings } from '../settings';
 import { useMessage } from './MessageDialog';
+import { CursorObject, cursorObjectKey } from '../utils/cursorObject';
 
 interface SidebarProps {
   connections: ConnectionProfile[];
@@ -62,6 +64,10 @@ interface SidebarProps {
   connectedIds?: string[];
   /** 루트 노드(접속) 클릭: 그 접속의 탭으로 에디터를 바꾼다 */
   onOpenConnection?: (conn: ConnectionProfile) => void;
+  /** 활성 에디터 커서가 가리키는 오브젝트 (현재 접속의 에디터일 때만). 에디터와 동기화가 켜져 있으면 트리에서 찾아 선택한다 */
+  cursorObject?: CursorObject | null;
+  /** 현재 접속의 기본 스키마 (스키마 없이 쓴 이름을 찾을 때 먼저 본다) */
+  defaultSchema?: string | null;
 }
 
 /* ------------------------------------------------------------------ 스키마 트리 데이터 */
@@ -338,11 +344,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onDisconnect,
   connectedIds = [],
   onOpenConnection,
+  cursorObject = null,
+  defaultSchema = null,
 }) => {
   const { t } = useI18n();
   const { settings, setEditor } = useSettings();
-  const autoExpand = settings.editor.treeAutoExpand ?? true;
-  const activeOnly = settings.editor.treeActiveOnly ?? false;
+  const syncEditor = settings.editor.treeSyncEditor ?? false;
+  const connectedOnly = settings.editor.treeConnectedOnly ?? true;
   const byGroup = settings.editor.treeByGroup ?? false;
   const [trees, setTrees] = useState<Record<string, TreeState>>({});
   const [columns, setColumns] = useState<Record<string, ColumnState>>({});
@@ -376,8 +384,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const conn = currentConnection;
   const key = conn ? cacheKeyOf(conn) : null;
   const tree = key ? trees[key] : undefined;
-  // 루트 노드: 현재 접속과 DB 연결이 열려 있는 접속 (접속 목록 순서)
-  const openConns = connections.filter((c) => c.id === conn?.id || connectedIds.includes(c.id));
+  // 트리를 읽는 접속: 현재 접속과 DB 연결이 열려 있는 접속. 나머지는 접속해야 트리를 읽는다 (트리를 읽으면 DB 에 연결되므로)
+  const isLive = (c: ConnectionProfile) => c.id === conn?.id || connectedIds.includes(c.id);
+  const liveConns = connections.filter(isLive);
+  // 루트 노드 (접속 목록 순서): 활성 DB만이면 트리를 읽는 접속, 아니면 모든 접속
+  const openConns = connectedOnly ? liveConns : connections;
   // 그룹 보기: 루트 노드를 접속 그룹 폴더로 묶는다 (Connection Manager 와 같은 순서, 접속이 없는 그룹은 뺀다)
   const groupSections = byGroup ? buildSections(openConns, groups).filter((s) => s.items.length > 0) : null;
   const roots = groupSections ? flattenSections(groupSections) : openConns;
@@ -421,7 +432,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   /** 선택한 접속들의 커넥션을 끊는다 (한 번 묻고 접속마다 차례로. 커밋하지 않은 세션이 있는 접속은 그 접속에서 다시 묻는다) */
   const disconnectSelected = async () => {
     if (!onDisconnect) return;
-    const targets = roots.filter((c) => selConns.includes(c.id));
+    const targets = roots.filter((c) => selConns.includes(c.id) && isLive(c));
     if (targets.length === 0) return;
     const ok = await message.confirm({
       title: t('conn.disconnectManyTitle'),
@@ -434,7 +445,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     for (const c of targets) await onDisconnect(c);
     setSelConns([]);
   };
-  const rootsKey = roots.map(cacheKeyOf).join('\n');
+  const rootStateOf = (c: ConnectionProfile): ConnState => (c.id === conn?.id ? connState : connectedIds.includes(c.id) ? 'connected' : 'none');
+  const rootsKey = liveConns.map(cacheKeyOf).join('\n');
 
   const post = async <T,>(path: string, body: unknown): Promise<T> => {
     const res = await postJson(path, body);
@@ -465,7 +477,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // 스키마 캐시가 바뀌면(reloadToken) 서버 캐시에서 다시 읽는다.
   useEffect(() => {
     const reload = reloadToken !== lastToken.current;
-    for (const c of roots) {
+    for (const c of liveConns) {
       if (!trees[cacheKeyOf(c)]) loadTree(c);
       else if (reload) loadTree(c, true);
     }
@@ -491,20 +503,140 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (conn) void refreshConn(conn);
   };
 
-  // 접속을 고르면: (선택 시 펼침) 그 접속의 트리를 펼치고, (활성 DB만) 다른 접속의 트리를 접는다
+  // 접속을 고르면 그 접속의 트리를 펼친다
   useEffect(() => {
     if (!conn) return;
     const current = `${cacheKeyOf(conn)}|root`;
     setExpanded((prev) => {
       const next = { ...prev };
-      if (autoExpand) next[current] = true;
+      next[current] = true;
       // 고른 접속이 접힌 그룹 폴더 안에 숨지 않게 그 폴더는 편다
       next[groupNodeId(conn.group || null)] = true;
-      if (activeOnly) for (const c of roots) if (c.id !== conn.id) next[`${cacheKeyOf(c)}|root`] = false;
       return next;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conn?.id]);
+
+  /* ---- 에디터와 동기화: 커서가 가리키는 테이블·컬럼·프로시저/함수의 노드를 펼쳐 선택하고 보이게 스크롤 */
+  const treeBoxRef = useRef<HTMLDivElement>(null);
+  const columnsRef = useRef(columns);
+  columnsRef.current = columns;
+  /** 선택한 뒤 보이게 스크롤할 노드 id (렌더가 끝난 뒤 스크롤) */
+  const [scrollTarget, setScrollTarget] = useState<string | null>(null);
+  useEffect(() => {
+    if (!scrollTarget) return;
+    const el = treeBoxRef.current?.querySelector(`[data-node-id="${CSS.escape(scrollTarget)}"]`);
+    el?.scrollIntoView({ block: 'nearest' });
+  }, [scrollTarget, expanded, columns]);
+  const syncKey = cursorObjectKey(cursorObject);
+  useEffect(() => {
+    if (!syncEditor || !conn || !cursorObject || tree?.status !== 'ok') return;
+    let cancelled = false;
+    void locateObject(conn, tree.schemas, cursorObject).then((hit) => {
+      if (cancelled || !hit) return;
+      setExpanded((prev) => ({ ...prev, [groupNodeId(conn.group || null)]: true, ...Object.fromEntries(hit.open.map((id) => [id, true])) }));
+      anchorRef.current = hit.id;
+      setSelected({ [hit.id]: hit.ref });
+      setScrollTarget(hit.id);
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [syncEditor, conn?.id, syncKey, tree]);
+
+  /** 테이블 컬럼 (이미 읽었으면 그대로, 아니면 서버 캐시에서 읽어 트리 상태에도 넣는다) */
+  const fetchColumns = async (c: ConnectionProfile, tbl: { schema: string; name: string }): Promise<TreeColumn[] | null> => {
+    const colKey = `${cacheKeyOf(c)}|col|${tbl.schema}|${tbl.name}`;
+    const have = columnsRef.current[colKey];
+    if (have?.status === 'ok') return have.columns;
+    try {
+      const data = await post<{ columns: TreeColumn[]; error: string | null }>('/api/schema/columns', {
+        kind: dbKindFromUrl(c.connection_url),
+        connection_url: c.connection_url,
+        connection_id: c.id,
+        schema: tbl.schema,
+        table: tbl.name,
+      });
+      if (data.error) return null;
+      setColumns((prev) => ({ ...prev, [colKey]: { status: 'ok', columns: data.columns } }));
+      return data.columns;
+    } catch {
+      return null;
+    }
+  };
+
+  /** 커서 오브젝트를 트리에서 찾는다: 선택할 노드와 펼쳐야 할 조상 노드들. 스키마가 없으면 기본 스키마부터 */
+  const locateObject = async (
+    c: ConnectionProfile,
+    schemas: TreeSchema[],
+    obj: CursorObject,
+  ): Promise<{ id: string; ref: ObjRef; open: string[] } | null> => {
+    const key = cacheKeyOf(c);
+    const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+    // 대소문자까지 같은 이름을 먼저, 없으면 대소문자 무시
+    const find = <T extends { name: string }>(list: T[] | undefined, name: string) =>
+      list?.find((x) => x.name === name) ?? list?.find((x) => same(x.name, name));
+    const schemasFor = (schema: string | null) =>
+      schema
+        ? schemas.filter((sch) => same(sch.name, schema) || same(sch.key ?? sch.name, schema))
+        : [...schemas].sort((a, b) => Number(!defaultSchema || !same(b.name, defaultSchema)) - Number(!defaultSchema || !same(a.name, defaultSchema)));
+    const tableHit = (ref: { schema: string | null; name: string }) => {
+      for (const sch of schemasFor(ref.schema)) {
+        const sid = `${key}|sch|${sch.name}`;
+        const tbl = find(sch.tables, ref.name);
+        if (tbl) {
+          return {
+            tbl,
+            id: `${key}|tbl|${tbl.schema}|${tbl.name}`,
+            ref: { type: 'table' as const, schema_key: sch.key ?? sch.name, name: tbl.name, schema: tbl.schema },
+            open: [`${key}|root`, sid, `${sid}|${tbl.is_view ? 'views' : 'tables'}`],
+          };
+        }
+      }
+      return null;
+    };
+    if (obj.type === 'table') {
+      const hit = tableHit(obj);
+      if (hit) return hit;
+      // 시노님 이름
+      for (const sch of schemasFor(obj.schema)) {
+        const sid = `${key}|sch|${sch.name}`;
+        const syn = find(sch.synonyms, obj.name);
+        if (syn) {
+          return {
+            id: `${sid}|synonyms|${syn.owner}|${syn.name}`,
+            ref: { type: 'synonym', schema_key: sch.key ?? sch.name, name: syn.name },
+            open: [`${key}|root`, sid, `${sid}|synonyms`],
+          };
+        }
+      }
+      return null;
+    }
+    if (obj.type === 'routine') {
+      for (const sch of schemasFor(obj.schema)) {
+        const sid = `${key}|sch|${sch.name}`;
+        const r = find(sch.routines, obj.name);
+        if (r) {
+          return {
+            id: `${sid}|routines|${r.schema}|${r.name}`,
+            ref: { type: 'routine', schema_key: sch.key ?? sch.name, name: r.name },
+            open: [`${key}|root`, sid, `${sid}|routines`],
+          };
+        }
+      }
+      return null;
+    }
+    // 컬럼: 후보 테이블 차례로 컬럼 목록에서 찾는다
+    for (const cand of obj.tables) {
+      const hit = tableHit(cand);
+      if (!hit) continue;
+      const cols = await fetchColumns(c, hit.tbl);
+      const col = cols ? find(cols, obj.column) : undefined;
+      if (col) return { id: `${hit.id}|${col.name}`, ref: hit.ref, open: [...hit.open, hit.id] };
+    }
+    return null;
+  };
 
   /** 트리 하나 모두 펼치기: 루트, 스키마, 폴더(테이블·뷰·루틴·시노님). 테이블의 컬럼은 열지 않는다 */
   const expandTree = (c: ConnectionProfile) => {
@@ -561,7 +693,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   // 현재 접속의 루트 노드만 기본 펼침, 다른 접속의 루트와 스키마/폴더/오브젝트는 기본 접힘
   const rootId = `${key}|root`;
-  const defaultOpen = (nodeId: string) => autoExpand && isCurrent && nodeId === rootId;
+  const live = isLive(conn);
+  const defaultOpen = (nodeId: string) => isCurrent && nodeId === rootId;
   const toggle = (nodeId: string) => setExpanded((prev) => ({ ...prev, [nodeId]: !(prev[nodeId] ?? defaultOpen(nodeId)) }));
 
   // 테이블을 펼칠 때 컬럼을 지연 조회
@@ -779,6 +912,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return (
       <div key={`${tbl.schema}.${tbl.name}`}>
         <div
+          data-node-id={nodeId}
           onClick={(e) => onNodeClick(e, nodeId, ref, () => toggleTable(tbl))}
           onDoubleClick={() => onTableDoubleClick(tbl.name, conn)}
           onContextMenu={(e) => tableMenu(e, tbl, nodeId, ref)}
@@ -806,13 +940,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
               colState.columns.map((col) => (
                 <div
                   key={col.name}
+                  data-node-id={`${nodeId}|${col.name}`}
+                  // 컬럼 선택: 갱신 대상은 그 테이블
+                  onClick={(e) => selectNode(e, `${nodeId}|${col.name}`, ref)}
                   onContextMenu={(e) =>
                     openMenu(e, `COLUMN ${tbl.name}.${col.name}`, [
                       { label: t('ctx.copyName'), icon: Copy, onSelect: () => copyText(col.name) },
                       { label: t('ctx.copyQualifiedName'), onSelect: () => copyText(`${tbl.name}.${col.name}`) },
                     ])
                   }
-                  className="flex items-center justify-between px-1 py-0.5 hover:bg-jb-hover rounded text-[10px]"
+                  className={`flex items-center justify-between px-1 py-0.5 rounded text-[10px] ${selClass(`${nodeId}|${col.name}`)}`}
                 >
                   <div className="flex items-center space-x-1 min-w-0 text-jb-text">
                     {col.is_pk ? (
@@ -880,6 +1017,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               return (
                 <div key={`${r.schema}.${r.name}`}>
                   <div
+                    data-node-id={nodeId}
                     onClick={(e) => onNodeClick(e, nodeId, ref, () => toggle(nodeId))}
                     onDoubleClick={() => onRoutineOpen({ schema: r.schema, name: r.name, is_function: r.is_function }, conn)}
                     onContextMenu={(e) => routineMenu(e, r, nodeId, ref)}
@@ -1000,6 +1138,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               return (
               <div
                 key={`${s.owner}.${s.name}`}
+                data-node-id={nodeId}
                 onClick={(e) => selectNode(e, nodeId, ref)}
                 onContextMenu={(e) =>
                   openMenu(e, `SYNONYM ${s.owner}.${s.name}`, [
@@ -1040,7 +1179,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 // Ctrl/⌘+클릭, Shift+클릭은 접속 여러 개 선택만 한다
                 if (selectRoot(e, conn.id)) return;
                 // 다른 접속을 누르면 그 접속의 탭으로 에디터를 바꾸고 펼친다. 현재 접속은 펼치기/접기
-                // (펼칠지는 접속이 바뀐 뒤 '선택 시 펼침' 설정에 따라 정한다)
                 if (!isCurrent && onOpenConnection) onOpenConnection(conn);
                 else toggle(rootId);
               }}
@@ -1077,11 +1215,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <span
                 onClick={(e) => {
                   e.stopPropagation();
-                  toggle(rootId);
+                  // 접속하지 않은 접속은 펼치면 접속한다 (행 클릭과 같다)
+                  if (!live && onOpenConnection) onOpenConnection(conn);
+                  else toggle(rootId);
                 }}
                 className="shrink-0 flex"
               >
-                {isOpen(rootId, true) ? <ChevronDown className="w-3.5 h-3.5 shrink-0 text-jb-muted" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0 text-jb-muted" />}
+                {live && isOpen(rootId, true) ? <ChevronDown className="w-3.5 h-3.5 shrink-0 text-jb-muted" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0 text-jb-muted" />}
               </span>
               {/* 접속 상태를 아이콘 색으로: 연결됨 녹색, 연결 중 파랑(깜빡임), 끊김·미연결 회색 */}
               <Server
@@ -1099,7 +1239,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 {conn.name}
               </span>
               {/* 숨어 있을 때는 클릭을 받지 않는다 (행 클릭 = 접속 전환). space-x 의 여백보다 오른쪽 정렬이 우선 */}
-              <span className="!ml-auto pl-1 flex items-center opacity-0 pointer-events-none group-hover/root:opacity-100 group-hover/root:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto">
+              {live && <span className="!ml-auto pl-1 flex items-center opacity-0 pointer-events-none group-hover/root:opacity-100 group-hover/root:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto">
                 <button
                   title={t('tree.expandAll')}
                   aria-label={t('tree.expandAll')}
@@ -1122,10 +1262,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 >
                   <ChevronsDownUp className="w-3 h-3" />
                 </button>
-              </span>
+              </span>}
             </div>
 
-            {isOpen(rootId, true) && (
+            {live && isOpen(rootId, true) && (
               <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">
                 {!tree || tree.status === 'loading' ? (
                   <div className="flex items-center space-x-1.5 px-1.5 py-1 text-jb-muted">
@@ -1290,7 +1430,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       )}
 
-      {/* 트리 도구: 모든 트리 펼치기/접기, 선택 시 펼침, 활성 DB만 */}
+      {/* 트리 도구: 모든 트리 펼치기/접기, 에디터와 동기화, 활성 DB만, 그룹 */}
       {roots.length > 0 && (
         <div className="px-2 py-1 border-b border-jb-border bg-jb-panel flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-jb-muted">
           <button
@@ -1312,19 +1452,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
           >
             <ChevronsDownUp className="w-3.5 h-3.5" />
           </button>
-          <label className="flex items-center gap-1 cursor-pointer ml-auto" title={t('tree.autoExpandTitle')}>
+          {/* 에디터와 동기화: 누를 때마다 켜고 끈다. 켜져 있으면 accent 색 */}
+          <button
+            title={t('tree.syncEditorTitle')}
+            aria-label={t('tree.syncEditor')}
+            aria-pressed={syncEditor}
+            data-testid="tree-sync-editor"
+            onClick={() => setEditor({ ...settings.editor, treeSyncEditor: !syncEditor })}
+            className={`p-0.5 rounded ${syncEditor ? 'text-jb-accent bg-jb-accent/20 hover:bg-jb-accent/30' : 'hover:text-jb-text hover:bg-jb-hover'}`}
+          >
+            <ArrowLeftRight className="w-3.5 h-3.5" />
+          </button>
+          <label className="flex items-center gap-1 cursor-pointer ml-auto" title={t('tree.activeOnlyTitle')}>
             <input
               type="checkbox"
-              checked={autoExpand}
-              onChange={(e) => setEditor({ ...settings.editor, treeAutoExpand: e.target.checked })}
-            />
-            <span className="whitespace-nowrap">{t('tree.autoExpand')}</span>
-          </label>
-          <label className="flex items-center gap-1 cursor-pointer" title={t('tree.activeOnlyTitle')}>
-            <input
-              type="checkbox"
-              checked={activeOnly}
-              onChange={(e) => setEditor({ ...settings.editor, treeActiveOnly: e.target.checked })}
+              checked={connectedOnly}
+              data-testid="tree-active-only"
+              onChange={(e) => setEditor({ ...settings.editor, treeConnectedOnly: e.target.checked })}
             />
             <span className="whitespace-nowrap">{t('tree.activeOnly')}</span>
           </label>
@@ -1342,6 +1486,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* 데이터베이스 객체 트리: 선택된 접속과 동기화 */}
       <div
+        ref={treeBoxRef}
         // 트리에 포커스가 있을 때: Ctrl+A 접속 전체 선택, Esc 선택 해제 (전역 단축키보다 먼저 처리)
         tabIndex={0}
         data-local-keys="Ctrl+A"
@@ -1376,13 +1521,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </div>
                   {open && (
                     <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">
-                      {s.items.map((c) => renderTree(c, c.id === conn?.id ? connState : 'connected'))}
+                      {s.items.map((c) => renderTree(c, rootStateOf(c)))}
                     </div>
                   )}
                 </div>
               );
             })
-          : roots.map((c) => renderTree(c, c.id === conn?.id ? connState : 'connected'))}
+          : roots.map((c) => renderTree(c, rootStateOf(c)))}
       </div>
 
       {treeMenu && <ContextMenu {...treeMenu} onClose={() => setTreeMenu(null)} />}
