@@ -695,7 +695,7 @@ export const en: Record<MessageKey, string> = {
   'cache.noteEmptySchema': 'No accessible tables or views. Check the schema name and your privileges.',
   'cache.never': '—',
   'cache.empty': 'No cached schema.',
-  'cache.hint': 'The cache feeds the sidebar tree, column lookup, syntax checking and grid editing (key columns). It never expires on its own; running DDL (CREATE/ALTER/DROP) refreshes it automatically, otherwise refresh it here.',
+  'cache.hint': 'The cache feeds the sidebar tree, column lookup, syntax checking, grid editing (key columns), and the indexes and comments in quick definition and completion. It never expires on its own; running DDL (CREATE/ALTER/DROP) refreshes it automatically, otherwise refresh it here.',
 
   'settings.tab.storage': 'Storage',
   'ds.secretMissing': 'The saved password was not found in the OS credential store. Re-enter it in the connection editor.',

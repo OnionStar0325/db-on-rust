@@ -8,7 +8,7 @@ use axum::extract::{Json, State};
 use db_core::{DataValue, DatabaseKind, DbConnection, DbError};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
@@ -946,6 +946,159 @@ pub(crate) async fn read_details(c: &mut dyn DbConnection, kind: DatabaseKind, s
     }
 }
 
+
+/// 스키마 캐시용: 스키마 안 모든 테이블·뷰의 인덱스, 테이블 코멘트, 컬럼 코멘트를 한 번에 읽는다.
+/// 테이블 이름 → 상세. 인덱스·코멘트가 없는 테이블은 들어 있지 않다. 인덱스를 못 읽으면 오류
+pub(crate) async fn read_schema_details(c: &mut dyn DbConnection, kind: DatabaseKind, schema: &str) -> Result<HashMap<String, TableDetailRows>, String> {
+    let s = lit(kind, schema);
+    // 행: [테이블, 인덱스, UNIQUE(Y/N), 컬럼, 종류, 상태] (테이블, 인덱스, 컬럼 순서로 정렬)
+    let index_rows: Vec<Row> = match kind {
+        DatabaseKind::Oracle => {
+            let sql = format!(
+                "SELECT i.TABLE_NAME, i.INDEX_NAME, i.UNIQUENESS, ic.COLUMN_NAME, i.INDEX_TYPE, i.STATUS, ic.DESCEND, x.COLUMN_EXPRESSION \
+                 FROM ALL_INDEXES i JOIN ALL_IND_COLUMNS ic ON ic.INDEX_OWNER = i.OWNER AND ic.INDEX_NAME = i.INDEX_NAME \
+                 LEFT JOIN ALL_IND_EXPRESSIONS x ON x.INDEX_OWNER = ic.INDEX_OWNER AND x.INDEX_NAME = ic.INDEX_NAME AND x.COLUMN_POSITION = ic.COLUMN_POSITION \
+                 WHERE i.TABLE_OWNER = '{s}' ORDER BY i.TABLE_NAME, i.INDEX_NAME, ic.COLUMN_POSITION"
+            );
+            query(c, &sql)
+                .await
+                .map_err(|e| e.to_string())?
+                .1
+                .into_iter()
+                .map(|mut r| {
+                    r[3] = Some(oracle_index_column(get(&r, 3), get(&r, 7), get(&r, 6).as_deref() == Some("DESC")));
+                    r.truncate(6);
+                    r
+                })
+                .collect()
+        }
+        DatabaseKind::Postgres => {
+            let sql = format!(
+                "SELECT c.relname, ic.relname, CASE WHEN i.indisunique THEN 'Y' ELSE 'N' END, \
+                 COALESCE(a.attname, pg_get_indexdef(i.indexrelid, k.ord::int, true)) || CASE WHEN (i.indoption::int2[])[k.ord - 1] & 1 = 1 THEN ' DESC' ELSE '' END, am.amname, CASE WHEN i.indisvalid THEN 'VALID' ELSE 'INVALID' END \
+                 FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid JOIN pg_class c ON c.oid = i.indrelid JOIN pg_am am ON am.oid = ic.relam \
+                 CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord) \
+                 LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum AND k.attnum <> 0 \
+                 JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = '{s}' ORDER BY c.relname, ic.relname, k.ord"
+            );
+            query(c, &sql).await.map_err(|e| e.to_string())?.1
+        }
+        DatabaseKind::Mysql => {
+            let sql = |expr: &str| {
+                format!(
+                    "SELECT TABLE_NAME, INDEX_NAME, CASE WHEN NON_UNIQUE = 0 THEN 'Y' ELSE 'N' END, \
+                     CONCAT(COALESCE(COLUMN_NAME, {expr}, '(expression)'), CASE WHEN COLLATION = 'D' THEN ' DESC' ELSE '' END), INDEX_TYPE, NULL \
+                     FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = '{s}' ORDER BY TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX"
+                )
+            };
+            match query(c, &sql("CONCAT('(', EXPRESSION, ')')")).await {
+                Ok((_, rows)) => rows,
+                Err(_) => query(c, &sql("NULL")).await.map_err(|e| e.to_string())?.1,
+            }
+        }
+        DatabaseKind::Mssql => {
+            let sql = format!(
+                "SELECT o.name, ix.name, CASE WHEN ix.is_unique = 1 THEN 'Y' ELSE 'N' END, col.name + CASE WHEN ic.is_descending_key = 1 THEN ' DESC' ELSE '' END, \
+                 ix.type_desc, CASE WHEN ix.is_disabled = 1 THEN 'DISABLED' ELSE 'VALID' END \
+                 FROM sys.indexes ix JOIN sys.objects o ON o.object_id = ix.object_id \
+                 JOIN sys.index_columns ic ON ic.object_id = ix.object_id AND ic.index_id = ix.index_id \
+                 JOIN sys.columns col ON col.object_id = ic.object_id AND col.column_id = ic.column_id \
+                 WHERE SCHEMA_NAME(o.schema_id) = N'{s}' AND o.is_ms_shipped = 0 AND ix.index_id > 0 AND ic.is_included_column = 0 \
+                 ORDER BY o.name, ix.name, ic.key_ordinal"
+            );
+            query(c, &sql).await.map_err(|e| e.to_string())?.1
+        }
+        DatabaseKind::Sqlite => {
+            let q = schema.replace('"', "\"\"");
+            let sql = format!(
+                "SELECT m.name, il.name, CASE il.\"unique\" WHEN 1 THEN 'Y' ELSE 'N' END, COALESCE(ii.name, '(expression)') || CASE ii.\"desc\" WHEN 1 THEN ' DESC' ELSE '' END, \
+                 CASE il.origin WHEN 'pk' THEN 'PRIMARY KEY' WHEN 'u' THEN 'UNIQUE' ELSE 'INDEX' END, CASE il.partial WHEN 1 THEN 'PARTIAL' END \
+                 FROM \"{q}\".sqlite_master m JOIN pragma_index_list(m.name, '{s}') il JOIN pragma_index_xinfo(il.name, '{s}') ii \
+                 WHERE m.type = 'table' AND ii.key = 1 ORDER BY m.name, il.name, ii.seqno"
+            );
+            query(c, &sql).await.map_err(|e| e.to_string())?.1
+        }
+        #[allow(unreachable_patterns)]
+        _ => Vec::new(),
+    };
+    // 코멘트: [테이블, 코멘트], [테이블, 컬럼, 코멘트] (컬럼 순서). 못 읽으면 코멘트 없이 둔다
+    let (table_sql, column_sql) = match kind {
+        DatabaseKind::Oracle => (
+            Some(format!("SELECT TABLE_NAME, COMMENTS FROM ALL_TAB_COMMENTS WHERE OWNER = '{s}' AND COMMENTS IS NOT NULL")),
+            Some(format!(
+                "SELECT m.TABLE_NAME, m.COLUMN_NAME, m.COMMENTS FROM ALL_COL_COMMENTS m JOIN ALL_TAB_COLUMNS c ON c.OWNER = m.OWNER AND c.TABLE_NAME = m.TABLE_NAME AND c.COLUMN_NAME = m.COLUMN_NAME \
+                 WHERE m.OWNER = '{s}' AND m.COMMENTS IS NOT NULL ORDER BY m.TABLE_NAME, c.COLUMN_ID"
+            )),
+        ),
+        DatabaseKind::Postgres => (
+            Some(format!(
+                "SELECT c.relname, d.description FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 JOIN pg_description d ON d.objoid = c.oid AND d.classoid = 'pg_class'::regclass AND d.objsubid = 0 WHERE n.nspname = '{s}'"
+            )),
+            Some(format!(
+                "SELECT c.relname, a.attname, d.description FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 JOIN pg_description d ON d.objoid = c.oid AND d.classoid = 'pg_class'::regclass AND d.objsubid > 0 \
+                 JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = d.objsubid AND NOT a.attisdropped \
+                 WHERE n.nspname = '{s}' ORDER BY c.relname, a.attnum"
+            )),
+        ),
+        DatabaseKind::Mysql => (
+            Some(format!("SELECT TABLE_NAME, TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = '{s}' AND TABLE_TYPE <> 'VIEW' AND TABLE_COMMENT <> ''")),
+            Some(format!(
+                "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = '{s}' AND COLUMN_COMMENT <> '' ORDER BY TABLE_NAME, ORDINAL_POSITION"
+            )),
+        ),
+        DatabaseKind::Mssql => (
+            Some(format!(
+                "SELECT o.name, CAST(ep.value AS nvarchar(4000)) FROM sys.extended_properties ep JOIN sys.objects o ON o.object_id = ep.major_id \
+                 WHERE ep.class = 1 AND ep.minor_id = 0 AND ep.name = 'MS_Description' AND SCHEMA_NAME(o.schema_id) = N'{s}'"
+            )),
+            Some(format!(
+                "SELECT o.name, col.name, CAST(ep.value AS nvarchar(4000)) FROM sys.extended_properties ep JOIN sys.objects o ON o.object_id = ep.major_id \
+                 JOIN sys.columns col ON col.object_id = ep.major_id AND col.column_id = ep.minor_id \
+                 WHERE ep.class = 1 AND ep.minor_id > 0 AND ep.name = 'MS_Description' AND SCHEMA_NAME(o.schema_id) = N'{s}' ORDER BY o.name, col.column_id"
+            )),
+        ),
+        _ => (None, None),
+    };
+    let mut out: HashMap<String, TableDetailRows> = HashMap::new();
+    let mut by_table: HashMap<String, Vec<Row>> = HashMap::new();
+    let mut order: Vec<String> = Vec::new();
+    for r in index_rows {
+        let t = text(&r, 0);
+        if !by_table.contains_key(&t) {
+            order.push(t.clone());
+        }
+        by_table.entry(t).or_default().push(r[1..].to_vec());
+    }
+    for t in order {
+        let rows = by_table.remove(&t).unwrap_or_default();
+        details_entry(&mut out, t).indexes = parse_indexes(rows);
+    }
+    if let Some(sql) = table_sql {
+        if let Ok((_, rows)) = query(c, &sql).await {
+            for r in rows {
+                if let (Some(t), Some(v)) = (get(&r, 0), get(&r, 1).filter(|x| !x.trim().is_empty())) {
+                    details_entry(&mut out, t).comment = Some(v);
+                }
+            }
+        }
+    }
+    if let Some(sql) = column_sql {
+        if let Ok((_, rows)) = query(c, &sql).await {
+            for r in rows {
+                if let (Some(t), Some(col), Some(v)) = (get(&r, 0), get(&r, 1), get(&r, 2).filter(|x| !x.trim().is_empty())) {
+                    details_entry(&mut out, t).column_comments.push((col, v));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn details_entry(out: &mut HashMap<String, TableDetailRows>, table: String) -> &mut TableDetailRows {
+    out.entry(table).or_insert_with(|| TableDetailRows { comment: None, column_comments: Vec::new(), indexes: Vec::new() })
+}
 
 /// Oracle 인덱스 컬럼 표시: 식이 있으면 식(내림차순 컬럼의 식 `"NAME"` 은 따옴표를 벗긴다), 내림차순이면 ` DESC`
 fn oracle_index_column(name: Option<String>, expr: Option<String>, desc: bool) -> String {

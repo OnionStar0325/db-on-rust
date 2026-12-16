@@ -947,8 +947,6 @@ pub struct Context<'a> {
     weights: HashMap<String, f64>,
     /// 컬럼을 제안했지만 인덱스 정보가 캐시에 없는 테이블 (실제 스키마, 이름). complete 가 읽어 다시 만든다
     missing_details: std::cell::RefCell<Vec<(String, String)>>,
-    /// 지금 시각 (메모리에만 둔 상세 정보가 오래됐는지 판단)
-    now_ms: u64,
 }
 
 impl<'a> Context<'a> {
@@ -966,7 +964,6 @@ impl<'a> Context<'a> {
             unqualified: HashSet::new(),
             weights: HashMap::new(),
             missing_details: Default::default(),
-            now_ms: crate::store::now_ms(),
         };
         ctx.unqualified = ctx
             .visible_synonyms()
@@ -1290,7 +1287,7 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
     let columns_of = |matched: Vec<(&str, &CachedTable)>, rank: u8, with_table: bool, out: &mut Vec<Suggestion>, push: &mut dyn FnMut(Suggestion, &mut Vec<Suggestion>)| {
         for (_, t) in matched {
             // 인덱스 정보가 없거나 오래된 테이블: complete 가 DB 에서 읽고 다시 만든다 (뷰는 인덱스가 없다)
-            if !t.is_view && t.details.as_ref().is_none_or(|d| d.stale(ctx.now_ms)) {
+            if !t.is_view && t.details.is_none() {
                 let key = (t.schema.clone(), t.name.clone());
                 let mut missing = ctx.missing_details.borrow_mut();
                 if !missing.contains(&key) {
@@ -1705,7 +1702,6 @@ mod tests {
                                 CachedIndex { name: "IX_EMP_DEPT".into(), unique: false, columns: vec!["DEPT_ID".into(), "EMP_NAME DESC".into()] },
                             ],
                             loaded_at_ms: 1,
-                            transient: false,
                         }),
                     },
                     CachedTable {

@@ -87,24 +87,21 @@ pub struct DescribeResponse {
 const DETAILS_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// 테이블 하나의 코멘트·인덱스.
-/// - 스키마 캐시에 저장된 것(읽는 데 1초를 넘었던 것)이 있으면 그것을 쓴다 (`true` = 캐시).
-/// - 아니면 DB 에서 읽는다. 1초를 넘게 걸렸으면 스키마 캐시에 저장하고(파일 포함), 아니면 메모리에만 잠시 둔다.
+/// - 스키마 캐시에 있으면 그것을 쓴다 (`true` = 캐시). 스키마를 캐시할 때 함께 읽어 둔다.
+/// - 없으면(캐시하지 않는 스키마, 함께 읽지 못함) DB 에서 읽고, 캐시된 테이블이면 캐시에 넣는다.
 pub(crate) async fn table_details(state: &AppState, kind: DatabaseKind, url: &str, schema: &str, name: &str) -> Result<(TableDetails, bool), String> {
-    if let Some(d) = cache::cached_table_details(state, url, schema, name).filter(|d| !d.transient) {
+    if let Some(d) = cache::cached_table_details(state, url, schema, name) {
         return Ok((d, true));
     }
     let cfg = crate::pool_config(state, url);
     let work = async {
         let mut pooled = state.pool.acquire(&state.factory, kind, url, &cfg).await.map_err(|e| e.to_string())?;
         pooled.begin_op();
-        // 접속을 얻는 시간(새 연결)은 빼고 잰다
-        let started = std::time::Instant::now();
         let read = crate::tabledef::read_details(pooled.conn(), kind, schema, name).await;
-        let elapsed = started.elapsed();
         pooled.end_op();
-        read.map(|r| (r, elapsed))
+        read
     };
-    let (rows, elapsed) = match tokio::time::timeout(DETAILS_TIMEOUT, work).await {
+    let rows = match tokio::time::timeout(DETAILS_TIMEOUT, work).await {
         Ok(r) => r?,
         Err(_) => return Err(format!("timeout ({}s)", DETAILS_TIMEOUT.as_secs())),
     };
@@ -113,7 +110,6 @@ pub(crate) async fn table_details(state: &AppState, kind: DatabaseKind, url: &st
         column_comments: rows.column_comments.into_iter().map(|(column, comment)| cache::ColumnComment { column, comment }).collect(),
         indexes: rows.indexes.into_iter().map(|i| CachedIndex { name: i.name, unique: i.unique, columns: i.columns }).collect(),
         loaded_at_ms: crate::store::now_ms(),
-        transient: elapsed.as_millis() as u64 <= cache::SLOW_DETAILS_MS,
     };
     cache::store_table_details(state, url, schema, name, details.clone());
     Ok((details, false))
@@ -123,8 +119,7 @@ pub(crate) async fn table_details(state: &AppState, kind: DatabaseKind, url: &st
 /// `defer` 면 캐시에 있는 것만 붙이고, 없으면 DB 에서 읽지 않고 `details_pending` 을 채운다
 async fn attach_details(state: &AppState, kind: DatabaseKind, url: &str, schema: &str, name: &str, defer: bool, out: &mut DescribeResponse) {
     if defer {
-        // 1초 안에 읽어 메모리에만 둔 것은 쓰지 않는다 (정의 보기는 다시 읽는다)
-        match cache::cached_table_details(state, url, schema, name).filter(|d| !d.transient) {
+        match cache::cached_table_details(state, url, schema, name) {
             Some(d) => {
                 out.details_cached_at = Some(d.loaded_at_ms);
                 out.comment = d.comment;

@@ -37,8 +37,8 @@ pub struct CachedTable {
     pub schema: String,
     pub is_view: bool,
     pub columns: Vec<CachedColumn>,
-    /// 테이블 코멘트와 인덱스 (Quick View 에서 처음 읽을 때 채운다). 읽는 데 1초를 넘은 것만 파일에 저장한다
-    #[serde(default, skip_serializing_if = "details_not_saved")]
+    /// 테이블 코멘트, 컬럼 코멘트, 인덱스 (스키마를 캐시할 때 함께 읽는다. 못 읽었으면 None 이고 필요할 때 읽는다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<TableDetails>,
 }
 
@@ -67,22 +67,9 @@ pub struct TableDetails {
     pub indexes: Vec<CachedIndex>,
     /// DB 에서 읽은 시각 (epoch ms)
     pub loaded_at_ms: u64,
-    /// 메모리에만 둔다: 1초 안에 읽었으므로 파일에 저장하지 않고, 오래되면 다시 읽는다
-    #[serde(skip)]
-    pub transient: bool,
 }
 
-/// 메모리에만 둔 상세 정보를 다시 읽기까지의 시간
-pub const TRANSIENT_DETAILS_MS: u64 = 10 * 60 * 1000;
-/// 이보다 오래 걸려 읽은 상세 정보는 스키마 캐시에 저장한다 (파일 포함)
-pub const SLOW_DETAILS_MS: u64 = 1000;
-
 impl TableDetails {
-    /// 다시 읽어야 하는지 (메모리에만 둔 것이 오래됨)
-    pub fn stale(&self, now: u64) -> bool {
-        self.transient && now.saturating_sub(self.loaded_at_ms) > TRANSIENT_DETAILS_MS
-    }
-
     /// 인덱스마다 이 컬럼이 몇 번째 컬럼인지: [(인덱스 이름, 1부터의 순서)]
     pub fn column_positions(&self, column: &str) -> Vec<(&str, usize)> {
         let bare = |c: &str| {
@@ -95,10 +82,6 @@ impl TableDetails {
             .filter_map(|i| i.columns.iter().position(|c| bare(c).eq_ignore_ascii_case(column)).map(|p| (i.name.as_str(), p + 1)))
             .collect()
     }
-}
-
-fn details_not_saved(d: &Option<TableDetails>) -> bool {
-    d.as_ref().is_none_or(|d| d.transient)
 }
 
 /// 프로시저/함수 (사이드바에서 하나의 그룹으로 표시)
@@ -399,7 +382,9 @@ pub async fn refresh_schema(state: &AppState, kind: DatabaseKind, url: &str, sch
         let synonyms = provider.get_synonyms(&schema).await;
         let sequences = provider.get_sequences(&schema).await;
         let packages = provider.get_packages(&schema).await;
-        Ok::<_, DbError>((tables, routines, synonyms, sequences, packages))
+        // 인덱스·코멘트 (정의 보기, 컬럼 자동 완성). 못 읽으면 테이블마다 필요할 때 읽는다
+        let details = read_schema_details(state, kind, url, &schema).await;
+        Ok::<_, DbError>((tables, routines, synonyms, sequences, packages, details))
     })
     .await;
 
@@ -419,7 +404,7 @@ pub async fn refresh_schema(state: &AppState, kind: DatabaseKind, url: &str, sch
         error: Some(error),
     };
     let entry = match loaded {
-        Ok(Ok((tables, routines, synonyms, sequences, packages))) => {
+        Ok(Ok((tables, routines, synonyms, sequences, packages, details))) => {
             let mut errors = Vec::new();
             let routines = match routines {
                 Ok(r) => Some(r),
@@ -449,8 +434,29 @@ pub async fn refresh_schema(state: &AppState, kind: DatabaseKind, url: &str, sch
                     previous.as_ref().and_then(|p| p.packages.clone())
                 }
             };
+            let mut tables = convert(tables);
+            match details {
+                Ok(mut map) => {
+                    let now = now_ms();
+                    for t in &mut tables {
+                        let rows = map.remove(&t.name);
+                        t.details = Some(TableDetails {
+                            comment: rows.as_ref().and_then(|r| r.comment.clone()),
+                            column_comments: rows
+                                .as_ref()
+                                .map(|r| r.column_comments.iter().map(|(column, comment)| ColumnComment { column: column.clone(), comment: comment.clone() }).collect())
+                                .unwrap_or_default(),
+                            indexes: rows
+                                .map(|r| r.indexes.into_iter().map(|i| CachedIndex { name: i.name, unique: i.unique, columns: i.columns }).collect())
+                                .unwrap_or_default(),
+                            loaded_at_ms: now,
+                        });
+                    }
+                }
+                Err(e) => errors.push(format!("indexes: {e}")),
+            }
             let error = (!errors.is_empty()).then(|| errors.join("; "));
-            SchemaEntry { tables: convert(tables), routines, synonyms, sequences, packages, loaded_at_ms: now_ms(), error }
+            SchemaEntry { tables, routines, synonyms, sequences, packages, loaded_at_ms: now_ms(), error }
         }
         Ok(Err(e)) => failed(e.to_string()),
         Err(_) => failed(format!("timeout ({}s)", LOAD_TIMEOUT.as_secs())),
@@ -459,6 +465,52 @@ pub async fn refresh_schema(state: &AppState, kind: DatabaseKind, url: &str, sch
     drop(store);
     persist_cache(state, url);
     entry
+}
+
+/// 스키마의 인덱스·테이블 코멘트·컬럼 코멘트를 풀의 연결로 한 번에 읽는다
+async fn read_schema_details(
+    state: &AppState,
+    kind: DatabaseKind,
+    url: &str,
+    schema: &str,
+) -> Result<HashMap<String, crate::tabledef::TableDetailRows>, String> {
+    let cfg = crate::pool_config(state, url);
+    let mut pooled = state.pool.acquire(&state.factory, kind, url, &cfg).await.map_err(|e| e.to_string())?;
+    pooled.begin_op();
+    let r = crate::tabledef::read_schema_details(pooled.conn(), kind, schema).await;
+    pooled.end_op();
+    r
+}
+
+/// 캐시된 테이블 하나의 인덱스·코멘트를 다시 읽어 캐시에 넣는다. 못 읽으면 비워 두고 필요할 때 읽는다
+async fn reload_table_details(state: &AppState, kind: DatabaseKind, url: &str, schema_key: &str, name: &str) {
+    let real = {
+        let store = state.cache.lock().unwrap();
+        store
+            .get(&area_key(state, url))
+            .and_then(|c| c.schemas.get(schema_key))
+            .and_then(|e| e.tables.iter().find(|t| t.name == name))
+            .map(|t| if t.schema.is_empty() { schema_key.to_string() } else { t.schema.clone() })
+    };
+    let Some(real) = real else { return };
+    let cfg = crate::pool_config(state, url);
+    let work = async {
+        let mut pooled = state.pool.acquire(&state.factory, kind, url, &cfg).await.map_err(|e| e.to_string())?;
+        pooled.begin_op();
+        let r = crate::tabledef::read_details(pooled.conn(), kind, &real, name).await;
+        pooled.end_op();
+        r
+    };
+    if let Ok(Ok(rows)) = tokio::time::timeout(OBJECT_TIMEOUT, work).await {
+        let details = TableDetails {
+            comment: rows.comment,
+            column_comments: rows.column_comments.into_iter().map(|(column, comment)| ColumnComment { column, comment }).collect(),
+            indexes: rows.indexes.into_iter().map(|i| CachedIndex { name: i.name, unique: i.unique, columns: i.columns }).collect(),
+            loaded_at_ms: now_ms(),
+        };
+        // 캐시 파일은 refresh_objects 가 끝에 저장한다
+        with_cached_table(state, url, &real, name, |t| t.details = Some(details));
+    }
 }
 
 /// 시퀀스를 읽는 DB (MySQL/SQLite 는 시퀀스가 없다)
@@ -1066,7 +1118,7 @@ async fn refresh_table(
     }
     if let Some(t) = entry.tables.iter_mut().find(|t| t.name == name) {
         t.columns = columns;
-        // 코멘트·인덱스도 바뀌었을 수 있다: 다음 Quick View 에서 다시 읽는다
+        // 코멘트·인덱스도 바뀌었을 수 있다: 바로 다시 읽는다 (reload_table_details)
         t.details = None;
     }
     Ok(false)
@@ -1167,7 +1219,13 @@ pub async fn refresh_objects(State(state): State<AppState>, Json(req): Json<Refr
                     continue;
                 }
                 let r = match o.kind.as_str() {
-                    "table" => refresh_table(&state, provider.as_mut(), url, &o.schema_key, &o.name).await,
+                    "table" => {
+                        let r = refresh_table(&state, provider.as_mut(), url, &o.schema_key, &o.name).await;
+                        if matches!(r, Ok(false)) {
+                            reload_table_details(&state, req.kind, url, &o.schema_key, &o.name).await;
+                        }
+                        r
+                    }
                     "routine" => refresh_routine(&state, provider.as_mut(), url, &o.schema_key, &o.name).await,
                     "synonym" => match synonyms_done.get(&o.schema_key) {
                         Some(r) => r.clone(),
@@ -1272,17 +1330,15 @@ fn with_cached_table<R>(state: &AppState, url: &str, schema: &str, name: &str, f
     Some(f(t))
 }
 
-/// 캐시된 테이블의 코멘트·인덱스 (없거나 메모리에만 둔 것이 오래되면 None)
+/// 캐시된 테이블의 코멘트·인덱스 (캐시에 없거나 아직 읽지 못했으면 None)
 pub fn cached_table_details(state: &AppState, url: &str, schema: &str, name: &str) -> Option<TableDetails> {
-    let now = now_ms();
-    with_cached_table(state, url, schema, name, |t| t.details.clone()).flatten().filter(|d| !d.stale(now))
+    with_cached_table(state, url, schema, name, |t| t.details.clone()).flatten()
 }
 
-/// 테이블의 코멘트·인덱스를 캐시에 넣는다. 메모리에만 둘 것이 아니면 캐시 파일도 저장한다. 캐시에 없는 테이블이면 false
+/// 테이블의 코멘트·인덱스를 캐시에 넣고 캐시 파일도 저장한다. 캐시에 없는 테이블이면 false
 pub fn store_table_details(state: &AppState, url: &str, schema: &str, name: &str, details: TableDetails) -> bool {
-    let save = !details.transient;
     let found = with_cached_table(state, url, schema, name, |t| t.details = Some(details)).is_some();
-    if found && save {
+    if found {
         persist_cache(state, url);
     }
     found
@@ -1385,27 +1441,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_slow_table_details_are_saved() {
-        let details = |transient| TableDetails {
+    fn table_details_are_saved_with_the_cache() {
+        let details = TableDetails {
             comment: Some("orders".into()),
             column_comments: vec![ColumnComment { column: "A".into(), comment: "first".into() }],
             indexes: vec![CachedIndex { name: "IX_A".into(), unique: false, columns: vec!["A".into(), "B DESC".into()] }],
             loaded_at_ms: 5,
-            transient,
         };
-        let table = |d| CachedTable { name: "T".into(), schema: "S".into(), is_view: false, columns: vec![], details: Some(d) };
-        // 1초 안에 읽은 것은 파일에 남기지 않는다
-        assert!(!serde_json::to_string(&table(details(true))).unwrap().contains("details"));
-        let saved = serde_json::to_string(&table(details(false))).unwrap();
+        let table = |d| CachedTable { name: "T".into(), schema: "S".into(), is_view: false, columns: vec![], details: d };
+        // 아직 읽지 못한 것은 파일에 남기지 않는다
+        assert!(!serde_json::to_string(&table(None)).unwrap().contains("details"));
+        let saved = serde_json::to_string(&table(Some(details))).unwrap();
         let back: CachedTable = serde_json::from_str(&saved).unwrap();
         let d = back.details.unwrap();
-        assert!(!d.transient);
+        assert_eq!(d.loaded_at_ms, 5);
         assert_eq!(d.comment.as_deref(), Some("orders"));
         assert_eq!(d.column_comments, vec![ColumnComment { column: "A".into(), comment: "first".into() }]);
         assert_eq!(d.column_positions("b"), vec![("IX_A", 2)]);
-        // 메모리에만 둔 것은 오래되면 다시 읽는다
-        assert!(details(true).stale(5 + TRANSIENT_DETAILS_MS + 1));
-        assert!(!details(false).stale(u64::MAX));
     }
 
     #[test]
