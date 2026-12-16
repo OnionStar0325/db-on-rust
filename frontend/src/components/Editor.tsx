@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import Editor, { BeforeMount, OnMount } from '@monaco-editor/react';
 import '../monacoSetup';
 import { dbKindFromUrl } from '../utils/dbKind';
@@ -16,6 +17,7 @@ import { postJson } from '../utils/api';
 import { limitSuggestWidth, SUGGEST_MAX_WIDTH_RATIO } from '../utils/suggestWidth';
 import { AliasDef, findAliases, nameAt, resolveAlias, routineRefAt, tableRefAt } from '../utils/sqlAliases';
 import { isMac } from '../utils/keyLabel';
+import { QuickAnchor, QuickViewContent, QuickViewWindow } from './QuickView';
 
 /** 에디터마다 다른 자동 완성 선택 명령 id 를 만들기 위한 번호 */
 let acceptCommandSeq = 0;
@@ -135,8 +137,17 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
   connectionIdRef.current = connectionId;
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
-  // Ctrl+Q 로 정의 hover 를 연 위치 (hover 제공자가 이 위치의 요청만 정의 보기로 처리한다)
-  const quickDefinitionAt = useRef<{ lineNumber: number; column: number } | null>(null);
+  // Ctrl+Q 정의 보기 창 (Quick View): 연 위치, 읽는 중 여부, 내용. 다른 곳 클릭이나 Esc 로만 닫힌다
+  // id 는 열 때마다 바뀐다 (다시 열면 옮긴 위치를 버리고 커서 줄에 연다)
+  const [quick, setQuick] = useState<{ id: number; pos: { lineNumber: number; column: number }; loading: boolean; content: QuickViewContent | null } | null>(null);
+  // 창의 DOM 노드 (창 밖 클릭 판정)
+  const [quickNode, setQuickNode] = useState<HTMLDivElement | null>(null);
+  // 에디터를 스크롤하면 바뀐다 (옮기지 않은 창이 커서 줄을 따라가게)
+  const [quickScroll, setQuickScroll] = useState(0);
+  // 위치의 정의를 읽는 함수 (정의/호버 제공자와 같은 효과 안에서 만든다)
+  const quickDescribeRef = useRef<((model: any, position: any) => Promise<QuickViewContent>) | null>(null);
+  // 마지막으로 연 요청 번호 (늦게 온 이전 응답은 버린다)
+  const quickSeq = useRef(0);
   /** 선택 영역 넓히기 단계 (좁히기에서 되돌린다) */
   const expandStack = useRef<{ start: number; end: number }[]>([]);
   // 바깥 교체(doc.rev)를 반영하는 중에는 onChange 를 상위로 올리지 않는다
@@ -407,10 +418,30 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
       duplicateLine: () => editor.trigger('keymap', 'editor.action.copyLinesDownAction', null),
       deleteLine: () => editor.trigger('keymap', 'editor.action.deleteLines', null),
       toggleColumnMode: () => onActionRef.current('toggleColumnMode'),
-      // 커서 위치 오브젝트의 정의를 hover 로 (hover 제공자가 처리)
+      // 커서 위치 오브젝트의 정의를 Quick View 창으로 (읽는 동안은 읽는 중 표시)
       quickDefinition: () => {
-        quickDefinitionAt.current = editor.getPosition();
-        editor.trigger('keymap', 'editor.action.showHover', { focus: false });
+        const model = editor.getModel();
+        const pos = editor.getPosition();
+        const describe = quickDescribeRef.current;
+        if (!model || !pos || !describe) return;
+        const seq = ++quickSeq.current;
+        const at = { lineNumber: pos.lineNumber, column: pos.column };
+        setQuick({ id: seq, pos: at, loading: true, content: null });
+        describe(model, pos)
+          .catch((err): QuickViewContent => ({ message: String(err) }))
+          .then((content) => {
+            if (seq !== quickSeq.current) return;
+            setQuick((q) => (q && q.id === seq ? { ...q, loading: false, content } : q));
+            // 코멘트·인덱스가 캐시에 없으면 정의를 먼저 보여 주고 DB 에서 따로 읽는다
+            const more = content.loadDetails;
+            if (!more) return;
+            more()
+              .catch((err): Partial<QuickViewContent> => ({ detailsError: String(err) }))
+              .then((extra) => {
+                if (seq !== quickSeq.current) return;
+                setQuick((q) => (q && q.id === seq && q.content ? { ...q, content: { ...q.content, ...extra, detailsLoading: false, loadDetails: undefined } } : q));
+              });
+          });
       },
       // 선택 영역 넓히기/좁히기 (SQL 구조 단위). 좁히기는 넓혀 온 단계를 되돌린다
       expandSelection: () => growSelection(),
@@ -575,7 +606,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
             limit: COMPLETION_LIMIT,
           });
           if (!res.ok) return { suggestions: [] };
-          const items: { label: string; kind: string; detail?: string; insert_text?: string; sort: string }[] = await res.json();
+          const items: { label: string; kind: string; detail?: string; insert_text?: string; sort: string; note?: string }[] = await res.json();
 
           return {
             // 글자를 칠 때마다 서버에 다시 묻는다. Monaco 는 완전한 목록이면 이어서 친 글자로 받아 둔 목록만 거르므로
@@ -587,7 +618,8 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
               const isFunction = item.kind === 'Function' || item.kind === 'Procedure';
               const isSchema = item.kind === 'Schema';
               return {
-                label: item.label,
+                // 컬럼의 PK·인덱스(이름#순서)는 목록의 모든 줄에 보이도록 오른쪽 설명으로
+                label: item.note ? { label: item.label, description: item.note } : item.label,
                 kind: kindMap[item.kind] ?? K.Text,
                 detail: item.detail ?? undefined,
                 insertText: item.insert_text ?? item.label,
@@ -694,60 +726,153 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
       if (openRoutine && routine) openRoutine(ref(routine.parts));
     });
 
+    // 마우스 hover: 별칭일 때만 (Ctrl+Q 정의 보기는 Quick View 창)
     const hover = monaco.languages.registerHoverProvider(SQL_LANGUAGE_ID, {
       provideHover: async (model: any, position: any) => {
         if (model !== editorRef.current?.getModel()) return null;
         const { text, base, rel } = statementAt(model, position);
-        const pending = quickDefinitionAt.current;
-        const quick = !!pending && pending.lineNumber === position.lineNumber && pending.column === position.column;
-        if (quick) quickDefinitionAt.current = null;
-
-        if (!quick) {
-          // 마우스 hover: 별칭일 때만
-          const hit = aliasAt(text, rel);
-          if (!hit) return null;
-          return { range: rangeOf(model, base, hit.n.start, hit.n.end), contents: [{ value: aliasMarkdown(hit.def) }] };
-        }
-
-        // Ctrl+Q: 정의 보기
-        const n = nameAt(text, rel);
-        if (!n) return { contents: [{ value: tRef.current('editor.defNoObject') }] };
-        const range = rangeOf(model, base, n.start, n.end);
-        const defs = findAliases(text);
-        // `e.name` 의 컬럼 위면 e 가 가리키는 테이블, 별칭 위면 그 정의
-        const viaQualifier = n.qualifier ? resolveAlias(text, n.qualifier, rel, defs) : null;
-        const own = aliasAt(text, rel)?.def ?? null;
-        const def = own ?? (viaQualifier && !defs.some((d) => d.target.kind === 'table' && d.target.parts?.join('.') === `${n.qualifier}.${n.name}`) ? viaQualifier : null);
-        if (def && def.target.kind === 'subquery') return { range, contents: [{ value: aliasMarkdown(def) }] };
-        const parts = def ? def.target.parts! : n.qualifier ? [n.qualifier, n.name] : [n.name];
-        const url = connectionUrlRef.current;
-        if (!url) return { range, contents: [{ value: tRef.current('editor.defNoConnection') }] };
-        try {
-          const res = await postJson('/api/schema/describe', {
-            kind: dbKindFromUrl(url),
-            connection_url: url,
-            connection_id: connectionIdRef.current,
-            schema: parts.length > 1 ? parts[parts.length - 2] : null,
-            name: parts[parts.length - 1],
-          });
-          const d: { kind?: string; schema?: string; name?: string; via_synonym?: string; text?: string; error?: string } = res.ok ? await res.json() : {};
-          if (!d.kind || !d.text) {
-            return { range, contents: [{ value: tRef.current('editor.defNotFound', { name: parts.join('.') }) + (d.error ? `\n\n${d.error}` : '') }] };
-          }
-          const title = `**${d.kind}** \`${d.schema ? `${d.schema}.` : ''}${d.name}\`` + (d.via_synonym ? ` ← SYNONYM \`${d.via_synonym}\`` : '');
-          const alias = def ? `${tRef.current('editor.aliasTable', { alias: def.alias, table: def.target.text })}\n\n` : '';
-          return { range, contents: [{ value: `${alias}${title}\n\n${code(d.text)}` }] };
-        } catch (err) {
-          return { range, contents: [{ value: String(err) }] };
-        }
+        const hit = aliasAt(text, rel);
+        if (!hit) return null;
+        return { range: rangeOf(model, base, hit.n.start, hit.n.end), contents: [{ value: aliasMarkdown(hit.def) }] };
       },
     });
+
+    // Ctrl+Q: 커서 위치 오브젝트의 정의 (테이블/뷰는 코멘트·인덱스도)
+    quickDescribeRef.current = async (model: any, position: any): Promise<QuickViewContent> => {
+      const { text, rel } = statementAt(model, position);
+      const n = nameAt(text, rel);
+      if (!n) return { message: tRef.current('editor.defNoObject') };
+      const defs = findAliases(text);
+      // `e.name` 의 컬럼 위면 e 가 가리키는 테이블, 별칭 위면 그 정의
+      const viaQualifier = n.qualifier ? resolveAlias(text, n.qualifier, rel, defs) : null;
+      const own = aliasAt(text, rel)?.def ?? null;
+      const def = own ?? (viaQualifier && !defs.some((d) => d.target.kind === 'table' && d.target.parts?.join('.') === `${n.qualifier}.${n.name}`) ? viaQualifier : null);
+      if (def && def.target.kind === 'subquery') {
+        return { lead: tRef.current(def.cte ? 'editor.aliasCte' : 'editor.aliasInlineView', { alias: def.alias }), code: dedent(def.target.text) };
+      }
+      const parts = def ? def.target.parts! : n.qualifier ? [n.qualifier, n.name] : [n.name];
+      const url = connectionUrlRef.current;
+      if (!url) return { message: tRef.current('editor.defNoConnection') };
+      const res = await postJson('/api/schema/describe', {
+        kind: dbKindFromUrl(url),
+        connection_url: url,
+        connection_id: connectionIdRef.current,
+        schema: parts.length > 1 ? parts[parts.length - 2] : null,
+        name: parts[parts.length - 1],
+        defer_details: true,
+      });
+      type Details = {
+        comment?: string;
+        column_comments?: { column: string; comment: string }[];
+        indexes?: { name: string; unique: boolean; columns: string[] }[];
+        details_cached_at?: number;
+        details_error?: string;
+      };
+      const detailsOf = (d: Details): Partial<QuickViewContent> => ({
+        comment: d.comment ?? null,
+        columnComments: d.column_comments ?? null,
+        indexes: d.indexes ?? null,
+        cachedAt: d.details_cached_at ?? null,
+        detailsError: d.details_error ?? null,
+      });
+      const d: Details & {
+        kind?: string;
+        schema?: string;
+        name?: string;
+        via_synonym?: string;
+        text?: string;
+        error?: string;
+        details_pending?: { schema: string; name: string };
+      } = res.ok ? await res.json() : {};
+      if (!d.kind || !d.text) {
+        return { message: tRef.current('editor.defNotFound', { name: parts.join('.') }) + (d.error ? `\n\n${d.error}` : '') };
+      }
+      const pending = d.details_pending;
+      return {
+        lead: def ? tRef.current('editor.aliasTable', { alias: def.alias, table: def.target.text }) : undefined,
+        title: { kind: d.kind, name: `${d.schema ? `${d.schema}.` : ''}${d.name}`, synonym: d.via_synonym },
+        code: d.text,
+        ...detailsOf(d),
+        detailsLoading: !!pending,
+        loadDetails: pending
+          ? async () => {
+              const r = await postJson('/api/schema/table-details', { kind: dbKindFromUrl(url), connection_url: url, schema: pending.schema, name: pending.name });
+              if (!r.ok) throw new Error(`HTTP ${r.status}`);
+              return detailsOf(await r.json());
+            }
+          : undefined,
+      };
+    };
     return () => {
       definition.dispose();
       hover.dispose();
       mouse.dispose();
+      quickDescribeRef.current = null;
     };
   }, [ready]);
+
+  // ---- Quick View 창: 화면에 떠 있는 창. 옮기기 전에는 에디터 스크롤을 따라간다
+  const quickOpen = quick !== null;
+  useEffect(() => {
+    if (!ready || !quickOpen) return;
+    const editor = editorRef.current;
+    const scroll = editor.onDidScrollChange(() => setQuickScroll((n) => n + 1));
+    const layout = editor.onDidLayoutChange(() => setQuickScroll((n) => n + 1));
+    const bump = () => setQuickScroll((n) => n + 1);
+    window.addEventListener('resize', bump);
+    return () => {
+      scroll.dispose();
+      layout.dispose();
+      window.removeEventListener('resize', bump);
+    };
+  }, [ready, quickOpen]);
+
+  useEffect(() => {
+    if (!ready) return;
+    // 다른 탭의 내용으로 바뀌면 닫는다
+    const modelChange = editorRef.current.onDidChangeModel(() => setQuick(null));
+    return () => modelChange.dispose();
+  }, [ready]);
+
+  // 커서 줄의 화면 좌표 (줄이 화면 밖이면 에디터 가장자리로)
+  const quickAnchor = useMemo<QuickAnchor | null>(() => {
+    const editor = editorRef.current;
+    if (!quick || !editor) return null;
+    const dom: HTMLElement | null = editor.getDomNode();
+    const v = editor.getScrolledVisiblePosition(quick.pos);
+    if (!dom || !v) return null;
+    const r = dom.getBoundingClientRect();
+    const top = Math.max(r.top, Math.min(r.top + v.top, r.bottom - v.height));
+    return { left: r.left + v.left, top, bottom: top + v.height };
+    // quickScroll: 스크롤·레이아웃이 바뀌면 다시 잰다
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quick?.id, quick?.pos, quickScroll]);
+
+  // 닫기: 창 밖을 누르거나(다른 컴포넌트·에디터 포함) Esc. 입력·커서 이동·스크롤로는 닫히지 않는다
+  useEffect(() => {
+    if (!quickOpen) return;
+    const close = () => {
+      quickSeq.current++;
+      setQuick(null);
+    };
+    const onPointer = (e: PointerEvent) => {
+      if (quickNode && e.target instanceof Node && quickNode.contains(e.target)) return;
+      close();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      // 다른 Esc 동작(자동 완성 닫기 등)보다 먼저 이 창만 닫는다
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+    };
+    window.addEventListener('pointerdown', onPointer, true);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointer, true);
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, [quickOpen, quickNode]);
 
   // vs-dark 기반. 문자열은 주석(#6A9955)보다 밝은 녹색으로 구분한다.
   // 나머지 구문 색은 저채도 다크 IDE 톤(DESIGN.md)에 맞추고, 배경 #1e1f22 대비 4.5:1 이상을 유지한다.
@@ -976,6 +1101,11 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
           {t('editor.fontSizeHint', { size: zoomHint })}
         </div>
       )}
+      {quick &&
+        createPortal(
+          <QuickViewWindow key={quick.id} monaco={monacoRef.current} loading={quick.loading} content={quick.content} anchor={quickAnchor} nodeRef={setQuickNode} />,
+          document.body,
+        )}
     </div>
   );
 };

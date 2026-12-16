@@ -15,7 +15,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::cache::{self, CachedRoutine, CachedTable, SchemaEntry};
+use crate::cache::{self, CachedColumn, CachedRoutine, CachedTable, SchemaEntry};
 use crate::AppState;
 
 #[derive(Deserialize)]
@@ -39,6 +39,9 @@ pub struct Suggestion {
     pub insert_text: Option<String>,
     /// 정렬 키 (작을수록 위)
     pub sort: String,
+    /// 목록에 바로 보이는 짧은 설명 (컬럼: PK, 인덱스와 그 안의 순서)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 // ---------------------------------------------------------------- 문맥 분석
@@ -855,6 +858,7 @@ fn keyword_suggestions(words: &[&'static str], prefix: &str, seen: &HashSet<&'st
                 detail: Some("SQL Keyword".to_string()),
                 insert_text: None,
                 sort: format!("{rank}{m}{idx:03}"),
+                note: None,
             })
         })
         .collect()
@@ -911,6 +915,21 @@ fn type_detail(t: &CachedTable, col_type: &str, nullable: bool) -> String {
     format!("{col_type}{} · {}", if nullable { "" } else { " NOT NULL" }, t.name)
 }
 
+/// 컬럼의 키 표시: `PK`, 그리고 이 컬럼이 들어 있는 인덱스마다 이름과 그 안의 순서 (`IX_EMP_DEPT#1`)
+fn key_note(t: &CachedTable, c: &CachedColumn) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if c.is_pk {
+        parts.push("PK".to_string());
+    }
+    if let Some(d) = &t.details {
+        let idx: Vec<String> = d.column_positions(&c.name).into_iter().map(|(name, pos)| format!("{name}#{pos}")).collect();
+        if !idx.is_empty() {
+            parts.push(format!("IDX {}", idx.join(", ")));
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 /// 스니펫(`${1:x}`)에 넣을 글자 이스케이프
 fn snippet_escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('$', "\\$").replace('}', "\\}")
@@ -926,6 +945,10 @@ pub struct Context<'a> {
     unqualified: HashSet<(String, String)>,
     /// 자동 완성 선택 가중치 ([`cache::usage_key`] → 가중치)
     weights: HashMap<String, f64>,
+    /// 컬럼을 제안했지만 인덱스 정보가 캐시에 없는 테이블 (실제 스키마, 이름). complete 가 읽어 다시 만든다
+    missing_details: std::cell::RefCell<Vec<(String, String)>>,
+    /// 지금 시각 (메모리에만 둔 상세 정보가 오래됐는지 판단)
+    now_ms: u64,
 }
 
 impl<'a> Context<'a> {
@@ -935,7 +958,16 @@ impl<'a> Context<'a> {
         default_schema: Option<String>,
         keywords: Vec<CompletionItem>,
     ) -> Self {
-        let mut ctx = Context { kind, schemas, default_schema, keywords, unqualified: HashSet::new(), weights: HashMap::new() };
+        let mut ctx = Context {
+            kind,
+            schemas,
+            default_schema,
+            keywords,
+            unqualified: HashSet::new(),
+            weights: HashMap::new(),
+            missing_details: Default::default(),
+            now_ms: crate::store::now_ms(),
+        };
         ctx.unqualified = ctx
             .visible_synonyms()
             .filter(|s| eq(&s.name, &s.target_name))
@@ -1010,6 +1042,7 @@ impl<'a> Context<'a> {
             detail: Some(format!("{} · {}", if t.is_view { "VIEW" } else { "TABLE" }, schema)),
             insert_text: Some(self.qualified(schema, &t.name)),
             sort: format!("{rank}{}", t.name.to_lowercase()),
+            note: None,
         }
     }
 
@@ -1041,6 +1074,7 @@ impl<'a> Context<'a> {
                 format!("{}({})", snippet_escape(&name), required.join(", "))
             }),
             sort: format!("{rank}{}", r.name.to_lowercase()),
+            note: None,
         }
     }
 
@@ -1051,6 +1085,7 @@ impl<'a> Context<'a> {
             detail: Some(format!("SEQUENCE · {schema} · INCREMENT BY {}", s.increment_by)),
             insert_text: Some(if qualify { self.qualified(schema, &s.name) } else { ident_for(self.kind, &s.name) }),
             sort: format!("{rank}{}", s.name.to_lowercase()),
+            note: None,
         }
     }
 
@@ -1085,6 +1120,7 @@ impl<'a> Context<'a> {
                     detail: Some(format!("SYNONYM · {}.{}", s.target_owner, s.target_name)),
                     insert_text: Some(if visible { ident_for(self.kind, &s.name) } else { self.qualified(&s.owner, &s.name) }),
                     sort: format!("{rank}{m}{}", s.name.to_lowercase()),
+                    note: None,
                 });
             }
         }
@@ -1241,6 +1277,7 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
         detail: Some(view.to_string()),
         insert_text: Some(insert.to_string()),
         sort: format!("{rank}{m}{}", name.to_lowercase()),
+        note: None,
     };
     let mut out: Vec<Suggestion> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -1252,6 +1289,14 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
 
     let columns_of = |matched: Vec<(&str, &CachedTable)>, rank: u8, with_table: bool, out: &mut Vec<Suggestion>, push: &mut dyn FnMut(Suggestion, &mut Vec<Suggestion>)| {
         for (_, t) in matched {
+            // 인덱스 정보가 없거나 오래된 테이블: complete 가 DB 에서 읽고 다시 만든다 (뷰는 인덱스가 없다)
+            if !t.is_view && t.details.as_ref().is_none_or(|d| d.stale(ctx.now_ms)) {
+                let key = (t.schema.clone(), t.name.clone());
+                let mut missing = ctx.missing_details.borrow_mut();
+                if !missing.contains(&key) {
+                    missing.push(key);
+                }
+            }
             for c in &t.columns {
                 if let Some(m) = matches_prefix(&c.name, &cur.prefix) {
                     push(
@@ -1261,6 +1306,7 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                             detail: Some(if with_table { type_detail(t, &c.type_name, c.nullable) } else { c.type_name.clone() }),
                             insert_text: Some(ident_for(ctx.kind, &c.name)),
                             sort: format!("{}{}{}", rank, m, c.name.to_lowercase()),
+                            note: key_note(t, c),
                         },
                         out,
                     );
@@ -1328,6 +1374,7 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                             detail: Some(format!("SEQUENCE · {q}")),
                             insert_text: Some(word.to_string()),
                             sort: format!("0{m}{rank}"),
+                            note: None,
                         },
                         &mut out,
                     );
@@ -1350,6 +1397,7 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                             detail: Some(format!("PACKAGE · {}", p.name)),
                             insert_text: Some(ident_for(ctx.kind, m)),
                             sort: format!("0{rank}{}", m.to_lowercase()),
+                            note: None,
                         },
                         &mut out,
                     );
@@ -1385,6 +1433,7 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                         detail: Some("CTE".to_string()),
                         insert_text: Some(c.name.clone()),
                         sort: format!("0{m}{}", c.name.to_lowercase()),
+                        note: None,
                     },
                     &mut out,
                 );
@@ -1401,6 +1450,7 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                             detail: Some("SCHEMA".to_string()),
                             insert_text: Some(format!("{}.", ident_for(ctx.kind, schema))),
                             sort: format!("1{m}{}", schema.to_lowercase()),
+                            note: None,
                         },
                         &mut out,
                     );
@@ -1452,6 +1502,7 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                                 detail: Some(format!("alias · {}", r.table)),
                                 insert_text: Some(format!("{a}.")),
                                 sort: format!("1{m}{}", a.to_lowercase()),
+                                note: None,
                             },
                             &mut out,
                         );
@@ -1499,6 +1550,7 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                             detail: k.detail.clone(),
                             insert_text: k.insert_text.clone(),
                             sort: format!("3{m}{}", k.label.to_lowercase()),
+                            note: None,
                         },
                         &mut out,
                     );
@@ -1584,17 +1636,51 @@ pub async fn complete(State(state): State<AppState>, Json(req): Json<CompleteReq
         None
     };
     let weights = cache::usage_weights(&state, url);
-    let suggestions = cache::with_schemas(&state, req.kind, url, |schemas| {
-        let ctx = Context::new(req.kind, schemas, default_schema.clone(), keywords).with_weights(weights);
-        build(&ctx, &req.sql, req.offset, limit)
-    });
-    Json(suggestions)
+    let run = |keywords: Vec<CompletionItem>, weights: HashMap<String, f64>| {
+        cache::with_schemas(&state, req.kind, url, |schemas| {
+            let ctx = Context::new(req.kind, schemas, default_schema.clone(), keywords).with_weights(weights);
+            let out = build(&ctx, &req.sql, req.offset, limit);
+            (out, ctx.missing_details.take())
+        })
+    };
+    let (suggestions, missing) = run(keywords.clone(), weights.clone());
+    // 제안한 컬럼의 테이블 중 인덱스 정보가 없는 것: DB 에서 읽기 시작하고 잠깐 기다린다.
+    // 늦으면 이번 목록은 인덱스 없이 보내고, 읽기는 계속해 다음 입력의 목록에 반영한다
+    let started: Vec<_> = missing.into_iter().take(DETAILS_PER_REQUEST).filter_map(|(schema, name)| start_details(&state, req.kind, url, schema, name)).collect();
+    if started.is_empty() {
+        return Json(suggestions);
+    }
+    let _ = tokio::time::timeout(DETAILS_WAIT, futures::future::join_all(started)).await;
+    Json(run(keywords, weights).0)
+}
+
+/// 자동 완성 한 번에 인덱스 정보를 읽기 시작하는 테이블 수
+const DETAILS_PER_REQUEST: usize = 4;
+/// 자동 완성이 인덱스 정보를 기다리는 시간
+const DETAILS_WAIT: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// 지금 읽고 있는 테이블 상세 정보 (접속 URL, 스키마, 이름). 같은 테이블을 겹쳐 읽지 않는다
+static DETAILS_INFLIGHT: std::sync::LazyLock<std::sync::Mutex<HashSet<(String, String, String)>>> = std::sync::LazyLock::new(Default::default);
+
+/// 테이블 상세 정보 읽기를 백그라운드로 시작한다 (이미 읽는 중이면 None)
+fn start_details(state: &AppState, kind: DatabaseKind, url: &str, schema: String, name: String) -> Option<tokio::task::JoinHandle<()>> {
+    let key = (cache::ukey(url), schema.clone(), name.clone());
+    if !DETAILS_INFLIGHT.lock().unwrap().insert(key.clone()) {
+        return None;
+    }
+    let (state, url) = (state.clone(), url.to_string());
+    Some(tokio::spawn(async move {
+        if let Err(e) = crate::describe::table_details(&state, kind, &url, &schema, &name).await {
+            tracing::debug!("could not read the indexes of {schema}.{name}: {e}");
+        }
+        DETAILS_INFLIGHT.lock().unwrap().remove(&key);
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cache::CachedColumn;
+    use crate::cache::{CachedColumn, CachedIndex, TableDetails};
 
     fn col(name: &str, ty: &str, pk: bool) -> CachedColumn {
         CachedColumn { name: name.into(), type_name: ty.into(), is_pk: pk, nullable: !pk }
@@ -1611,12 +1697,23 @@ mod tests {
                         schema: "TEST".into(),
                         is_view: false,
                         columns: vec![col("EMP_ID", "NUMBER(10)", true), col("EMP_NAME", "VARCHAR2(50)", false), col("DEPT_ID", "NUMBER(10)", false)],
+                        details: Some(TableDetails {
+                            comment: Some("employees".into()),
+                            column_comments: vec![],
+                            indexes: vec![
+                                CachedIndex { name: "PK_EMP".into(), unique: true, columns: vec!["EMP_ID".into()] },
+                                CachedIndex { name: "IX_EMP_DEPT".into(), unique: false, columns: vec!["DEPT_ID".into(), "EMP_NAME DESC".into()] },
+                            ],
+                            loaded_at_ms: 1,
+                            transient: false,
+                        }),
                     },
                     CachedTable {
                         name: "SAMPLE_DEPT".into(),
                         schema: "TEST".into(),
                         is_view: false,
                         columns: vec![col("DEPT_ID", "NUMBER(10)", true), col("DEPT_NAME", "VARCHAR2(50)", false)],
+                        details: None,
                     },
                 ],
                 routines: Some(vec![
@@ -1634,8 +1731,8 @@ mod tests {
             "HR".to_string(),
             SchemaEntry {
                 tables: vec![
-                    CachedTable { name: "EMPLOYEES".into(), schema: "HR".into(), is_view: false, columns: vec![col("EMPLOYEE_ID", "NUMBER", true)] },
-                    CachedTable { name: "JOBS".into(), schema: "HR".into(), is_view: false, columns: vec![col("JOB_ID", "VARCHAR2(10)", true)] },
+                    CachedTable { name: "EMPLOYEES".into(), schema: "HR".into(), is_view: false, columns: vec![col("EMPLOYEE_ID", "NUMBER", true)], details: None },
+                    CachedTable { name: "JOBS".into(), schema: "HR".into(), is_view: false, columns: vec![col("JOB_ID", "VARCHAR2(10)", true)], details: None },
                 ],
                 routines: Some(vec![
                     routine("HR", "GET_SAL", true, vec![param("", "NUMBER", "RETURN", false), param("P_ID", "NUMBER", "IN", false)]),
@@ -1909,6 +2006,29 @@ mod tests {
 
     fn has(r: &[Suggestion], label: &str) -> bool {
         r.iter().any(|s| s.label == label)
+    }
+
+    #[test]
+    fn column_items_show_primary_key_and_index_positions() {
+        let r = run("SELECT e.| FROM sample_emp e");
+        let note = |n: &str| r.iter().find(|s| s.label == n).and_then(|s| s.note.clone());
+        assert_eq!(note("EMP_ID").as_deref(), Some("PK · IDX PK_EMP#1"));
+        // 두 번째 컬럼 (내림차순 표시는 떼고 비교)
+        assert_eq!(note("EMP_NAME").as_deref(), Some("IDX IX_EMP_DEPT#2"));
+        assert_eq!(note("DEPT_ID").as_deref(), Some("IDX IX_EMP_DEPT#1"));
+        // 인덱스 정보가 없는 테이블: PK 만
+        let r = run("SELECT d.| FROM sample_dept d");
+        assert_eq!(r.iter().find(|s| s.label == "DEPT_ID").and_then(|s| s.note.as_deref()), Some("PK"));
+        assert_eq!(r.iter().find(|s| s.label == "DEPT_NAME").and_then(|s| s.note.as_deref()), None);
+    }
+
+    #[test]
+    fn missing_index_details_are_reported_once_per_table() {
+        let s = schemas();
+        let ctx = Context::new(DatabaseKind::Oracle, &s, Some("TEST".into()), vec![]);
+        let sql = "SELECT e.emp_id, d. FROM sample_emp e JOIN sample_dept d ON d.dept_id = e.dept_id";
+        build(&ctx, sql, sql.find("d. ").unwrap() + 2, 100);
+        assert_eq!(ctx.missing_details.take(), vec![("TEST".to_string(), "SAMPLE_DEPT".to_string())]);
     }
 
     #[test]

@@ -498,6 +498,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
         .route("/api/schema/columns", post(cache::schema_columns))
         .route("/api/schema/routine-source", post(cache::routine_source))
         .route("/api/schema/describe", post(describe::describe))
+        .route("/api/schema/table-details", post(describe::table_details_api))
         .route("/api/schema/table-definition", post(tabledef::table_definition))
         .route("/api/schema/routine-cache-update", post(cache::routine_cache_update))
         .route("/api/cache/status", post(cache::cache_status))

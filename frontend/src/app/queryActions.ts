@@ -273,7 +273,7 @@ export function createQueryActions(
           if (first?.tx_reset) message.warning(t('tx.sessionReset'));
           const executedSql: string = first?.executed_sql ?? statements[i];
           if (first?.success && first.data) {
-            last = first.data;
+            last = mode === 'explain' ? { ...first.data, explain: true } : first.data;
             if (/^\s*(create|alter|drop|truncate|rename|comment)\b/i.test(statements[i])) ranDdl = true;
             // 스크립트에서 이전 문장의 커서는 결과가 버려지므로 닫는다
             if (lastCursor && lastCursor !== first.cursor_id) closeCursor(lastCursor);

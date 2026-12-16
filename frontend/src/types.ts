@@ -68,6 +68,8 @@ export interface QueryResult {
   db_time_ms?: number;
   /** 연결을 얻는 데 걸린 시간 (커넥션 풀 재사용 시 거의 0) */
   connect_time_ms?: number;
+  /** 실행 계획(Explain) 결과: 그리드가 컬럼 너비를 내용에 맞추고 앞 공백(들여쓰기)을 그대로 보여 준다 (화면에서만 붙인다) */
+  explain?: boolean;
 }
 
 /** 커넥션 풀 상태 (접속 하나) */

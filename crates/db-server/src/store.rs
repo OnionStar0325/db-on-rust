@@ -893,6 +893,7 @@ mod tests {
                     schema: "HR".into(),
                     is_view: false,
                     columns: vec![CachedColumn { name: "ID".into(), type_name: "NUMBER".into(), is_pk: true, nullable: false }],
+                    details: None,
                 }],
                 routines: Some(vec![CachedRoutine {
                     name: "GET_SAL".into(),

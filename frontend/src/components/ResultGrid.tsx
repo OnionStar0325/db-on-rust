@@ -83,6 +83,9 @@ interface ResultGridProps {
   tableSchema?: string | null;
 }
 
+/** 실행 계획 결과의 컬럼 너비 상한 (px) */
+const EXPLAIN_MAX_WIDTH = 2400;
+
 // props 가 같으면 다시 그리지 않는다 (상위 패널의 무관한 상태 변경과 분리)
 export const ResultGrid = React.memo(function ResultGrid({
   data, dirtyCells, onCellChange, onSelectCell, filterText, newRows, deletedRows, onNewRowChange, onSelectedRowsChange,
@@ -975,6 +978,22 @@ export const ResultGrid = React.memo(function ResultGrid({
     setWidths((w) => ({ ...w, [col]: Math.min(600, Math.max(MIN_WIDTH, Math.ceil(Math.max(header, data)))) }));
   };
 
+  // 실행 계획(Explain) 결과: 결과를 받을 때마다 모든 컬럼 너비를 내용(전체 행)에 맞춘다.
+  // 계획 줄은 길고 잘리면 읽을 수 없으므로 일반 자동 맞춤(600px)보다 넓게 허용한다
+  useEffect(() => {
+    if (!data?.explain || data.columns.length === 0) return;
+    const table = containerRef.current?.querySelector('table');
+    const family = table ? getComputedStyle(table).fontFamily : 'monospace';
+    const next: Record<number, number> = {};
+    data.columns.forEach((c, col) => {
+      const header = textWidth(c.name, `600 11px ${family}`) + 12 + 12 + 18 + 1 + 4;
+      const cells = data.rows.reduce((m, r) => Math.max(m, textWidth(textOf(r.values[col]), `11px ${family}`)), 0) + 12 + 1 + 4;
+      next[col] = Math.min(EXPLAIN_MAX_WIDTH, Math.max(MIN_WIDTH, Math.ceil(Math.max(header, cells))));
+    });
+    setWidths(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
+
   /* ---- 가상 스크롤 */
   const hasGrid = !!data && columns.length > 0;
   /** 한 화면에 보이는 행 수 = 그리기 블록 크기이자 위/아래 버퍼 크기 */
@@ -1314,6 +1333,7 @@ export const ResultGrid = React.memo(function ResultGrid({
                     leftPad={leftPad}
                     rightPad={rightPad}
                     gridId={gridId}
+                    preserveSpace={!!data?.explain}
                   />
                 </React.Fragment>
               );

@@ -43,6 +43,8 @@ interface GridRowProps {
   rightPad: number;
   /** 접근성: 셀 id 접두사 (aria-activedescendant 가 가리킨다) */
   gridId: string;
+  /** 값의 공백을 그대로 보여 준다 (실행 계획의 들여쓰기) */
+  preserveSpace?: boolean;
 }
 
 /**
@@ -51,7 +53,7 @@ interface GridRowProps {
  */
 export const GridRow = React.memo(function GridRow({
   rIdx, displayIdx, values, columns, dirtyCells, isNew, isDeleted, isPicked, activeCol, editCol, selFrom, selTo, editValue,
-  pickHint, h, visibleCols, leftPad, rightPad, gridId,
+  pickHint, h, visibleCols, leftPad, rightPad, gridId, preserveSpace = false,
 }: GridRowProps) {
   const isActiveRow = activeCol !== null;
   return (
@@ -109,7 +111,7 @@ export const GridRow = React.memo(function GridRow({
             }}
             onDoubleClick={() => h.current.startEdit(rIdx, cIdx)}
             onContextMenu={(e) => h.current.openCellMenu(e, rIdx, cIdx)}
-            className={`p-1.5 border-r border-jb-border/40 overflow-hidden text-ellipsis whitespace-nowrap cursor-cell ${
+            className={`p-1.5 border-r border-jb-border/40 overflow-hidden text-ellipsis ${preserveSpace ? 'whitespace-pre' : 'whitespace-nowrap'} cursor-cell ${
               isDirty ? 'text-jb-grid-edited font-semibold' : 'text-jb-text'
             } ${bg} ${isActive ? 'outline outline-2 -outline-offset-2 outline-jb-accent' : ''}`}
           >

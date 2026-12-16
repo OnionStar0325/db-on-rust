@@ -462,23 +462,7 @@ async fn load_oracle(c: &mut dyn DbConnection, s: &str, t: &str, d: &mut TableDe
          WHERE k.OWNER = '{s}' AND k.TABLE_NAME = '{t}' ORDER BY k.CONSTRAINT_NAME, cc.POSITION"
     );
     d.constraints = parse_constraints(section(c, e, "constraints", &constraints).await);
-    let indexes = format!(
-        "SELECT i.INDEX_NAME, i.UNIQUENESS, ic.COLUMN_NAME, i.INDEX_TYPE, i.STATUS, ic.DESCEND, x.COLUMN_EXPRESSION \
-         FROM ALL_INDEXES i JOIN ALL_IND_COLUMNS ic ON ic.INDEX_OWNER = i.OWNER AND ic.INDEX_NAME = i.INDEX_NAME \
-         LEFT JOIN ALL_IND_EXPRESSIONS x ON x.INDEX_OWNER = ic.INDEX_OWNER AND x.INDEX_NAME = ic.INDEX_NAME AND x.COLUMN_POSITION = ic.COLUMN_POSITION \
-         WHERE i.TABLE_OWNER = '{s}' AND i.TABLE_NAME = '{t}' ORDER BY i.INDEX_NAME, ic.COLUMN_POSITION"
-    );
-    // 함수 기반·내림차순 인덱스의 컬럼은 숨은 컬럼(SYS_NC...$)이다: 식(LONG 이라 SQL 에서 잇지 못함)으로 바꾼다
-    let rows = section(c, e, "indexes", &indexes)
-        .await
-        .into_iter()
-        .map(|mut r| {
-            let col = oracle_index_column(get(&r, 2), get(&r, 6), get(&r, 5).as_deref() == Some("DESC"));
-            r[2] = Some(col);
-            r
-        })
-        .collect();
-    d.indexes = parse_indexes(rows);
+    d.indexes = read_indexes(c, k, &s, &t, e).await;
     let triggers = format!(
         "SELECT g.TRIGGER_NAME, REGEXP_REPLACE(g.TRIGGER_TYPE, ' (EACH ROW|STATEMENT|EVENT)$', ''), g.TRIGGERING_EVENT, \
          CASE WHEN g.TRIGGER_TYPE LIKE '%EACH ROW' THEN 'ROW' WHEN g.TRIGGER_TYPE LIKE '%STATEMENT' THEN 'STATEMENT' END, \
@@ -582,15 +566,7 @@ async fn load_postgres(c: &mut dyn DbConnection, s: &str, t: &str, d: &mut Table
          {rel} AND k.contype <> 'n' ORDER BY k.conname, ck.ord"
     );
     d.constraints = parse_constraints(section(c, e, "constraints", &constraints).await);
-    let indexes = format!(
-        "SELECT ic.relname, CASE WHEN i.indisunique THEN 'Y' ELSE 'N' END, \
-         COALESCE(a.attname, pg_get_indexdef(i.indexrelid, k.ord::int, true)) || CASE WHEN (i.indoption::int2[])[k.ord - 1] & 1 = 1 THEN ' DESC' ELSE '' END, am.amname, CASE WHEN i.indisvalid THEN 'VALID' ELSE 'INVALID' END \
-         FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid JOIN pg_class c ON c.oid = i.indrelid JOIN pg_am am ON am.oid = ic.relam \
-         CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord) \
-         LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum AND k.attnum <> 0 \
-         {rel} ORDER BY ic.relname, k.ord"
-    );
-    d.indexes = parse_indexes(section(c, e, "indexes", &indexes).await);
+    d.indexes = read_indexes(c, k, &s, &t, e).await;
     let triggers = format!(
         "SELECT g.tgname, CASE WHEN g.tgtype::int & 2 = 2 THEN 'BEFORE' WHEN g.tgtype::int & 64 = 64 THEN 'INSTEAD OF' ELSE 'AFTER' END, \
          concat_ws(' OR ', CASE WHEN g.tgtype::int & 4 = 4 THEN 'INSERT' END, CASE WHEN g.tgtype::int & 16 = 16 THEN 'UPDATE' END, \
@@ -658,19 +634,7 @@ async fn load_mysql(c: &mut dyn DbConnection, s: &str, t: &str, d: &mut TableDef
         }
     }
     let e = &mut d.errors;
-    // 함수 인덱스의 식은 STATISTICS.EXPRESSION (MySQL 8.0.13+). 그 열이 없는 버전(MariaDB 등)은 (expression) 으로 둔다
-    let indexes = |expr: &str| {
-        format!(
-            "SELECT INDEX_NAME, CASE WHEN NON_UNIQUE = 0 THEN 'Y' ELSE 'N' END, \
-             CONCAT(COALESCE(COLUMN_NAME, {expr}, '(expression)'), CASE WHEN COLLATION = 'D' THEN ' DESC' ELSE '' END), INDEX_TYPE, NULL \
-             FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = '{s}' AND TABLE_NAME = '{t}' ORDER BY INDEX_NAME, SEQ_IN_INDEX"
-        )
-    };
-    let rows = match query(c, &indexes("CONCAT('(', EXPRESSION, ')')")).await {
-        Ok((_, rows)) => rows,
-        Err(_) => section(c, e, "indexes", &indexes("NULL")).await,
-    };
-    d.indexes = parse_indexes(rows);
+    d.indexes = read_indexes(c, k, &s, &t, e).await;
     let triggers = format!(
         "SELECT TRIGGER_NAME, ACTION_TIMING, EVENT_MANIPULATION, ACTION_ORIENTATION, NULL, 'ENABLED', ACTION_STATEMENT, \
          CONCAT('CREATE TRIGGER `', TRIGGER_NAME, '` ', ACTION_TIMING, ' ', EVENT_MANIPULATION, ' ON `', EVENT_OBJECT_TABLE, '` FOR EACH ', ACTION_ORIENTATION, CHAR(10)) \
@@ -747,14 +711,7 @@ async fn load_mssql(c: &mut dyn DbConnection, s: &str, t: &str, d: &mut TableDef
          ORDER BY 1, 9"
     );
     d.constraints = parse_constraints(section(c, e, "constraints", &constraints).await);
-    let indexes = format!(
-        "SELECT ix.name, CASE WHEN ix.is_unique = 1 THEN 'Y' ELSE 'N' END, col.name + CASE WHEN ic.is_descending_key = 1 THEN ' DESC' ELSE '' END, \
-         ix.type_desc, CASE WHEN ix.is_disabled = 1 THEN 'DISABLED' ELSE 'VALID' END \
-         FROM sys.indexes ix JOIN sys.index_columns ic ON ic.object_id = ix.object_id AND ic.index_id = ix.index_id \
-         JOIN sys.columns col ON col.object_id = ic.object_id AND col.column_id = ic.column_id \
-         WHERE ix.object_id = {oid} AND ix.index_id > 0 AND ic.is_included_column = 0 ORDER BY ix.name, ic.key_ordinal"
-    );
-    d.indexes = parse_indexes(section(c, e, "indexes", &indexes).await);
+    d.indexes = read_indexes(c, k, s, t, e).await;
     let triggers = format!(
         "SELECT tr.name, CASE WHEN tr.is_instead_of_trigger = 1 THEN 'INSTEAD OF' ELSE 'AFTER' END, \
          STUFF((SELECT ' OR ' + te.type_desc FROM sys.trigger_events te WHERE te.object_id = tr.object_id FOR XML PATH('')), 1, 4, ''), \
@@ -799,12 +756,7 @@ async fn load_sqlite(c: &mut dyn DbConnection, s: &str, t: &str, d: &mut TableDe
          ORDER BY 1, 9"
     );
     d.constraints = parse_constraints(section(c, e, "constraints", &constraints).await);
-    let indexes = format!(
-        "SELECT il.name, CASE il.\"unique\" WHEN 1 THEN 'Y' ELSE 'N' END, COALESCE(ii.name, '(expression)') || CASE ii.\"desc\" WHEN 1 THEN ' DESC' ELSE '' END, \
-         CASE il.origin WHEN 'pk' THEN 'PRIMARY KEY' WHEN 'u' THEN 'UNIQUE' ELSE 'INDEX' END, CASE il.partial WHEN 1 THEN 'PARTIAL' END \
-         FROM pragma_index_list('{lt}', '{ls}') il JOIN pragma_index_xinfo(il.name, '{ls}') ii WHERE ii.key = 1 ORDER BY il.name, ii.seqno"
-    );
-    d.indexes = parse_indexes(section(c, e, "indexes", &indexes).await);
+    d.indexes = read_indexes(c, k, s, t, e).await;
     let trig = section(c, e, "triggers", &format!("SELECT name, sql FROM {master} WHERE type = 'trigger' AND tbl_name = '{lt}' ORDER BY name")).await;
     let rows: Vec<Row> = trig
         .into_iter()
@@ -832,6 +784,168 @@ async fn load_sqlite(c: &mut dyn DbConnection, s: &str, t: &str, d: &mut TableDe
         }
     }
 }
+
+/// 인덱스 목록. 실패하면 errors 의 `indexes` 에 기록하고 빈 목록.
+/// Oracle·PostgreSQL·MySQL 은 스키마·이름을 문자열 리터럴용으로 바꾼 값(lit), SQL Server·SQLite 는 원래 이름을 받는다
+async fn read_indexes(c: &mut dyn DbConnection, kind: DatabaseKind, s: &str, t: &str, e: &mut BTreeMap<String, String>) -> Vec<DefIndex> {
+    match kind {
+        DatabaseKind::Oracle => {
+            let indexes = format!(
+                "SELECT i.INDEX_NAME, i.UNIQUENESS, ic.COLUMN_NAME, i.INDEX_TYPE, i.STATUS, ic.DESCEND, x.COLUMN_EXPRESSION \
+                 FROM ALL_INDEXES i JOIN ALL_IND_COLUMNS ic ON ic.INDEX_OWNER = i.OWNER AND ic.INDEX_NAME = i.INDEX_NAME \
+                 LEFT JOIN ALL_IND_EXPRESSIONS x ON x.INDEX_OWNER = ic.INDEX_OWNER AND x.INDEX_NAME = ic.INDEX_NAME AND x.COLUMN_POSITION = ic.COLUMN_POSITION \
+                 WHERE i.TABLE_OWNER = '{s}' AND i.TABLE_NAME = '{t}' ORDER BY i.INDEX_NAME, ic.COLUMN_POSITION"
+            );
+            // 함수 기반·내림차순 인덱스의 컬럼은 숨은 컬럼(SYS_NC...$)이다: 식(LONG 이라 SQL 에서 잇지 못함)으로 바꾼다
+            let rows = section(c, e, "indexes", &indexes)
+                .await
+                .into_iter()
+                .map(|mut r| {
+                    let col = oracle_index_column(get(&r, 2), get(&r, 6), get(&r, 5).as_deref() == Some("DESC"));
+                    r[2] = Some(col);
+                    r
+                })
+                .collect();
+            parse_indexes(rows)
+        }
+        DatabaseKind::Postgres => {
+            let indexes = format!(
+                "SELECT ic.relname, CASE WHEN i.indisunique THEN 'Y' ELSE 'N' END, \
+                 COALESCE(a.attname, pg_get_indexdef(i.indexrelid, k.ord::int, true)) || CASE WHEN (i.indoption::int2[])[k.ord - 1] & 1 = 1 THEN ' DESC' ELSE '' END, am.amname, CASE WHEN i.indisvalid THEN 'VALID' ELSE 'INVALID' END \
+                 FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid JOIN pg_class c ON c.oid = i.indrelid JOIN pg_am am ON am.oid = ic.relam \
+                 CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord) \
+                 LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum AND k.attnum <> 0 \
+                 JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = '{s}' AND c.relname = '{t}' ORDER BY ic.relname, k.ord"
+            );
+            parse_indexes(section(c, e, "indexes", &indexes).await)
+        }
+        DatabaseKind::Mysql => {
+            // 함수 인덱스의 식은 STATISTICS.EXPRESSION (MySQL 8.0.13+). 그 열이 없는 버전(MariaDB 등)은 (expression) 으로 둔다
+            let indexes = |expr: &str| {
+                format!(
+                    "SELECT INDEX_NAME, CASE WHEN NON_UNIQUE = 0 THEN 'Y' ELSE 'N' END, \
+                     CONCAT(COALESCE(COLUMN_NAME, {expr}, '(expression)'), CASE WHEN COLLATION = 'D' THEN ' DESC' ELSE '' END), INDEX_TYPE, NULL \
+                     FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = '{s}' AND TABLE_NAME = '{t}' ORDER BY INDEX_NAME, SEQ_IN_INDEX"
+                )
+            };
+            let rows = match query(c, &indexes("CONCAT('(', EXPRESSION, ')')")).await {
+                Ok((_, rows)) => rows,
+                Err(_) => section(c, e, "indexes", &indexes("NULL")).await,
+            };
+            parse_indexes(rows)
+        }
+        DatabaseKind::Mssql => {
+            let oid = mssql_oid(s, t);
+            let indexes = format!(
+                "SELECT ix.name, CASE WHEN ix.is_unique = 1 THEN 'Y' ELSE 'N' END, col.name + CASE WHEN ic.is_descending_key = 1 THEN ' DESC' ELSE '' END, \
+                 ix.type_desc, CASE WHEN ix.is_disabled = 1 THEN 'DISABLED' ELSE 'VALID' END \
+                 FROM sys.indexes ix JOIN sys.index_columns ic ON ic.object_id = ix.object_id AND ic.index_id = ix.index_id \
+                 JOIN sys.columns col ON col.object_id = ic.object_id AND col.column_id = ic.column_id \
+                 WHERE ix.object_id = {oid} AND ix.index_id > 0 AND ic.is_included_column = 0 ORDER BY ix.name, ic.key_ordinal"
+            );
+            parse_indexes(section(c, e, "indexes", &indexes).await)
+        }
+        DatabaseKind::Sqlite => {
+            let (ls, lt) = (lit(kind, s), lit(kind, t));
+            let indexes = format!(
+                "SELECT il.name, CASE il.\"unique\" WHEN 1 THEN 'Y' ELSE 'N' END, COALESCE(ii.name, '(expression)') || CASE ii.\"desc\" WHEN 1 THEN ' DESC' ELSE '' END, \
+                 CASE il.origin WHEN 'pk' THEN 'PRIMARY KEY' WHEN 'u' THEN 'UNIQUE' ELSE 'INDEX' END, CASE il.partial WHEN 1 THEN 'PARTIAL' END \
+                 FROM pragma_index_list('{lt}', '{ls}') il JOIN pragma_index_xinfo(il.name, '{ls}') ii WHERE ii.key = 1 ORDER BY il.name, ii.seqno"
+            );
+            parse_indexes(section(c, e, "indexes", &indexes).await)
+        }
+        #[allow(unreachable_patterns)]
+        _ => Vec::new(),
+    }
+}
+
+/// SQL Server 오브젝트 id 식 (`OBJECT_ID(N'[s].[t]')`)
+fn mssql_oid(s: &str, t: &str) -> String {
+    let br = |x: &str| format!("[{}]", x.replace(']', "]]"));
+    format!("OBJECT_ID(N'{}')", lit(DatabaseKind::Mssql, &format!("{}.{}", br(s), br(t))))
+}
+
+/// 테이블 코멘트를 읽는 쿼리 (한 행 한 열). 코멘트가 없는 DB 는 None
+fn comment_sql(kind: DatabaseKind, s: &str, t: &str) -> Option<String> {
+    let (ls, lt) = (lit(kind, s), lit(kind, t));
+    match kind {
+        DatabaseKind::Oracle => Some(format!("SELECT COMMENTS FROM ALL_TAB_COMMENTS WHERE OWNER = '{ls}' AND TABLE_NAME = '{lt}'")),
+        DatabaseKind::Postgres => Some(format!(
+            "SELECT obj_description(c.oid, 'pg_class') FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = '{ls}' AND c.relname = '{lt}'"
+        )),
+        DatabaseKind::Mysql => Some(format!(
+            "SELECT CASE WHEN TABLE_TYPE = 'VIEW' THEN NULL ELSE TABLE_COMMENT END FROM information_schema.TABLES WHERE TABLE_SCHEMA = '{ls}' AND TABLE_NAME = '{lt}'"
+        )),
+        DatabaseKind::Mssql => Some(format!(
+            "SELECT CAST(ep.value AS nvarchar(4000)) FROM sys.extended_properties ep WHERE ep.major_id = {} AND ep.minor_id = 0 AND ep.class = 1 AND ep.name = 'MS_Description'",
+            mssql_oid(s, t)
+        )),
+        _ => None,
+    }
+}
+
+/// 컬럼 코멘트를 읽는 쿼리 (컬럼명, 코멘트. 컬럼 순서대로, 코멘트가 있는 것만). 코멘트가 없는 DB 는 None
+fn column_comments_sql(kind: DatabaseKind, s: &str, t: &str) -> Option<String> {
+    let (ls, lt) = (lit(kind, s), lit(kind, t));
+    match kind {
+        DatabaseKind::Oracle => Some(format!(
+            "SELECT m.COLUMN_NAME, m.COMMENTS FROM ALL_COL_COMMENTS m JOIN ALL_TAB_COLUMNS c ON c.OWNER = m.OWNER AND c.TABLE_NAME = m.TABLE_NAME AND c.COLUMN_NAME = m.COLUMN_NAME              WHERE m.OWNER = '{ls}' AND m.TABLE_NAME = '{lt}' AND m.COMMENTS IS NOT NULL ORDER BY c.COLUMN_ID"
+        )),
+        DatabaseKind::Postgres => Some(format!(
+            "SELECT a.attname, col_description(c.oid, a.attnum) FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace              WHERE n.nspname = '{ls}' AND c.relname = '{lt}' AND a.attnum > 0 AND NOT a.attisdropped AND col_description(c.oid, a.attnum) IS NOT NULL ORDER BY a.attnum"
+        )),
+        DatabaseKind::Mysql => Some(format!(
+            "SELECT COLUMN_NAME, COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = '{ls}' AND TABLE_NAME = '{lt}' AND COLUMN_COMMENT <> '' ORDER BY ORDINAL_POSITION"
+        )),
+        DatabaseKind::Mssql => Some(format!(
+            "SELECT c.name, CAST(ep.value AS nvarchar(4000)) FROM sys.columns c JOIN sys.extended_properties ep ON ep.major_id = c.object_id AND ep.minor_id = c.column_id AND ep.class = 1 AND ep.name = 'MS_Description'              WHERE c.object_id = {} ORDER BY c.column_id",
+            mssql_oid(s, t)
+        )),
+        _ => None,
+    }
+}
+
+/// read_details 결과
+pub(crate) struct TableDetailRows {
+    pub comment: Option<String>,
+    /// (컬럼명, 코멘트) 컬럼 순서대로
+    pub column_comments: Vec<(String, String)>,
+    pub indexes: Vec<DefIndex>,
+}
+
+/// Quick View·자동 완성용: 테이블 코멘트, 컬럼 코멘트, 인덱스만 읽는다. 둘 다 읽지 못하면 오류
+pub(crate) async fn read_details(c: &mut dyn DbConnection, kind: DatabaseKind, s: &str, t: &str) -> Result<TableDetailRows, String> {
+    let mut errors = BTreeMap::new();
+    let comment = match comment_sql(kind, s, t) {
+        Some(sql) => match query(c, &sql).await {
+            Ok((_, rows)) => rows.first().and_then(|r| get(r, 0)).filter(|x| !x.trim().is_empty()),
+            Err(e) => {
+                errors.insert("comment".to_string(), e.to_string());
+                None
+            }
+        },
+        None => None,
+    };
+    // 컬럼 코멘트는 못 읽어도 나머지는 보여 준다
+    let column_comments = match column_comments_sql(kind, s, t) {
+        Some(sql) => match query(c, &sql).await {
+            Ok((_, rows)) => rows
+                .iter()
+                .filter_map(|r| Some((get(r, 0)?, get(r, 1).filter(|x| !x.trim().is_empty())?)))
+                .collect(),
+            Err(_) => Vec::new(),
+        },
+        None => Vec::new(),
+    };
+    let lits = matches!(kind, DatabaseKind::Oracle | DatabaseKind::Postgres | DatabaseKind::Mysql);
+    let (is, it) = if lits { (lit(kind, s), lit(kind, t)) } else { (s.to_string(), t.to_string()) };
+    let indexes = read_indexes(c, kind, &is, &it, &mut errors).await;
+    match errors.get("indexes") {
+        Some(e) => Err(e.clone()),
+        None => Ok(TableDetailRows { comment, column_comments, indexes }),
+    }
+}
+
 
 /// Oracle 인덱스 컬럼 표시: 식이 있으면 식(내림차순 컬럼의 식 `"NAME"` 은 따옴표를 벗긴다), 내림차순이면 ` DESC`
 fn oracle_index_column(name: Option<String>, expr: Option<String>, desc: bool) -> String {

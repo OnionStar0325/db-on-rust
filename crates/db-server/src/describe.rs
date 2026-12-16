@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use crate::cache::{self, CachedColumn, CachedRoutine, CachedTable, SchemaEntry};
+use crate::cache::{self, CachedColumn, CachedIndex, CachedRoutine, CachedTable, SchemaEntry, TableDetails};
 use crate::AppState;
 
 const LIVE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -30,6 +30,26 @@ pub struct DescribeRequest {
     /// 프로시저/함수만 찾는다 (에디터 Ctrl+클릭). 정의(text)는 읽지 않는다
     #[serde(default)]
     pub routine: bool,
+    /// 테이블/뷰의 코멘트·인덱스는 캐시에 있을 때만 붙인다. 없으면 `details_pending` 으로 알리고,
+    /// 화면은 정의를 먼저 보여 준 뒤 `/api/schema/table-details` 로 따로 읽는다
+    #[serde(default)]
+    pub defer_details: bool,
+}
+
+/// 코멘트·인덱스를 따로 읽을 테이블 (`/api/schema/table-details`)
+#[derive(Deserialize)]
+pub struct TableDetailsRequest {
+    pub kind: DatabaseKind,
+    pub connection_url: String,
+    pub schema: String,
+    pub name: String,
+}
+
+/// 아직 읽지 않은 코멘트·인덱스의 대상 (실제 스키마와 이름)
+#[derive(Serialize, Debug, PartialEq, Eq)]
+pub struct DetailsRef {
+    pub schema: String,
+    pub name: String,
 }
 
 #[derive(Serialize, Default, Debug, PartialEq, Eq)]
@@ -43,6 +63,87 @@ pub struct DescribeResponse {
     /// 표시할 정의 (SQL)
     pub text: Option<String>,
     pub error: Option<String>,
+    /// 테이블/뷰: 테이블 코멘트
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+    /// 테이블/뷰: 코멘트가 있는 컬럼의 코멘트 (컬럼 순서대로)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column_comments: Option<Vec<cache::ColumnComment>>,
+    /// 테이블/뷰: 인덱스 (읽지 못했으면 None)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub indexes: Option<Vec<CachedIndex>>,
+    /// 코멘트·인덱스를 스키마 캐시에서 가져왔으면 그 정보를 읽은 시각 (epoch ms)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details_cached_at: Option<u64>,
+    /// 코멘트·인덱스를 읽지 못한 까닭
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details_error: Option<String>,
+    /// `defer_details`: 코멘트·인덱스가 캐시에 없어 DB 에서 따로 읽어야 한다
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details_pending: Option<DetailsRef>,
+}
+
+/// 코멘트·인덱스를 DB 에서 읽는 데 허용하는 시간
+const DETAILS_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 테이블 하나의 코멘트·인덱스.
+/// - 스키마 캐시에 저장된 것(읽는 데 1초를 넘었던 것)이 있으면 그것을 쓴다 (`true` = 캐시).
+/// - 아니면 DB 에서 읽는다. 1초를 넘게 걸렸으면 스키마 캐시에 저장하고(파일 포함), 아니면 메모리에만 잠시 둔다.
+pub(crate) async fn table_details(state: &AppState, kind: DatabaseKind, url: &str, schema: &str, name: &str) -> Result<(TableDetails, bool), String> {
+    if let Some(d) = cache::cached_table_details(state, url, schema, name).filter(|d| !d.transient) {
+        return Ok((d, true));
+    }
+    let cfg = crate::pool_config(state, url);
+    let work = async {
+        let mut pooled = state.pool.acquire(&state.factory, kind, url, &cfg).await.map_err(|e| e.to_string())?;
+        pooled.begin_op();
+        // 접속을 얻는 시간(새 연결)은 빼고 잰다
+        let started = std::time::Instant::now();
+        let read = crate::tabledef::read_details(pooled.conn(), kind, schema, name).await;
+        let elapsed = started.elapsed();
+        pooled.end_op();
+        read.map(|r| (r, elapsed))
+    };
+    let (rows, elapsed) = match tokio::time::timeout(DETAILS_TIMEOUT, work).await {
+        Ok(r) => r?,
+        Err(_) => return Err(format!("timeout ({}s)", DETAILS_TIMEOUT.as_secs())),
+    };
+    let details = TableDetails {
+        comment: rows.comment,
+        column_comments: rows.column_comments.into_iter().map(|(column, comment)| cache::ColumnComment { column, comment }).collect(),
+        indexes: rows.indexes.into_iter().map(|i| CachedIndex { name: i.name, unique: i.unique, columns: i.columns }).collect(),
+        loaded_at_ms: crate::store::now_ms(),
+        transient: elapsed.as_millis() as u64 <= cache::SLOW_DETAILS_MS,
+    };
+    cache::store_table_details(state, url, schema, name, details.clone());
+    Ok((details, false))
+}
+
+/// 응답에 코멘트·인덱스를 붙인다 (실제 스키마, 이름).
+/// `defer` 면 캐시에 있는 것만 붙이고, 없으면 DB 에서 읽지 않고 `details_pending` 을 채운다
+async fn attach_details(state: &AppState, kind: DatabaseKind, url: &str, schema: &str, name: &str, defer: bool, out: &mut DescribeResponse) {
+    if defer {
+        // 1초 안에 읽어 메모리에만 둔 것은 쓰지 않는다 (정의 보기는 다시 읽는다)
+        match cache::cached_table_details(state, url, schema, name).filter(|d| !d.transient) {
+            Some(d) => {
+                out.details_cached_at = Some(d.loaded_at_ms);
+                out.comment = d.comment;
+                out.column_comments = Some(d.column_comments);
+                out.indexes = Some(d.indexes);
+            }
+            None => out.details_pending = Some(DetailsRef { schema: schema.to_string(), name: name.to_string() }),
+        }
+        return;
+    }
+    match table_details(state, kind, url, schema, name).await {
+        Ok((d, cached)) => {
+            out.comment = d.comment;
+            out.column_comments = Some(d.column_comments);
+            out.indexes = Some(d.indexes);
+            out.details_cached_at = cached.then_some(d.loaded_at_ms);
+        }
+        Err(e) => out.details_error = Some(e),
+    }
 }
 
 fn eq(a: &str, b: &str) -> bool {
@@ -159,6 +260,13 @@ pub(crate) fn default_schema(kind: DatabaseKind, url: &str) -> Option<String> {
     (kind == DatabaseKind::Oracle).then(|| db_drivers::oracle::parse_oracle_url(url).ok().map(|t| t.user.to_uppercase())).flatten()
 }
 
+/// 테이블/뷰의 코멘트·인덱스만 (캐시에 없으면 DB 에서 읽는다). 정의 보기가 정의를 먼저 보여 준 뒤 부른다
+pub async fn table_details_api(State(state): State<AppState>, Json(req): Json<TableDetailsRequest>) -> Json<DescribeResponse> {
+    let mut out = DescribeResponse::default();
+    attach_details(&state, req.kind, &req.connection_url, &req.schema, &req.name, false, &mut out).await;
+    Json(out)
+}
+
 pub async fn describe(State(state): State<AppState>, Json(req): Json<DescribeRequest>) -> Json<DescribeResponse> {
     let name = unquote(&req.name);
     let schema = req.schema.as_deref().map(unquote).filter(|s| !s.is_empty());
@@ -192,6 +300,8 @@ pub async fn describe(State(state): State<AppState>, Json(req): Json<DescribeReq
             } else {
                 table_text(&sch, &t)
             });
+            let real = if t.schema.is_empty() { sch.clone() } else { t.schema.clone() };
+            attach_details(&state, req.kind, &url, &real, &t.name, req.defer_details, &mut out).await;
             out.schema = Some(sch);
             out.name = Some(t.name);
         }
@@ -254,9 +364,10 @@ pub async fn describe(State(state): State<AppState>, Json(req): Json<DescribeReq
             };
             match tokio::time::timeout(LIVE_TIMEOUT, work).await {
                 Ok(Ok((sch, tname, cols, view))) if !cols.is_empty() => {
-                    let t = CachedTable { name: tname.clone(), schema: sch.clone(), is_view: view.is_some(), columns: cols.into_iter().map(CachedColumn::from).collect() };
+                    let t = CachedTable { name: tname.clone(), schema: sch.clone(), is_view: view.is_some(), columns: cols.into_iter().map(CachedColumn::from).collect(), details: None };
                     out.kind = Some(if view.is_some() { "VIEW" } else { "TABLE" }.into());
                     out.text = Some(view.unwrap_or_else(|| table_text(&sch, &t)));
+                    attach_details(&state, req.kind, &url, &sch, &tname, req.defer_details, &mut out).await;
                     out.schema = Some(sch);
                     out.name = Some(tname);
                 }
@@ -287,6 +398,7 @@ mod tests {
                     schema: "HR".into(),
                     is_view: false,
                     columns: vec![col("ID", "NUMBER(10)", true, false), col("NAME", "VARCHAR2(50)", false, true)],
+                    details: None,
                 }],
                 routines: Some(vec![CachedRoutine {
                     name: "GET_SAL".into(),

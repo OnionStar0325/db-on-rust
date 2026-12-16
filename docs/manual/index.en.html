@@ -485,7 +485,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
     <tr><td>Run</td><td><kbd>Ctrl+Enter</kbd></td><td>Runs the selection, or the statement at the cursor if nothing is selected. The result goes to the result grid you are viewing.</td></tr>
     <tr><td>Run in a new result grid</td><td><kbd>Ctrl+\</kbd></td><td>Keeps the result you are viewing and runs into a new result grid (Result N). See <a href="#grid-multi">Multiple result grids</a>.</td></tr>
     <tr><td>Run script</td><td><kbd>Ctrl+Shift+F10</kbd></td><td>Splits the whole text (or the selection) into statements and runs them one after another. Whether to stop at an error is set in Settings.</td></tr>
-    <tr><td>Explain</td><td><kbd>Ctrl+Alt+Shift+E</kbd></td><td>Shows the execution plan of the SQL at the cursor (or of the selection).</td></tr>
+    <tr id="explain"><td>Explain</td><td><kbd>Ctrl+Alt+Shift+E</kbd></td><td>Shows the execution plan of the SQL at the cursor (or of the selection). The result grid widens its columns to fit the plan and keeps the plan's indentation.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></td></tr>
     <tr><td>Cancel</td><td><kbd>Ctrl+F2</kbd></td><td>Stops the statement running in the database (PostgreSQL, MySQL, Oracle and SQLite cancel it in the database; for SQL Server the connection is dropped and reopened).</td></tr>
     <tr><td>Format</td><td><kbd>Ctrl+Alt+L</kbd></td><td>Formats the selection, or everything. The formatting style is set in Settings.</td></tr>
   </tbody>
@@ -513,6 +513,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
     </ul>
   </li>
   <li><b>Frequently chosen items first</b>: every item you choose from the suggestions gains weight for that connection (the number of times chosen, halved every 30 days), and appears higher within its category (columns, tables and so on) next time. The order of categories by context (columns → tables → keywords) does not change. The weights are saved with the schema cache and deleted along with it.</li>
+  <li id="complete-keys"><b>Key marks on columns</b>: column suggestions show <code>PK</code> (primary key column) on the right, and <code>IDX index_name#position</code> for each index that contains the column. The position is where the column comes in that index (for example <code>IDX IX_ORDERS_CUST#2</code>). The index information is read from the database the first time columns of that table are suggested. If it is not read at once, it shows up from the next keystroke. It is saved the same way as for <a href="#quick-view-details">quick definition</a>.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
   <li>The suggestion list widens to up to 50% of the editor width so that long column names and types fit. If you resize it by dragging its edge, the new size is kept.</li>
   <li id="complete-cte"><b>CTEs (<code>WITH</code>)</b>: the columns of a CTE are suggested through its name or alias in <code>FROM</code>. The columns are the list written as in <code>WITH u (a, b) AS</code>, or else the column names (aliases) of the first <code>SELECT</code>; a CTE built with <code>UNION</code> also uses the names of the first <code>SELECT</code>. Tables inside a CTE body are not suggested in the outer query, and CTE names are suggested after <code>FROM</code>. A name without a schema that matches a CTE is treated as the CTE, even if a table has the same name.<a class="since" href="#v0.2.0-rc.9" title="Changed in v0.2.0-rc.9 (version history)">v0.2.0-rc.9</a></li>
   <li><b>Sequences</b>: in column positions (the SELECT list, VALUES and so on), sequence names are suggested along with their increment. They are not suggested after <code>FROM</code>. For Oracle, <code>NEXTVAL</code> / <code>CURRVAL</code> are suggested after <code>sequence.</code>.</li>
@@ -574,6 +575,9 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
       <li>A table alias, or a name with an alias such as <code>e.name</code>: the definition of the table the alias refers to (the table definition, not the column), or the subquery for an inline view</li>
     </ul>
   </li>
+  <li id="quick-view-details">For tables and views, the <b>table comment</b>, the <b>indexes</b> (name, UNIQUE, columns in index order) and the <b>column comments</b> (only columns that have one, in column order) are shown with the definition. Column comments come after the indexes. When the content is taller than the window, the definition, indexes and column comments scroll together. Comments and indexes are read from the database. When they are not in the cache, the definition is shown first with <b>Loading comments and indexes…</b>, and they fill in as soon as they are read. If reading them takes more than 1 second, they are saved in the schema cache and later shown from the cache at once, with a note at the bottom of the window that says they came from the cache and when they were read. If they are read within 1 second, they are not saved and are read again next time. Saved ones are dropped when you refresh the cache of that schema or object.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
+  <li id="quick-view-close">The quick definition window closes only when you click somewhere else (the editor included) or press <kbd>Esc</kbd>. Typing, moving the cursor or scrolling does not close it. You can select and copy the text in it, and it shows <b>Loading the definition…</b> while it reads.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
+  <li id="quick-view-move">Drag the <b>Quick definition</b> bar at the top of the window to move it, and drag the bottom-right corner to resize it. Until you move it, it follows the cursor line when you scroll the editor; after that it stays where you put it. The size you set is used the next time you open it (until you restart the app), and the position goes back below the cursor line (above it when there is no room) each time you open it.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
   <li>Names without a schema are looked up, for Oracle, in the connected user's schema, then that user's synonyms, then public synonyms; for other databases, in the current schema. If the object is not in the schema cache, it is read from the database.</li>
 </ul>
 <div class="grid2">
@@ -582,8 +586,8 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
     <figcaption>Figure 11. Hovering over the inline view alias <code>s</code></figcaption>
   </figure>
   <figure>
-    <img src="img/32-quick-definition.png" alt="Ctrl+Q on doc_orders: popup with the CREATE TABLE public.doc_orders definition" width="900" height="380">
-    <figcaption>Figure 12. <kbd>Ctrl+Q</kbd> on a table</figcaption>
+    <img src="img/32-quick-definition.png" alt="Ctrl+Q on doc_orders: quick definition window with the table comment, the CREATE TABLE public.doc_orders definition, three indexes and five column comments" width="980" height="590">
+    <figcaption>Figure 12. <kbd>Ctrl+Q</kbd> on a table. Table and column comments and indexes are shown too. Drag the top bar to move it and the bottom-right corner to resize it.</figcaption>
   </figure>
 </div>
 <figure>
@@ -845,7 +849,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
   <figcaption>Figure 33. Schema cache window (the archive icon in the sidebar header). It also shows the number of sequences.</figcaption>
 </figure>
 <p>The cache holds tables, views, columns, primary keys, procedures and functions, synonyms (Oracle) and sequences (Oracle, PostgreSQL, SQL Server). A cache saved before sequences were supported is read again once, the first time it is used.</p>
-<p>The cache is used by the sidebar tree, column lookups, auto-completion, the syntax check, grid editing (key columns) and quick definition (<kbd>Ctrl+Q</kbd>). It never expires; it is refreshed automatically when you run DDL (CREATE, ALTER, DROP). For other changes, refresh a schema or object in this window or from the tree's context menu. If you set schemas to cache for the connection, only those schemas are cached.</p>
+<p>The cache is used by the sidebar tree, column lookups, auto-completion, the syntax check, grid editing (key columns) and quick definition (<kbd>Ctrl+Q</kbd>). Table comments and indexes that took more than 1 second to read in quick definition are saved in the cache too. It never expires; it is refreshed automatically when you run DDL (CREATE, ALTER, DROP). For other changes, refresh a schema or object in this window or from the tree's context menu. If you set schemas to cache for the connection, only those schemas are cached.</p>
 
 <!-- ============================================================ 11 -->
 <h2 id="settings">11. Settings</h2>
@@ -977,6 +981,14 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. Version history</h2>
 <p>What changed in each version. Each link in an entry jumps to the paragraph that describes the feature and highlights it. In the other direction, the version tag next to a feature (for example <a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a>) links here. Versions with <code>-rc</code> in the name are pre-releases.</p>
+<h3 id="next" class="ver-entry">Next version (unreleased)<span class="meta">In development</span></h3>
+<ul>
+  <li><a href="#quick-view-details">Quick definition (<kbd>Ctrl+Q</kbd>) shows the table comment, column comments and indexes</a>. They are saved in the schema cache when reading them takes more than 1 second.</li>
+  <li>The <a href="#quick-view-close">quick definition window</a> closes only when you click somewhere else or press <kbd>Esc</kbd>.</li>
+  <li>You can drag the <a href="#quick-view-move">quick definition window</a> to move and resize it.</li>
+  <li><a href="#complete-keys">Column auto-completion</a> shows the primary key and indexes (index name and the column's position in it).</li>
+  <li><a href="#explain">Explain results</a> widen their columns to fit the plan.</li>
+</ul>
 <h3 id="v0.2.0-rc.15" class="ver-entry">v0.2.0-rc.15<span class="meta">2026-12-15</span></h3>
 <ul>
   <li>The default <a href="#terminal-key">new terminal shortcut</a> is now <kbd>Ctrl+`</kbd> (<kbd>⌘'</kbd> on macOS is unchanged).</li>

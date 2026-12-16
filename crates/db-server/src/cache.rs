@@ -37,6 +37,68 @@ pub struct CachedTable {
     pub schema: String,
     pub is_view: bool,
     pub columns: Vec<CachedColumn>,
+    /// 테이블 코멘트와 인덱스 (Quick View 에서 처음 읽을 때 채운다). 읽는 데 1초를 넘은 것만 파일에 저장한다
+    #[serde(default, skip_serializing_if = "details_not_saved")]
+    pub details: Option<TableDetails>,
+}
+
+/// 테이블 인덱스 하나 (컬럼은 인덱스 안의 순서대로. 내림차순은 ` DESC`, 식 인덱스는 식)
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CachedIndex {
+    pub name: String,
+    pub unique: bool,
+    pub columns: Vec<String>,
+}
+
+/// 컬럼 코멘트 하나
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColumnComment {
+    pub column: String,
+    pub comment: String,
+}
+
+/// 테이블 코멘트와 인덱스 (Quick View, 자동 완성의 인덱스 표시)
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TableDetails {
+    pub comment: Option<String>,
+    /// 코멘트가 있는 컬럼만, 컬럼 순서대로
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub column_comments: Vec<ColumnComment>,
+    pub indexes: Vec<CachedIndex>,
+    /// DB 에서 읽은 시각 (epoch ms)
+    pub loaded_at_ms: u64,
+    /// 메모리에만 둔다: 1초 안에 읽었으므로 파일에 저장하지 않고, 오래되면 다시 읽는다
+    #[serde(skip)]
+    pub transient: bool,
+}
+
+/// 메모리에만 둔 상세 정보를 다시 읽기까지의 시간
+pub const TRANSIENT_DETAILS_MS: u64 = 10 * 60 * 1000;
+/// 이보다 오래 걸려 읽은 상세 정보는 스키마 캐시에 저장한다 (파일 포함)
+pub const SLOW_DETAILS_MS: u64 = 1000;
+
+impl TableDetails {
+    /// 다시 읽어야 하는지 (메모리에만 둔 것이 오래됨)
+    pub fn stale(&self, now: u64) -> bool {
+        self.transient && now.saturating_sub(self.loaded_at_ms) > TRANSIENT_DETAILS_MS
+    }
+
+    /// 인덱스마다 이 컬럼이 몇 번째 컬럼인지: [(인덱스 이름, 1부터의 순서)]
+    pub fn column_positions(&self, column: &str) -> Vec<(&str, usize)> {
+        let bare = |c: &str| {
+            let c = c.trim();
+            let c = c.strip_suffix(" DESC").or_else(|| c.strip_suffix(" ASC")).unwrap_or(c);
+            c.trim_matches(|ch| ch == '"' || ch == '`' || ch == '[' || ch == ']').to_string()
+        };
+        self.indexes
+            .iter()
+            .filter_map(|i| i.columns.iter().position(|c| bare(c).eq_ignore_ascii_case(column)).map(|p| (i.name.as_str(), p + 1)))
+            .collect()
+    }
+}
+
+fn details_not_saved(d: &Option<TableDetails>) -> bool {
+    d.as_ref().is_none_or(|d| d.transient)
 }
 
 /// 프로시저/함수 (사이드바에서 하나의 그룹으로 표시)
@@ -269,6 +331,7 @@ fn convert(tables: Vec<TableMeta>) -> Vec<CachedTable> {
             schema: t.schema,
             is_view: t.is_view,
             columns: t.columns.into_iter().map(CachedColumn::from).collect(),
+            details: None,
         })
         .collect();
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
@@ -1003,6 +1066,8 @@ async fn refresh_table(
     }
     if let Some(t) = entry.tables.iter_mut().find(|t| t.name == name) {
         t.columns = columns;
+        // 코멘트·인덱스도 바뀌었을 수 있다: 다음 Quick View 에서 다시 읽는다
+        t.details = None;
     }
     Ok(false)
 }
@@ -1199,6 +1264,30 @@ pub fn drop_connection(state: &AppState, url: &str) {
     state.cache.lock().unwrap().remove(&ukey(url));
 }
 
+/// 캐시된 테이블 하나 (실제 스키마명과 이름이 같은 것)를 바꾼다. 없으면 None
+fn with_cached_table<R>(state: &AppState, url: &str, schema: &str, name: &str, f: impl FnOnce(&mut CachedTable) -> R) -> Option<R> {
+    let key = area_key(state, url);
+    let mut store = state.cache.lock().unwrap();
+    let t = store.get_mut(&key)?.schemas.values_mut().flat_map(|e| e.tables.iter_mut()).find(|t| t.schema == schema && t.name == name)?;
+    Some(f(t))
+}
+
+/// 캐시된 테이블의 코멘트·인덱스 (없거나 메모리에만 둔 것이 오래되면 None)
+pub fn cached_table_details(state: &AppState, url: &str, schema: &str, name: &str) -> Option<TableDetails> {
+    let now = now_ms();
+    with_cached_table(state, url, schema, name, |t| t.details.clone()).flatten().filter(|d| !d.stale(now))
+}
+
+/// 테이블의 코멘트·인덱스를 캐시에 넣는다. 메모리에만 둘 것이 아니면 캐시 파일도 저장한다. 캐시에 없는 테이블이면 false
+pub fn store_table_details(state: &AppState, url: &str, schema: &str, name: &str, details: TableDetails) -> bool {
+    let save = !details.transient;
+    let found = with_cached_table(state, url, schema, name, |t| t.details = Some(details)).is_some();
+    if found && save {
+        persist_cache(state, url);
+    }
+    found
+}
+
 /// 연결의 캐시된 스키마들을 빌려 쓴다. 캐시가 비어 있으면 백그라운드 적재를 시작하고 빈 맵을 넘긴다.
 pub fn with_schemas<R>(
     state: &AppState,
@@ -1294,6 +1383,30 @@ pub fn load_persisted(state: &AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_slow_table_details_are_saved() {
+        let details = |transient| TableDetails {
+            comment: Some("orders".into()),
+            column_comments: vec![ColumnComment { column: "A".into(), comment: "first".into() }],
+            indexes: vec![CachedIndex { name: "IX_A".into(), unique: false, columns: vec!["A".into(), "B DESC".into()] }],
+            loaded_at_ms: 5,
+            transient,
+        };
+        let table = |d| CachedTable { name: "T".into(), schema: "S".into(), is_view: false, columns: vec![], details: Some(d) };
+        // 1초 안에 읽은 것은 파일에 남기지 않는다
+        assert!(!serde_json::to_string(&table(details(true))).unwrap().contains("details"));
+        let saved = serde_json::to_string(&table(details(false))).unwrap();
+        let back: CachedTable = serde_json::from_str(&saved).unwrap();
+        let d = back.details.unwrap();
+        assert!(!d.transient);
+        assert_eq!(d.comment.as_deref(), Some("orders"));
+        assert_eq!(d.column_comments, vec![ColumnComment { column: "A".into(), comment: "first".into() }]);
+        assert_eq!(d.column_positions("b"), vec![("IX_A", 2)]);
+        // 메모리에만 둔 것은 오래되면 다시 읽는다
+        assert!(details(true).stale(5 + TRANSIENT_DETAILS_MS + 1));
+        assert!(!details(false).stale(u64::MAX));
+    }
 
     #[test]
     fn shared_keys_and_file_ids() {
@@ -1411,7 +1524,7 @@ mod tests {
 
     fn entry(table: &str) -> SchemaEntry {
         SchemaEntry {
-            tables: vec![CachedTable { name: table.into(), schema: "HR".into(), is_view: false, columns: vec![] }],
+            tables: vec![CachedTable { name: table.into(), schema: "HR".into(), is_view: false, columns: vec![], details: None }],
             routines: None,
             synonyms: None,
             packages: None,
