@@ -383,7 +383,14 @@ pub async fn refresh_schema(state: &AppState, kind: DatabaseKind, url: &str, sch
         let sequences = provider.get_sequences(&schema).await;
         let packages = provider.get_packages(&schema).await;
         // 인덱스·코멘트 (정의 보기, 컬럼 자동 완성). 못 읽으면 테이블마다 필요할 때 읽는다
-        let details = read_schema_details(state, kind, url, &schema).await;
+        // 캐시 키가 아니라 실제 스키마명으로 읽는다 (SQLite 키 "default" 의 실제 이름은 "main")
+        let real = tables
+            .iter()
+            .map(|t| t.schema.as_str())
+            .find(|s| !s.is_empty())
+            .unwrap_or(if kind == DatabaseKind::Sqlite && schema == "default" { "main" } else { &schema })
+            .to_string();
+        let details = read_schema_details(state, kind, url, &real).await;
         Ok::<_, DbError>((tables, routines, synonyms, sequences, packages, details))
     })
     .await;
@@ -1547,6 +1554,28 @@ mod tests {
         // 다른 URL 의 접속 ID 는 무시한다
         let key = PROFILE_HINT.scope(Some("copy".into()), async { area_key(&st, "oracle://u@other:1521/svc") }).await;
         assert_eq!(key, ukey("oracle://u@other:1521/svc"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn sqlite_schema_cache_reads_indexes_of_the_main_schema() {
+        // SQLite 캐시 키는 "default" 지만 인덱스는 실제 스키마 "main" 으로 읽어야 한다
+        let dir = std::env::temp_dir().join(format!("dbtool-cache-sqlite-ix-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("ix.db");
+        let url = format!("sqlite://{}", db.to_string_lossy().replace('\\', "/"));
+        let st = state(&dir, vec![]);
+        let mut c = db_drivers::DriverFactory::new().get_driver(DatabaseKind::Sqlite).unwrap().connect(&url).await.unwrap();
+        for sql in ["CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT)", "CREATE INDEX ix_t_a ON t (a)"] {
+            c.execute_query(sql, &[], tokio_util::sync::CancellationToken::new()).await.unwrap();
+        }
+        drop(c);
+        let entry = refresh_schema(&st, DatabaseKind::Sqlite, &url, "default").await;
+        assert_eq!(entry.error, None);
+        let t = entry.tables.iter().find(|t| t.name == "t").unwrap();
+        let details = t.details.as_ref().expect("details loaded with the cache");
+        assert!(details.indexes.iter().any(|i| i.name == "ix_t_a"), "{:?}", details.indexes);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
