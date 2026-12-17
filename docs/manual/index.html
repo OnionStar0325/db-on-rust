@@ -275,7 +275,7 @@
     <tr><td>접속 정보 저장</td><td><code>--persist</code>를 줄 때만</td><td>항상</td></tr>
   </tbody>
 </table></div>
-<p id="app-version">앱의 버전은 제목 표시줄에 나옵니다 (예: <code>db-on-rust 0.2.0-rc.19</code>). 데스크톱 앱은 창 제목에, 웹 빌드는 브라우저 탭 제목에 표시합니다.<a class="since" href="#v0.2.0-rc.4" title="v0.2.0-rc.4에서 바뀐 내용 (버전 기록)">v0.2.0-rc.4</a></p>
+<p id="app-version">앱의 버전은 제목 표시줄에 나옵니다 (예: <code>db-on-rust 0.2.0-rc.20</code>). 데스크톱 앱은 창 제목에, 웹 빌드는 브라우저 탭 제목에 표시합니다.<a class="since" href="#v0.2.0-rc.4" title="v0.2.0-rc.4에서 바뀐 내용 (버전 기록)">v0.2.0-rc.4</a></p>
 
 <h3 id="download">내려받기<a class="since" href="#v0.2.0-rc.1" title="v0.2.0-rc.1에서 바뀐 내용 (버전 기록)">v0.2.0-rc.1</a></h3>
 <p>빌드된 실행 파일은 <a id="releases-link" href="https://github.com/OnionStar0325/db-on-rust/releases/latest">GitHub 저장소의 Releases</a>에서 내려받습니다. Windows·Linux는 압축 파일 하나에 웹 서버(<code>db-server</code>)와 데스크톱 앱(<code>db-on-rust</code>)이 들어 있습니다. macOS는 데스크톱 앱이 <code>.dmg</code>로, 웹 서버가 <code>.tar.gz</code>로 따로 올라갑니다. <code>.dmg</code>를 열고 <code>db-on-rust.app</code>을 응용 프로그램 폴더로 끌어다 놓으면 터미널 창 없이 실행됩니다.</p>
@@ -397,7 +397,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
     <ul>
       <li>SQL Server: SSL 사용과 서버 인증서 신뢰, 인증 방식(SQL Server 인증 / Windows 인증 NTLM + 도메인)</li>
       <li>Oracle: Connection String(호스트·포트·서비스 이름) 또는 TNS(tnsnames.ora 위치 + TNS_NAME). TNS 파일 위치는 <b>찾아보기</b>로 tnsnames.ora 파일이나 그 폴더를 고를 수 있습니다. 위치를 비워 두면 Oracle Client 기본 위치(TNS_ADMIN, ORACLE_HOME
-etworkdmin, Instant Client 폴더의 networkdmin)에서 찾고, 그곳에 tnsnames.ora가 없거나 별칭이 없으면 찾아본 폴더와 함께 바로 오류를 보여 줍니다.<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></li>
+etworkdmin, Instant Client 폴더의 networkdmin)에서 찾고, 그곳에 tnsnames.ora가 없거나 별칭이 없으면 찾아본 폴더와 함께 바로 오류를 보여 줍니다.<a class="since" href="#v0.2.0-rc.20" title="v0.2.0-rc.20에서 바뀐 내용 (버전 기록)">v0.2.0-rc.20</a></li>
       <li>SQLite: DB 파일 경로. <b>찾아보기</b>로 파일을 고를 수 있습니다 (<code>.db</code>, <code>.sqlite</code>, <code>.sqlite3</code> 등, "모든 파일"로 전부 보기).</li>
       <li id="ds-sqlite-cipher">SQLite 암호화 DB: <b>암호화 (SQLite3 Multiple Ciphers)</b>에서 파일을 만들 때 쓴 암호 방식을 고르고 <b>키</b>를 입력합니다. 지원하는 방식은 ChaCha20-Poly1305(sqleet), SQLCipher, AES-256/128 CBC(wxSQLite3), RC4(System.Data.SQLite), Ascon-128, AEGIS입니다.<a class="since" href="#v0.2.0-rc.2" title="v0.2.0-rc.2에서 바뀐 내용 (버전 기록)">v0.2.0-rc.2</a>
         <ul>
@@ -463,7 +463,7 @@ etworkdmin, Instant Client 폴더의 networkdmin)에서 찾고, 그곳에 tnsn
 </figure>
 <ul>
   <li><b>Active Data Source</b>: 입력해서 찾는 접속 선택 상자. 고른 접속 이름은 그 접속의 환경 색(운영·스테이징·개발·로컬)을 배경으로 보여 줍니다.<a class="since" href="#v0.2.0-rc.19" title="v0.2.0-rc.19에서 바뀐 내용 (버전 기록)">v0.2.0-rc.19</a> 연필은 접속 편집, 플러그 아이콘은 이 접속의 DB 연결 끊기입니다.</li>
-  <li><b>루트 노드</b>: <b>활성 DB만</b>(기본 켬)이면 현재 접속과 DB 연결이 열려 있는 접속만, 끄면 등록된 모든 접속을 보여 줍니다. 접속하지 않은 루트는 트리를 읽지 않습니다. 그 루트를 클릭하거나 펼치면 그 접속으로 바꾸고 연결합니다.<a class="since" href="#v0.2.0-rc.18" title="v0.2.0-rc.18에서 바뀐 내용 (버전 기록)">v0.2.0-rc.18</a> 서버 아이콘 색이 연결 상태입니다 (녹색 연결됨, 파랑 연결 중, 빨강 연결 실패, 회색 끊김).<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a> 연결에 실패하면 상태 표시줄에 <b>커넥션 실패</b>가 나오고, 마우스를 올리면 오류 메시지를 보여 줍니다. 트리의 오류 문구는 사이드바 너비에 맞춰 한 줄로 줄여 보여 주고, 마우스를 올리거나 포커스하면 전체 메시지를 팝업으로 보여 줍니다 (팝업의 글은 선택해 복사할 수 있습니다). 한 번 연결한 접속은 오래 쓰지 않아도 연결을 끊기 전까지 '연결됨' 상태로 유지됩니다. 루트 행 왼쪽 끝의 세로 막대는 접속 환경 색입니다 (마우스를 올리면 환경 이름).</li>
+  <li><b>루트 노드</b>: <b>활성 DB만</b>(기본 켬)이면 현재 접속과 DB 연결이 열려 있는 접속만, 끄면 등록된 모든 접속을 보여 줍니다. 접속하지 않은 루트는 트리를 읽지 않습니다. 그 루트를 클릭하거나 펼치면 그 접속으로 바꾸고 연결합니다.<a class="since" href="#v0.2.0-rc.18" title="v0.2.0-rc.18에서 바뀐 내용 (버전 기록)">v0.2.0-rc.18</a> 서버 아이콘 색이 연결 상태입니다 (녹색 연결됨, 파랑 연결 중, 빨강 연결 실패, 회색 끊김).<a class="since" href="#v0.2.0-rc.20" title="v0.2.0-rc.20에서 바뀐 내용 (버전 기록)">v0.2.0-rc.20</a> 연결에 실패하면 상태 표시줄에 <b>커넥션 실패</b>가 나오고, 마우스를 올리면 오류 메시지를 보여 줍니다. 트리의 오류 문구는 사이드바 너비에 맞춰 한 줄로 줄여 보여 주고, 마우스를 올리거나 포커스하면 전체 메시지를 팝업으로 보여 줍니다 (팝업의 글은 선택해 복사할 수 있습니다). 한 번 연결한 접속은 오래 쓰지 않아도 연결을 끊기 전까지 '연결됨' 상태로 유지됩니다. 루트 행 왼쪽 끝의 세로 막대는 접속 환경 색입니다 (마우스를 올리면 환경 이름).</li>
   <li>다른 접속의 루트를 클릭하면 에디터가 그 접속의 탭으로 바뀝니다 (탭이 없으면 새 콘솔). 현재 접속의 루트를 클릭하면 트리를 펼치거나 접습니다.</li>
   <li><b>접속 여러 개 끊기</b>: 루트를 <kbd>Ctrl</kbd>+클릭으로 하나씩 더하거나 빼고, <kbd>Shift</kbd>+클릭으로 처음 고른 루트부터 범위를 고릅니다. 트리에 포커스가 있을 때(트리를 클릭한 뒤) <kbd>Ctrl+A</kbd>는 모든 루트를, <kbd>Esc</kbd>는 선택 해제입니다. 고른 루트에서 우클릭 &gt; <b>선택한 커넥션 끊기</b>나 플러그 아이콘을 누르면 한 번 묻고 모두 끊습니다. 커밋하지 않은 변경이 있는 접속은 해당 접속별로 한 번 더 확인합니다.</li>
   <li><b>오브젝트 검색</b>: 이름 일부로 걸러 냅니다. 입력이 멈추고 0.3초 뒤에 적용되며, <kbd>Esc</kbd>나 <b>X</b>로 바로 지웁니다.</li>
@@ -997,7 +997,7 @@ etworkdmin, Instant Client 폴더의 networkdmin)에서 찾고, 그곳에 tnsn
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. 버전 기록</h2>
 <p>버전마다 바뀐 내용입니다. 항목의 링크를 누르면 그 기능을 설명한 문단으로 가고, 그 문단이 표시됩니다. 거꾸로 본문에서 기능 옆의 버전 표시(예: <a class="since" href="#v0.2.0-rc.3" title="v0.2.0-rc.3에서 바뀐 내용 (버전 기록)">v0.2.0-rc.3</a>)를 누르면 여기로 옵니다. 버전 이름에 <code>-rc</code>가 붙은 것은 시험판입니다.</p>
-<h3 id="next" class="ver-entry">다음 버전 (출시 전)<span class="meta">개발 중</span></h3>
+<h3 id="v0.2.0-rc.20" class="ver-entry">v0.2.0-rc.20<span class="meta">2026-12-17</span></h3>
 <ul>
   <li>연결에 실패한 접속이 '연결됨'으로 보이던 문제를 고쳤습니다. 이제 사이드바 서버 아이콘이 빨강, 상태 표시줄이 <b>커넥션 실패</b>로 바뀌고 오류 메시지를 보여 줍니다.</li>
   <li>Oracle: tnsnames.ora 위치를 지정하지 않은 TNS 별칭이 기본 위치에 없으면, 약 1분 기다린 뒤 ORA-12154가 나오던 대신 바로 오류를 보여 줍니다.</li>
