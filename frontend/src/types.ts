@@ -91,7 +91,7 @@ export interface PoolStatus {
 }
 
 /** 현재 접속의 연결 상태 (인디케이터) */
-export type ConnState = 'none' | 'connecting' | 'connected' | 'disconnected';
+export type ConnState = 'none' | 'connecting' | 'connected' | 'disconnected' | 'error';
 
 /** 풀과 수동 커밋 세션을 합친, 실제로 열려 있는 DB 연결 수 */
 export const openConnectionsOf = (p: PoolStatus): number => p.in_use + p.idle + (p.fetching ?? 0) + (p.sessions ?? 0);

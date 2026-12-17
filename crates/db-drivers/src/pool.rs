@@ -359,9 +359,28 @@ impl ConnectionPool {
             return Ok(self.wrap(url, idle.conn, Some(permit), true, start));
         }
 
-        let conn = factory.get_driver(kind)?.connect(url).await?;
+        let conn = match factory.get_driver(kind)?.connect(url).await {
+            Ok(c) => c,
+            Err(e) => {
+                self.forget_if_never_connected(url);
+                return Err(e);
+            }
+        };
         self.mark(url, false);
         Ok(self.wrap(url, conn, Some(permit), false, start))
+    }
+
+    /// 첫 연결부터 실패한 풀은 지운다: 빈 풀이 남으면 접속 상태가 "접속됨"으로 보인다.
+    /// 한 번이라도 연결했던 풀이나 다른 요청이 쓰고 있는 풀은 그대로 둔다
+    fn forget_if_never_connected(&self, url: &str) {
+        let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        let unused = slots.get(url).is_some_and(|s| {
+            // 실패한 요청이 쥔 자리 하나만 빠져 있어야 한다 (다른 요청이 연결 중이면 남긴다)
+            s.opened == 0 && s.in_use == 0 && s.fetching == 0 && s.extra == 0 && s.idle.is_empty() && s.sem.available_permits() + 1 >= s.max
+        });
+        if unused {
+            slots.remove(url);
+        }
     }
 
     fn wrap(
@@ -546,6 +565,19 @@ mod tests {
         drop(c);
         let s = pool.stats(&url).unwrap();
         assert_eq!((s.idle, s.opened, s.reused), (1, 1, 1));
+    }
+
+    #[tokio::test]
+    async fn failed_first_connect_leaves_no_pool() {
+        let pool = ConnectionPool::new();
+        let factory = DriverFactory::new();
+        // 파일 아래 경로는 열 수 없다
+        let file = std::env::temp_dir().join(format!("dbtool-pool-notdir-{}", std::process::id()));
+        std::fs::write(&file, b"x").unwrap();
+        let url = format!("sqlite://{}/x.db", file.to_string_lossy().replace('\\', "/"));
+        assert!(pool.acquire(&factory, DatabaseKind::Sqlite, &url, &cfg(2)).await.is_err());
+        assert!(pool.stats(&url).is_none(), "a pool that never connected must not look connected");
+        std::fs::remove_file(&file).ok();
     }
 
     #[tokio::test]

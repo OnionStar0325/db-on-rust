@@ -121,6 +121,7 @@ export const en: Record<MessageKey, string> = {
   'conn.state.connected': 'Connected',
   'conn.state.connecting': 'Connecting',
   'conn.state.disconnected': 'Disconnected',
+  'conn.state.error': 'Connection failed',
   'conn.stateTitle': '{state} · {open} open connections ({sessions} manual-commit sessions). Reconnects on the next run when needed.',
   'conn.disconnect': 'Disconnect',
   'conn.disconnectSelected': 'Disconnect selected ({n})',

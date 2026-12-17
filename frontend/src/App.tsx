@@ -207,7 +207,7 @@ export default function App() {
   useInitialConnections(initialTabs, setConnections, setCurrentConnection, setTabs, setConnectionGroups);
 
   // 접속이 바뀌면 그 접속의 기본 스키마를 조회 (쿼리는 매번 새 세션에서 실행되므로 이 값이 실제 실행 스키마)
-  const currentSchema = useCurrentSchema(currentConnection);
+  const { currentSchema, connError } = useCurrentSchema(currentConnection);
   // 활성 에디터 커서가 가리키는 오브젝트 (사이드바 트리 동기화). 어느 접속의 에디터에서 왔는지 함께 둔다
   const [cursorObject, setCursorObject] = useState<{ connId: string | null; obj: CursorObject | null }>({ connId: null, obj: null });
 
@@ -341,7 +341,8 @@ export default function App() {
       alive = false;
       clearInterval(timer);
     };
-  }, [currentConnection?.connection_url, isRunning, queryResult, poolTick]);
+    // 접속을 고른 뒤 첫 연결(기본 스키마 조회)이 끝나면 다시 읽는다 (연결 중에 읽은 상태가 남지 않게)
+  }, [currentConnection?.connection_url, isRunning, queryResult, poolTick, currentSchema, connError]);
 
   // 지금 DB 연결이 열려 있는 접속 (사이드바가 이 접속들의 오브젝트 트리를 함께 보여 준다). 현재 접속의 풀 상태와 같은 때에 다시 읽는다
   const [connectedIds, setConnectedIds] = useState<string[]>([]);
@@ -362,13 +363,16 @@ export default function App() {
 
   // 접속 상태 (상태 표시줄/사이드바 인디케이터): 접속 끊기 전까지 접속됨 (서버가 connected 로 알림).
   // 이전 서버는 connected 가 없으므로 풀 연결이나 수동 커밋 세션이 하나라도 열려 있으면 접속됨
+  // 접속을 고른 뒤 첫 연결(기본 스키마 조회)이 실패했으면 접속 실패 (다음 실행이 성공해 풀이 생기면 다시 접속됨)
   const connState: ConnState = !currentConnection
     ? 'none'
     : poolStatus && (poolStatus.connected || openConnectionsOf(poolStatus) > 0)
       ? 'connected'
-      : isRunning
+      : isRunning || currentSchema === undefined
         ? 'connecting'
-        : 'disconnected';
+        : connError
+          ? 'error'
+          : 'disconnected';
 
   // 입력 디바운스 중에 창을 닫아도 마지막 입력을 잃지 않도록
   // (데스크톱 앱 종료 시 서버로 보내기 직전에도 최신 탭 상태를 반영)
@@ -890,6 +894,7 @@ export default function App() {
         hasMore={fetchInfo.hasMore}
         pool={poolStatus}
         connState={connState}
+        connError={connError}
         columnMode={columnMode}
       />
 

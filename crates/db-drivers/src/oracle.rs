@@ -127,9 +127,70 @@ impl OracleTarget {
     pub fn resolved_connect_string(&self) -> Result<String, DbError> {
         match &self.tns_admin {
             Some(loc) => resolve_tns_alias(loc, &self.connect_string),
-            None => Ok(self.connect_string.clone()),
+            None => {
+                if is_tns_alias(&self.connect_string) {
+                    check_default_tns_alias(&default_tns_dirs(), &self.connect_string)?;
+                }
+                Ok(self.connect_string.clone())
+            }
         }
     }
+}
+
+/// Oracle Client 가 tnsnames.ora 를 찾는 폴더 (우선순위 순): TNS_ADMIN, ORACLE_HOME/network/admin,
+/// PATH(리눅스는 LD_LIBRARY_PATH)에서 찾은 클라이언트 라이브러리 폴더의 network/admin (Instant Client 는 그 폴더,
+/// 전체 클라이언트는 bin 의 상위 폴더). 클라이언트 위치를 모르면 빈 목록
+fn default_tns_dirs() -> Vec<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(v) = std::env::var_os("TNS_ADMIN").filter(|v| !v.is_empty()) {
+        dirs.push(PathBuf::from(v));
+    }
+    if let Some(v) = std::env::var_os("ORACLE_HOME").filter(|v| !v.is_empty()) {
+        dirs.push(PathBuf::from(v).join("network").join("admin"));
+    }
+    let (var, lib) = if cfg!(windows) {
+        ("PATH", "oci.dll")
+    } else if cfg!(target_os = "macos") {
+        ("DYLD_LIBRARY_PATH", "libclntsh.dylib")
+    } else {
+        ("LD_LIBRARY_PATH", "libclntsh.so")
+    };
+    if let Some(client) = std::env::var_os(var).and_then(|p| std::env::split_paths(&p).find(|d| d.join(lib).is_file())) {
+        dirs.push(client.join("network").join("admin"));
+        if let Some(parent) = client.parent() {
+            dirs.push(parent.join("network").join("admin"));
+        }
+    }
+    dirs
+}
+
+/// TNS 별칭을 Oracle Client 에 넘기기 전에 기본 위치의 설정 파일을 확인한다.
+/// 별칭을 못 찾으면 Oracle Client 는 그 이름을 호스트로 보고(EZCONNECT) 한참 접속을 시도한 뒤에야 ORA-12154 를 낸다.
+/// - 클라이언트 위치를 모르면(dirs 가 비면) 확인하지 않는다: 클라이언트가 없다는 오류(DPI-1047)를 그대로 보여 준다
+/// - 처음 발견한 tnsnames.ora 에 별칭이 없으면 바로 오류. 같은 폴더에 sqlnet.ora 가 있으면(LDAP·기본 도메인 등) 클라이언트에 맡긴다
+/// - 어느 폴더에도 tnsnames.ora 와 sqlnet.ora 가 없으면 바로 오류
+fn check_default_tns_alias(dirs: &[std::path::PathBuf], alias: &str) -> Result<(), DbError> {
+    if dirs.is_empty() {
+        return Ok(());
+    }
+    for dir in dirs {
+        let has_sqlnet = dir.join("sqlnet.ora").is_file();
+        if dir.join("tnsnames.ora").is_file() {
+            if has_sqlnet {
+                return Ok(());
+            }
+            return resolve_tns_alias(&dir.to_string_lossy(), alias).map(|_| ());
+        }
+        if has_sqlnet {
+            return Ok(());
+        }
+    }
+    let looked = dirs.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", ");
+    Err(DbError::ConnectionError(format!(
+        "TNS alias '{alias}': tnsnames.ora not found (looked in: {looked}). \
+         Set TNS_ADMIN or choose the tnsnames.ora file in the connection settings"
+    )))
 }
 
 /// tnsnames.ora 위치: 디렉터리면 그 안의 tnsnames.ora, 아니면 파일 경로 그대로
@@ -1393,8 +1454,7 @@ mod tests {
         // 빈 값은 무시, Easy Connect 에는 적용하지 않음
         assert_eq!(parse_oracle_url("oracle://u:p@MY_DB?tns_admin=").unwrap().tns_admin, None);
         assert_eq!(parse_oracle_url("oracle://u:p@h:1521/XE?tns_admin=x").unwrap().tns_admin, None);
-        // 지정하지 않으면 별칭 그대로 Oracle Client 에 넘긴다
-        assert_eq!(parse_oracle_url("oracle://u:p@MY_DB").unwrap().resolved_connect_string().unwrap(), "MY_DB");
+        // 지정하지 않으면 별칭 그대로 Oracle Client 에 넘긴다 (기본 위치 확인은 checks_alias_in_default_tns_dirs)
     }
 
     #[test]
@@ -1446,6 +1506,30 @@ IFILE = other.ora
         let t = parse_oracle_url(&format!("oracle://u:p@prod?tns_admin={enc}")).unwrap();
         assert_eq!(t.resolved_connect_string().unwrap(), prod);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn checks_alias_in_default_tns_dirs() {
+        let root = std::env::temp_dir().join(format!("tns-default-{}", std::process::id()));
+        let (none, tns, sqlnet) = (root.join("none"), root.join("tns"), root.join("sqlnet"));
+        for d in [&none, &tns, &sqlnet] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(tns.join("tnsnames.ora"), "PROD = (DESCRIPTION=(ADDRESS=(HOST=p))(CONNECT_DATA=(SID=P)))\n").unwrap();
+        std::fs::write(sqlnet.join("sqlnet.ora"), "NAMES.DIRECTORY_PATH=(LDAP)\n").unwrap();
+
+        // 클라이언트 위치를 모르면 확인하지 않는다 (DPI-1047 을 가리지 않음)
+        assert!(check_default_tns_alias(&[], "PROD").is_ok());
+        // 설정 파일이 하나도 없으면 바로 오류 (찾아본 폴더 표시)
+        let err = check_default_tns_alias(&[none.clone()], "PROD").unwrap_err().to_string();
+        assert!(err.contains("tnsnames.ora not found") && err.contains(&none.display().to_string()), "{err}");
+        // 처음 발견한 tnsnames.ora 에서 찾는다
+        assert!(check_default_tns_alias(&[none.clone(), tns.clone()], "prod").is_ok());
+        let err = check_default_tns_alias(&[tns.clone()], "NOPE").unwrap_err().to_string();
+        assert!(err.contains("not found") && err.contains("PROD"), "{err}");
+        // sqlnet.ora 가 있으면 클라이언트에 맡긴다
+        assert!(check_default_tns_alias(&[sqlnet.clone(), tns.clone()], "NOPE").is_ok());
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

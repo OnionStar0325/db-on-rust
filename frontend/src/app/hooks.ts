@@ -92,12 +92,17 @@ export function useInitialConnections(
   }, []);
 }
 
-/** 현재 접속의 기본 스키마: undefined = 조회 중, null = 알 수 없음 */
+/**
+ * 현재 접속의 기본 스키마: undefined = 조회 중, null = 알 수 없음.
+ * 이 조회가 접속을 고른 뒤 처음 여는 연결이므로, 실패하면 그 오류를 접속 오류(connError)로 돌려준다
+ */
 export function useCurrentSchema(currentConnection: ConnectionProfile | null) {
   const [currentSchema, setCurrentSchema] = useState<string | null | undefined>(undefined);
+  const [connError, setConnError] = useState<string | null>(null);
 
   // 접속이 바뀌면 그 접속의 기본 스키마를 조회 (쿼리는 매번 새 세션에서 실행되므로 이 값이 실제 실행 스키마)
   useEffect(() => {
+    setConnError(null);
     if (!currentConnection) {
       setCurrentSchema(null);
       return;
@@ -127,6 +132,7 @@ export function useCurrentSchema(currentConnection: ConnectionProfile | null) {
         const o = d?.outcomes?.[0];
         const v = o?.success ? o.data?.rows?.[0]?.values?.[0] : null;
         setCurrentSchema(v && v.type !== 'Null' ? String(v.value) : null);
+        if (o && !o.success) setConnError(String(o.error ?? 'connection failed'));
       })
       .catch((err) => {
         if ((err as { name?: string })?.name !== 'AbortError') setCurrentSchema(null);
@@ -134,7 +140,7 @@ export function useCurrentSchema(currentConnection: ConnectionProfile | null) {
     return () => controller.abort();
   }, [currentConnection?.id, currentConnection?.connection_url, currentConnection?.login_required]);
 
-  return currentSchema;
+  return { currentSchema, connError };
 }
 
 /**

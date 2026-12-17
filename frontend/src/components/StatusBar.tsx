@@ -1,5 +1,5 @@
 import React from 'react';
-import { Database, ShieldCheck, Clock, Layers, Plug, Unplug, Loader2, BoxSelect } from 'lucide-react';
+import { Database, ShieldCheck, Clock, Layers, Plug, Unplug, Loader2, BoxSelect, AlertCircle } from 'lucide-react';
 import { ConnState, ConnectionProfile, PoolStatus, QueryResult, dbTimeOf, openConnectionsOf } from '../types';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { useI18n } from '../i18n';
@@ -16,6 +16,8 @@ interface StatusBarProps {
   pool?: PoolStatus | null;
   /** 현재 접속의 연결 상태 */
   connState?: ConnState;
+  /** 접속 실패 메시지 (connState 가 error 일 때 마우스를 올리면 표시) */
+  connError?: string | null;
   /** 에디터 컬럼 선택 모드가 켜져 있으면 표시 */
   columnMode?: boolean;
 }
@@ -28,6 +30,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   eol,
   pool = null,
   connState = 'none',
+  connError = null,
   columnMode = false,
 }) => {
   const { t } = useI18n();
@@ -59,15 +62,22 @@ export const StatusBar: React.FC<StatusBarProps> = ({
 
         {connState !== 'none' && (
           <div
-            className="flex items-center space-x-1 text-jb-muted"
+            className={`flex items-center space-x-1 ${connState === 'error' ? 'text-jb-error' : 'text-jb-muted'}`}
             role="status"
-            title={t('conn.stateTitle', {
-              state: t(`conn.state.${connState}`),
-              open: pool ? openConnectionsOf(pool) : 0,
-              sessions: pool?.sessions ?? 0,
-            })}
+            data-testid="conn-state"
+            title={
+              connState === 'error'
+                ? `${t('conn.state.error')}: ${connError ?? ''}`
+                : t('conn.stateTitle', {
+                    state: t(`conn.state.${connState}`),
+                    open: pool ? openConnectionsOf(pool) : 0,
+                    sessions: pool?.sessions ?? 0,
+                  })
+            }
           >
-            {connState === 'connected' ? (
+            {connState === 'error' ? (
+              <AlertCircle className="w-3 h-3" />
+            ) : connState === 'connected' ? (
               <Plug className="w-3 h-3 text-jb-success" />
             ) : connState === 'connecting' ? (
               <Loader2 className="w-3 h-3 motion-safe:animate-spin" />

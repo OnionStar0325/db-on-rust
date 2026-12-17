@@ -30,6 +30,7 @@ import {
   ArrowLeftRight,
 } from 'lucide-react';
 import { ContextMenu, ContextMenuState, MenuItem } from './ContextMenu';
+import { TruncatedError } from './TruncatedError';
 import { ConnState, ConnectionProfile } from '../types';
 import { useI18n } from '../i18n';
 import { dbKindFromUrl } from '../utils/dbKind';
@@ -943,7 +944,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <span>{t('tree.loading')}</span>
               </div>
             ) : colState.status === 'error' ? (
-              <div className="px-1 text-[10px] text-jb-error break-words">{colState.error}</div>
+              <TruncatedError text={colState.error} className="px-1 text-[10px] text-jb-error" />
             ) : (
               colState.columns.map((col) => (
                 <div
@@ -1231,14 +1232,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
               >
                 {live && isOpen(rootId, true) ? <ChevronDown className="w-3.5 h-3.5 shrink-0 text-jb-muted" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0 text-jb-muted" />}
               </span>
-              {/* 접속 상태를 아이콘 색으로: 연결됨 녹색, 연결 중 파랑(깜빡임), 끊김·미연결 회색 */}
+              {/* 접속 상태를 아이콘 색으로: 연결됨 녹색, 연결 중 파랑(깜빡임), 실패 빨강, 끊김·미연결 회색 */}
               <Server
                 className={`w-3.5 h-3.5 shrink-0 ${
                   rootState === 'connected'
                     ? 'text-jb-success'
                     : rootState === 'connecting'
                       ? 'text-jb-accent motion-safe:animate-pulse'
-                      : 'text-jb-muted'
+                      : rootState === 'error'
+                        ? 'text-jb-error'
+                        : 'text-jb-muted'
                 }`}
                 role="img"
                 aria-label={t(`conn.state.${rootState === 'none' ? 'disconnected' : rootState}`)}
@@ -1282,9 +1285,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </div>
                 ) : tree.status === 'error' ? (
                   <div className="px-1.5 py-1 space-y-1">
-                    <div className="flex items-start space-x-1.5 text-jb-error">
-                      <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                      <span className="break-words">{t('tree.error', { error: tree.error })}</span>
+                    <div className="flex items-center space-x-1.5 min-w-0 text-jb-error">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                      <TruncatedError text={t('tree.error', { error: tree.error })} className="flex-1" />
                     </div>
                     <button onClick={refresh} className="px-2 py-0.5 rounded border border-jb-border text-jb-muted hover:text-jb-text hover:bg-jb-hover">
                       {t('tree.retry')}
@@ -1318,7 +1321,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           {nodeBadge(schemaId)}
                         </div>
                         {isOpen(schemaId) && sch.error && (
-                          <div className="ml-6 mt-0.5 text-[10px] text-jb-error break-words">{sch.error}</div>
+                          <TruncatedError text={sch.error} className="ml-6 mt-0.5 text-[10px] text-jb-error" />
                         )}
                         {isOpen(schemaId) && !sch.error && sch.tables.length === 0 && !sch.routines?.length && !sch.synonyms?.length && !sch.sequences?.length && (
                           <div className="ml-6 mt-0.5 text-[10px] text-jb-muted">{t('tree.noObjects')}</div>

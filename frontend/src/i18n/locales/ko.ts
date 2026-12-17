@@ -130,6 +130,7 @@ export const ko = {
   'conn.state.connected': '커넥션 열림',
   'conn.state.connecting': '연결 중',
   'conn.state.disconnected': '커넥션 끊김',
+  'conn.state.error': '커넥션 실패',
   'conn.stateTitle': '{state} · 열린 연결 {open}개 (수동 커밋 세션 {sessions}개 포함). 유휴 상태여도 다음 실행 시 필요하면 다시 연결합니다.',
   'conn.disconnect': '커넥션 끊기',
   'conn.disconnectSelected': '선택한 커넥션 끊기 ({n}개)',

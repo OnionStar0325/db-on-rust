@@ -1088,7 +1088,8 @@ async fn pool_status(State(state): State<AppState>, Json(req): Json<PoolRequest>
         reused: s.as_ref().map_or(0, |s| s.reused),
         idle_timeout_secs: cfg.idle_timeout.as_secs(),
         sessions: state.tx.find_where(|u| u == req.connection_url).len(),
-        connected: s.is_some(),
+        // 첫 연결을 여는 중인 풀은 아직 접속 전 (실패하면 풀이 지워진다)
+        connected: s.as_ref().is_some_and(|s| s.opened > 0),
     })
 }
 
@@ -1100,7 +1101,7 @@ async fn pool_connected(State(state): State<AppState>) -> Json<Vec<String>> {
     let ids = profiles
         .into_iter()
         .filter(|(_, url)| {
-            let open = state.pool.stats(url).is_some();
+            let open = state.pool.stats(url).is_some_and(|s| s.opened > 0);
             open || !state.tx.find_where(|u| u == url).is_empty()
         })
         .map(|(id, _)| id)
