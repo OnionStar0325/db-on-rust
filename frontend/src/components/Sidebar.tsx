@@ -31,6 +31,8 @@ import {
 } from 'lucide-react';
 import { ContextMenu, ContextMenuState, MenuItem } from './ContextMenu';
 import { TruncatedError } from './TruncatedError';
+import { useHoverPopup } from './HoverPopup';
+import { readableTextOn } from '../utils/readableText';
 import { ConnState, ConnectionProfile } from '../types';
 import { useI18n } from '../i18n';
 import { dbKindFromUrl } from '../utils/dbKind';
@@ -39,7 +41,6 @@ import { postJson } from '../utils/api';
 import { useSettings } from '../settings';
 import { useMessage } from './MessageDialog';
 import { CursorObject, cursorObjectKey } from '../utils/cursorObject';
-import { readableTextOn } from '../utils/readableText';
 
 interface SidebarProps {
   connections: ConnectionProfile[];
@@ -270,15 +271,13 @@ const ConnectionCombobox: React.FC<ComboProps> = ({ connections: unordered, grou
           setOpen(true);
         }}
         onKeyDown={onKeyDown}
-        // 고른 접속은 그 환경 색을 배경으로 (검색 중에는 보통 입력창)
-        style={
-          !open && current
-            ? { backgroundColor: current.environment.primary_color, borderColor: current.environment.primary_color, color: readableTextOn(current.environment.primary_color) }
-            : undefined
-        }
+        aria-label={t('sidebar.activeDataSource')}
         data-testid="active-connection"
-        className="w-full bg-jb-bg border border-jb-border text-jb-text text-xs rounded px-2 py-1.5 focus:outline-none focus:border-jb-accent font-mono font-semibold truncate"
+        className={`w-full text-jb-text text-xs rounded pl-1.5 pr-5 py-1 focus:outline-none font-semibold truncate border ${
+          open ? 'bg-jb-bg border-jb-accent font-mono' : 'bg-transparent border-transparent hover:bg-jb-hover cursor-pointer'
+        }`}
       />
+      {!open && <ChevronDown className="absolute right-1 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-jb-muted pointer-events-none" />}
       {open && (
         <div
           ref={listRef}
@@ -406,6 +405,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   /* ---- 접속(루트 노드) 여러 개 선택: Ctrl/⌘+클릭 추가/제거, Shift+클릭 범위, 트리에 포커스가 있을 때 Ctrl+A 전체 */
   const message = useMessage();
   const [selConns, setSelConns] = useState<string[]>([]);
+  // Active Data Source 줄에 마우스를 올리면 환경 배지·접속 이름·URL 팝업
+  const connTip = useHoverPopup<HTMLDivElement>(420);
   const connAnchor = useRef<string | null>(null);
   // 목록에서 사라진 접속(끊김)은 선택에서 뺀다
   const rootIds = roots.map((c) => c.id).join('|');
@@ -1365,18 +1366,47 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </div>
 
-      {/* 접속 선택: 입력으로 검색 */}
-      <div className="p-2 border-b border-jb-border bg-jb-panel">
-        <label className="text-[10px] text-jb-muted font-semibold uppercase tracking-wider block mb-1">
-          {t('sidebar.activeDataSource')}
-        </label>
-        <div className="flex items-center space-x-1">
+      {/* 접속 선택 (한 줄): 왼쪽 환경 색 막대, 연결 상태 점, 이름(입력으로 검색). 편집·끊기는 마우스를 올리면 진하게.
+          막대·점·이름에 마우스를 올리면 환경 배지·접속 이름·URL 을 팝업으로 (검색 중에는 띄우지 않는다) */}
+      <div
+        ref={connTip.ref}
+        data-testid="active-connection-row"
+        className="group/active flex items-center gap-1.5 pl-2 pr-1 py-1 border-b border-jb-border bg-jb-panel border-l-[3px]"
+        style={{ borderLeftColor: conn ? conn.environment.primary_color : 'transparent' }}
+      >
+        <div
+          // 왼쪽 막대(테두리 3px)까지 마우스 영역에 넣는다
+          className="flex-1 min-w-0 flex items-center gap-1.5 self-stretch -ml-[11px] pl-[11px]"
+          onMouseEnter={(e) => {
+            // 검색 입력 중(목록 펼침)에는 띄우지 않는다
+            if (conn && !e.currentTarget.contains(document.activeElement)) connTip.show();
+          }}
+          onMouseLeave={connTip.hideSoon}
+          onFocusCapture={connTip.hide}
+        >
+          {(() => {
+            const st = connState === 'none' ? 'disconnected' : connState;
+            const dot =
+              connState === 'connected'
+                ? 'bg-jb-success'
+                : connState === 'connecting'
+                  ? 'bg-jb-accent motion-safe:animate-pulse'
+                  : connState === 'error'
+                    ? 'bg-jb-error'
+                    : 'bg-jb-muted';
+            return conn ? (
+              <span role="img" aria-label={t(`conn.state.${st}`)} data-testid="active-connection-state" className={`w-2 h-2 rounded-full shrink-0 ${dot}`} />
+            ) : null;
+          })()}
           <ConnectionCombobox connections={connections} groups={groups} current={conn} onSelect={onSelectConnection} />
+        </div>
+        <div className="flex items-center shrink-0 opacity-40 group-hover/active:opacity-100 focus-within:opacity-100 transition-opacity">
           <button
             title={t('sidebar.editDataSource')}
+            aria-label={t('sidebar.editDataSource')}
             disabled={!conn}
             onClick={() => conn && onEditConnection(conn)}
-            className="p-1.5 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded disabled:opacity-40"
+            className="p-1 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded disabled:opacity-40"
           >
             <Pencil className="w-3.5 h-3.5" />
           </button>
@@ -1386,26 +1416,32 @@ export const Sidebar: React.FC<SidebarProps> = ({
               aria-label={t('conn.disconnect')}
               disabled={!canDisconnect}
               onClick={disconnect}
-              className="p-1.5 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded disabled:opacity-40"
+              className="p-1 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded disabled:opacity-40"
             >
               <Unplug className="w-3.5 h-3.5" />
             </button>
           )}
         </div>
-
-        {conn && (
-          <div className="mt-1.5 flex items-center justify-between text-[11px] text-jb-muted">
-            <span className="flex items-center space-x-1.5 truncate">
-              <span
-                title={envLabel(conn)}
-                className="w-2 h-2 rounded-full inline-block shrink-0"
-                style={{ backgroundColor: conn.environment.primary_color }}
-              />
-              <span className="truncate">{conn.connection_url}</span>
-            </span>
-          </div>
-        )}
       </div>
+
+      {conn &&
+        connTip.render(
+          <div className="space-y-1">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span
+                className="shrink-0 px-1.5 py-px rounded-sm text-[9px] font-bold tracking-wide"
+                style={{ backgroundColor: conn.environment.primary_color, color: readableTextOn(conn.environment.primary_color) }}
+              >
+                {envLabel(conn)}
+              </span>
+              <span className="font-semibold break-words min-w-0">{conn.name}</span>
+            </div>
+            <div className="font-mono text-jb-muted break-all">{conn.connection_url}</div>
+            {/* 상태 점의 뜻 (점에는 따로 툴팁을 두지 않는다) */}
+            <div className="text-jb-muted">{t(`conn.state.${connState === 'none' ? 'disconnected' : connState}`)}</div>
+          </div>,
+          'active-connection-tip',
+        )}
 
       {/* 오브젝트 트리 검색 (이름 부분 일치) */}
       {conn && (
