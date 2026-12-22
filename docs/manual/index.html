@@ -97,6 +97,9 @@
   table.icons th:nth-child(1), table.icons td:nth-child(1) { width: 64px; text-align: center; white-space: nowrap; }
   table.icons th:nth-child(2) { width: 24%; }
   table.icons th:nth-child(3) { width: 22%; }
+  table.plan-icons th:nth-child(2) { width: 22%; }
+  table.plan-icons th:nth-child(3) { width: auto; }
+  table.plan-db td:first-child { white-space: nowrap; }
   caption { caption-side: top; text-align: left; color: var(--muted); font-size: 13px; padding: 0 0 6px; }
   .callouts { position: relative; }
   .callouts .co {
@@ -219,6 +222,7 @@
     <li><a href="#editor">5. SQL 에디터</a>
       <ol>
         <li><a href="#run">실행·스크립트·Explain·취소</a></li>
+        <li><a href="#plan-tree">실행 계획 트리</a></li>
         <li><a href="#complete">자동 완성과 검사</a></li>
         <li><a href="#editing">편집·글꼴·하이라이트</a></li>
         <li><a href="#vars">변수 바인딩</a></li>
@@ -605,7 +609,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
     <tr><td>실행</td><td><kbd>Ctrl+Enter</kbd></td><td>선택 영역, 없으면 커서가 있는 문장을 실행합니다. 결과는 보고 있는 결과 그리드에 들어갑니다.</td></tr>
     <tr><td>새 결과 그리드에 실행</td><td><kbd>Ctrl+\</kbd></td><td>보고 있는 결과를 남기고 새 결과 그리드(Result N)에 실행합니다. <a href="#grid-multi">여러 결과 그리드</a>를 보세요.</td></tr>
     <tr><td>스크립트 실행</td><td><kbd>Ctrl+Shift+F10</kbd></td><td>전체(또는 선택 영역)를 문장으로 나눠 차례로 실행합니다. 오류 시 멈출지는 설정에서 고릅니다.</td></tr>
-    <tr id="explain"><td>Explain</td><td><kbd>Ctrl+Alt+Shift+E</kbd></td><td>커서 위치(또는 선택 영역) SQL의 실행 계획을 조회합니다. 결과 그리드는 컬럼 너비를 실행 계획 내용에 맞춰 넓히고, 계획의 들여쓰기를 그대로 보여 줍니다.<a class="since" href="#v0.2.0-rc.16" title="v0.2.0-rc.16에서 바뀐 내용 (버전 기록)">v0.2.0-rc.16</a></td></tr>
+    <tr id="explain"><td>Explain</td><td><kbd>Ctrl+Alt+Shift+E</kbd></td><td>커서 위치(또는 선택 영역) SQL의 실행 계획을 조회합니다. 결과는 <a href="#plan-tree">실행 계획 트리</a>와 원본 출력으로 봅니다. 원본 출력 그리드는 컬럼 너비를 실행 계획 내용에 맞춰 넓히고, 계획의 들여쓰기를 그대로 보여 줍니다.<a class="since" href="#v0.2.0-rc.16" title="v0.2.0-rc.16에서 바뀐 내용 (버전 기록)">v0.2.0-rc.16</a></td></tr>
     <tr><td>취소</td><td><kbd>Ctrl+F2</kbd></td><td>DB에서 실행 중인 문장을 멈춥니다 (PostgreSQL·MySQL·Oracle·SQLite는 DB 취소, SQL Server는 커넥션을 버리고 다시 엽니다).</td></tr>
     <tr><td>포맷팅</td><td><kbd>Ctrl+Alt+L</kbd></td><td>선택 영역만 또는 전체. 방식은 설정에서 고릅니다.</td></tr>
   </tbody>
@@ -616,14 +620,70 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
   <figcaption>그림 5-1. 실행 오류. 스키마 검사가 잘못된 컬럼명에 물결선을 긋고, 실행 오류는 에디터 아래에 남습니다.</figcaption>
 </figure>
 
+<h3 id="plan-tree">실행 계획 트리<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></h3>
+<p>Explain 결과에는 결과 그리드 위에 <b>플랜 트리</b>와 <b>원본 출력</b> 탭이 나옵니다. 플랜 트리는 DB가 돌려준 실행 계획을 연산 단위의 트리로 정리하고, 원본 출력은 DB가 돌려준 행을 그대로 보여 줍니다. 처음에는 플랜 트리가 열리고 모든 단계가 펼쳐져 있습니다. 내보내기는 원본 출력의 행을 저장합니다. 출력 모양을 알아볼 수 없으면 탭 없이 원본 출력만 보여 줍니다.</p>
+<ul>
+  <li><b>한 줄</b>: 연산 종류 아이콘, 연산 이름, 대상 오브젝트(테이블·인덱스), 비용·행 수 같은 지표를 보여 줍니다. 노드를 펼치면 조건(<code>Filter</code>, <code>Index Cond</code>, Oracle의 <code>access</code>·<code>filter</code> 등)이 자식 노드보다 먼저 나옵니다. Planning Time, Plan hash value, Note 같은 정보는 트리 아래에 모읍니다.</li>
+  <li><b>열고 접기</b>: 노드 왼쪽 화살표를 누르거나 노드를 더블클릭합니다. 위쪽 막대의 <b>모두 펼치기</b>·<b>모두 접기</b> 버튼과 <b>레벨</b> 버튼(1, 2, 3…)으로 그 단계까지 한 번에 펼칩니다. 루트가 1단계입니다.</li>
+  <li><b>키보드</b>: <kbd>↑</kbd>/<kbd>↓</kbd> 이동, <kbd>→</kbd> 펼치기(펼쳐져 있으면 첫 자식으로), <kbd>←</kbd> 접기(접혀 있으면 부모로), <kbd>Home</kbd>/<kbd>End</kbd> 처음·끝, <kbd>Enter</kbd>/<kbd>Space</kbd> 펼치기·접기.</li>
+</ul>
+<div class="table-wrap"><table class="plan-db">
+  <caption>표 5-2. DB별 실행 계획 해석</caption>
+  <thead><tr><th>DB</th><th>Explain이 실행하는 문장</th><th>트리를 만드는 방법</th></tr></thead>
+  <tbody>
+    <tr><td>PostgreSQL</td><td><code>EXPLAIN</code></td><td><code>-&gt;</code>의 들여쓰기가 단계입니다. 직접 <code>EXPLAIN ANALYZE</code>를 실행하면 실제 시간·행 수(<code>actual …</code>)도 지표로 보여 줍니다.</td></tr>
+    <tr><td>MySQL·MariaDB</td><td><code>EXPLAIN</code></td><td>서버가 돌려준 형식을 따릅니다. 트리 형식은 <code>-&gt;</code>의 들여쓰기가 단계이고, 표 형식은 <code>id</code>별로 묶어 <code>type</code>(ALL이면 전체 스캔)·<code>key</code>·<code>rows</code>를 지표로, <code>Extra</code>를 조건 줄로 보여 줍니다.</td></tr>
+    <tr><td>Oracle</td><td><code>EXPLAIN PLAN FOR …</code> 뒤 <code>DBMS_XPLAN.DISPLAY</code></td><td>Operation 칸의 들여쓰기가 단계입니다. Predicate Information의 조건은 그 연산 아래로 옮깁니다.</td></tr>
+    <tr><td>SQLite</td><td><code>EXPLAIN QUERY PLAN</code></td><td><code>parent</code> 칸으로 부모를 찾습니다.</td></tr>
+    <tr><td>SQL Server</td><td colspan="2">Explain을 지원하지 않습니다.</td></tr>
+  </tbody>
+</table></div>
+<div class="table-wrap"><table class="icons plan-icons">
+  <caption>표 5-3. 연산 종류 아이콘</caption>
+  <thead><tr><th>아이콘</th><th>종류</th><th>해당 연산 (예)</th></tr></thead>
+  <tbody>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5V19A9 3 0 0 0 21 19V5"/><path d="M3 12A9 3 0 0 0 21 12"/></svg></td><td>문장</td><td>SELECT STATEMENT, MySQL 표 형식의 SIMPLE·PRIMARY 묶음</td></tr>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/></svg></td><td>전체 스캔</td><td>Seq Scan, TABLE ACCESS FULL, Table scan, SQLite SCAN, MySQL type ALL</td></tr>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/></svg></td><td>인덱스 스캔</td><td>Index Scan, Bitmap Index Scan, INDEX RANGE SCAN, SQLite SEARCH … USING INDEX, MySQL type ref·range</td></tr>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M21 9H3"/><path d="M21 15H3"/></svg></td><td>행 조회</td><td>TABLE ACCESS BY INDEX ROWID, Bitmap Heap Scan, MySQL Index lookup</td></tr>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 6 4-4 4 4"/><path d="M12 2v10.3a4 4 0 0 1-1.172 2.872L4 22"/><path d="m20 22-5-5"/></svg></td><td>조인</td><td>Hash Join, Merge Join, MERGE JOIN, HASH JOIN</td></tr>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg></td><td>중첩 루프</td><td>Nested Loop, NESTED LOOPS, Nested loop inner join</td></tr>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" x2="20" y1="9" y2="9"/><line x1="4" x2="20" y1="15" y2="15"/><line x1="10" x2="8" y1="3" y2="21"/><line x1="16" x2="14" y1="3" y2="21"/></svg></td><td>해시</td><td>PostgreSQL Hash (해시 조인의 해시 테이블 만들기)</td></tr>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 16 4 4 4-4"/><path d="M7 20V4"/><path d="m21 8-4-4-4 4"/><path d="M17 4v16"/></svg></td><td>정렬</td><td>Sort, SORT ORDER BY, SORT JOIN, USE TEMP B-TREE FOR ORDER BY, Using filesort</td></tr>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 7V5a1 1 0 0 0-1-1H6.5a.5.5 0 0 0-.4.8l4.5 6a2 2 0 0 1 0 2.4l-4.5 6a.5.5 0 0 0 .4.8H17a1 1 0 0 0 1-1v-2"/></svg></td><td>집계·그룹</td><td>Aggregate, HashAggregate, SORT AGGREGATE, HASH GROUP BY</td></tr>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg></td><td>필터</td><td>Filter, FILTER, Result</td></tr>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="3"/><path d="M8.12 8.12 12 12"/><path d="M20 4 8.12 15.88"/><circle cx="6" cy="18" r="3"/><path d="M14.8 14.8 20 20"/></svg></td><td>행 수 제한</td><td>Limit, COUNT STOPKEY</td></tr>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"/><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"/></svg></td><td>서브쿼리·뷰</td><td>InitPlan, SubPlan, VIEW, SCALAR SUBQUERY, Select #2</td></tr>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 18H5a3 3 0 0 1-3-3v-1"/><path d="M14 2a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2"/><path d="M20 2a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2"/><path d="m7 21 3-3-3-3"/><rect x="14" y="14" width="8" height="8" rx="2"/><rect x="2" y="2" width="8" height="8" rx="2"/></svg></td><td>집합 연산</td><td>Append, UNION-ALL, COMPOUND QUERY</td></tr>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z"/><path d="m15 5 3 3"/></svg></td><td>데이터 변경</td><td>Update, Insert, Delete, ModifyTable</td></tr>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><polyline points="3.29 7 12 12 20.71 7"/><path d="m7.5 4.27 9 5.15"/></svg></td><td>임시 결과</td><td>Materialize, CTE Scan, MATERIALIZE, &lt;derived2&gt;</td></tr>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="1"/></svg></td><td>기타 연산</td><td>위에 해당하지 않는 연산</td></tr>
+  </tbody>
+</table></div>
+<p id="plan-tree-example"><b>예제</b>: 다음 쿼리에 커서를 두고 <kbd>Ctrl+Alt+Shift+E</kbd>를 누릅니다. PostgreSQL에서는 <code>InitPlan 1</code>이 평균 금액을 먼저 구하고, <code>Bitmap Index Scan</code>으로 <code>status = 'PAID'</code>인 행을 찾은 뒤 <code>Hash Join</code>으로 고객과 붙이고 마지막에 정렬합니다 (<a class="figref" href="#fig-43-plan-tree">그림 5-2</a>). 같은 쿼리를 Oracle에서 실행하면 <code>INDEX RANGE SCAN</code> 아래에 <code>access("O"."STATUS"='PAID')</code>처럼 조건이 붙고, 트리 아래에 Plan hash value가 나옵니다 (<a class="figref" href="#fig-44-plan-tree-oracle">그림 5-3</a>).</p>
+<pre><code>SELECT o.id, c.name, o.amount
+FROM plan_orders o
+JOIN plan_customers c ON c.id = o.customer_id
+WHERE o.status = 'PAID'
+  AND o.amount &gt; (SELECT AVG(amount) FROM plan_orders)
+ORDER BY o.amount DESC;</code></pre>
+<figure id="fig-43-plan-tree">
+  <img src="img/43-plan-tree.png" alt="PostgreSQL 실행 계획 트리: Sort 아래 InitPlan 1과 Hash Join, 그 아래 Bitmap Heap Scan과 Bitmap Index Scan, Hash와 Seq Scan" width="1020" height="512">
+  <figcaption>그림 5-2. PostgreSQL 실행 계획 트리. 노드를 펼치면 Sort Key, Hash Cond 같은 조건이 자식보다 먼저 나옵니다.</figcaption>
+</figure>
+<figure id="fig-44-plan-tree-oracle">
+  <img src="img/44-plan-tree-oracle.png" alt="Oracle 실행 계획 트리: SELECT STATEMENT 아래 SORT ORDER BY, MERGE JOIN, 연산마다 Rows·Bytes·Cost 지표와 access·filter 조건" width="1020" height="512">
+  <figcaption>그림 5-3. Oracle 실행 계획 트리. Predicate Information의 조건이 해당 연산 아래에 붙습니다.</figcaption>
+</figure>
+
 <h3 id="complete">자동 완성과 검사</h3>
 <figure id="fig-04-autocomplete">
   <img src="img/04-autocomplete.png" alt="별칭 o 뒤에서 customer 컬럼을 추천하는 자동 완성" width="900" height="420">
-  <figcaption>그림 5-2. 스키마 캐시 기반 자동 완성 (별칭 <code>o.</code> 뒤 컬럼)</figcaption>
+  <figcaption>그림 5-4. 스키마 캐시 기반 자동 완성 (별칭 <code>o.</code> 뒤 컬럼)</figcaption>
 </figure>
 <ul>
   <li>입력 중이나 <kbd>Ctrl+Space</kbd>로 테이블·뷰·컬럼·스키마·함수·시퀀스·키워드를 추천합니다. 밑줄을 빼고 입력해도, 이름 중간부터 입력해도 찾습니다 (<code>tbabc</code> → <code>TB_ABC_DEF</code>, <code>abch</code> → <code>TB_SOM_ABC_HISTORY</code>). 앞부분이 맞는 이름이 먼저 나옵니다.</li>
-  <li id="complete-list"><b>추천 창 보는 법</b> (<a class="figref" href="#fig-39-autocomplete-keys">그림 5-3</a>)
+  <li id="complete-list"><b>추천 창 보는 법</b> (<a class="figref" href="#fig-39-autocomplete-keys">그림 5-5</a>)
     <ul>
       <li>줄 왼쪽 아이콘은 종류입니다: 테이블, 뷰, 컬럼, 함수, 프로시저, 시퀀스, 스키마, 키워드, Live Templates 약어.</li>
       <li>이름 오른쪽: 컬럼은 <a href="#complete-keys">키 아이콘</a>(열쇠: 기본 키, 트리: 인덱스, 옆 숫자: 인덱스 개수)을 보여 주고, 키 아이콘이 없는 컬럼은 고른 줄에 타입이 나옵니다. 시퀀스는 증가값을 보여 줍니다.</li>
@@ -653,15 +713,15 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 </ul>
 <figure id="fig-39-autocomplete-keys">
   <img src="img/39-autocomplete-keys.png" alt="별칭 o. 뒤 컬럼 추천: id에 열쇠와 트리 2, customer_id에 트리 2 아이콘. customer_id의 트리 아이콘에 마우스를 올려 인덱스 2개(이름, UNIQUE, 몇 번째 컬럼, 컬럼 목록)를 보여 주는 팝업" width="900" height="330">
-  <figcaption>그림 5-3. 컬럼 추천의 키 아이콘과 인덱스 상세. customer_id는 인덱스 두 개에 들어 있습니다.</figcaption>
+  <figcaption>그림 5-5. 컬럼 추천의 키 아이콘과 인덱스 상세. customer_id는 인덱스 두 개에 들어 있습니다.</figcaption>
 </figure>
 <figure id="fig-15-nolock">
   <img src="img/15-nolock.png" alt="NOLOCK이 없는 테이블에 경고 물결선과 메시지" width="900" height="300">
-  <figcaption>그림 5-4. NOLOCK 경고. 서브쿼리의 테이블에는 힌트가 있어 경고가 없습니다.</figcaption>
+  <figcaption>그림 5-6. NOLOCK 경고. 서브쿼리의 테이블에는 힌트가 있어 경고가 없습니다.</figcaption>
 </figure>
 <figure id="fig-33-autocomplete-sequence">
   <img src="img/33-autocomplete-sequence.png" alt="doc 입력 뒤 자동 완성: 테이블, 뷰와 함께 시퀀스 doc_order_seq를 SEQUENCE · public · INCREMENT BY 1로 표시" width="900" height="300">
-  <figcaption>그림 5-5. 시퀀스 추천. 테이블·뷰와 함께 나오고 증가값을 보여 줍니다.</figcaption>
+  <figcaption>그림 5-7. 시퀀스 추천. 테이블·뷰와 함께 나오고 증가값을 보여 줍니다.</figcaption>
 </figure>
 
 <h3 id="editing">편집·글꼴·하이라이트</h3>
@@ -677,15 +737,15 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 <h3 id="vars">변수 바인딩</h3>
 <p><code>:name</code>, <code>$name</code>, <code>$1</code>, <code>#{name}</code> 같은 변수가 있으면 실행할 때 값을 묻습니다. 값은 따옴표 없이 그대로 입력합니다. 서버가 값을 SQL 리터럴로 바꿔 넣습니다: 숫자는 숫자로, 빈 칸과 <code>null</code>은 <code>NULL</code>로, 그 밖의 값은 작은따옴표를 이스케이프한 문자열(SQL Server는 <code>N'…'</code>)로 넣으므로 값이 SQL 문법을 바꾸지 못합니다. 도구 모음의 <b>변수 바인딩</b>으로 미리 확인할 수 있습니다.</p>
 <p>에디터는 <code>:name</code>, <code>$name</code>, <code>$1</code> 변수를 <span style="color:#D5B778">금색</span>으로 칠합니다. PostgreSQL 캐스트 <code>::text</code>, Oracle의 <code>v$session</code> 같은 이름, 문자열 안의 <code>:</code>은 변수가 아닙니다.</p>
-<p id="vars-example"><b>예제</b>: 다음 쿼리를 실행(<kbd>Ctrl+Enter</kbd>)하면 변수 바인딩 창이 뜹니다. <code>status</code> 칸에 <code>PAID</code>를 입력하고 <kbd>Ctrl+Enter</kbd>를 누르면 <code>status</code>가 <code>PAID</code>인 주문만 조회합니다 (<a class="figref" href="#fig-05-variables">그림 5-6</a>). 실제로 실행하는 문장은 아래 두 번째 줄과 같습니다. <code>'PAID'</code>처럼 따옴표까지 입력하면 따옴표도 값에 들어가 일치하는 행이 없습니다.</p>
+<p id="vars-example"><b>예제</b>: 다음 쿼리를 실행(<kbd>Ctrl+Enter</kbd>)하면 변수 바인딩 창이 뜹니다. <code>status</code> 칸에 <code>PAID</code>를 입력하고 <kbd>Ctrl+Enter</kbd>를 누르면 <code>status</code>가 <code>PAID</code>인 주문만 조회합니다 (<a class="figref" href="#fig-05-variables">그림 5-8</a>). 실제로 실행하는 문장은 아래 두 번째 줄과 같습니다. <code>'PAID'</code>처럼 따옴표까지 입력하면 따옴표도 값에 들어가 일치하는 행이 없습니다.</p>
 <pre><code>SELECT id, customer, amount FROM doc_orders WHERE status = :status ORDER BY id;
 SELECT id, customer, amount FROM doc_orders WHERE status = 'PAID' ORDER BY id;</code></pre>
 <figure id="fig-05-variables">
   <img src="img/05-variables.png" alt="변수 바인딩 입력 창: status에 PAID 입력, Tab·Ctrl+Enter·Esc 안내" width="1440" height="860">
-  <figcaption>그림 5-6. 변수 바인딩. 창이 열리면 첫 입력 칸에 커서가 있습니다.</figcaption>
+  <figcaption>그림 5-8. 변수 바인딩. 창이 열리면 첫 입력 칸에 커서가 있습니다.</figcaption>
 </figure>
 <div class="table-wrap"><table>
-  <caption>표 5-2. 변수 바인딩 창의 키</caption>
+  <caption>표 5-4. 변수 바인딩 창의 키</caption>
   <thead><tr><th>키 (변수 바인딩 창)</th><th>동작</th></tr></thead>
   <tbody>
     <tr><td><kbd>Tab</kbd> / <kbd>Shift+Tab</kbd></td><td>다음 / 이전 입력 칸 (끝에서 처음으로 돌아갑니다)</td></tr>
@@ -719,22 +779,22 @@ SELECT id, customer, amount FROM doc_orders WHERE status = 'PAID' ORDER BY id;</
 <div class="grid2">
   <figure id="fig-31-alias-hover">
     <img src="img/31-alias-hover.png" alt="별칭 s에 마우스를 올려 인라인 뷰 서브쿼리를 보여 주는 팝업" width="900" height="380">
-    <figcaption>그림 5-7. 인라인 뷰 별칭 <code>s</code>에 마우스를 올린 모습</figcaption>
+    <figcaption>그림 5-9. 인라인 뷰 별칭 <code>s</code>에 마우스를 올린 모습</figcaption>
   </figure>
   <figure id="fig-32-quick-definition">
     <img src="img/32-quick-definition.png" alt="doc_orders에서 Ctrl+Q: 테이블 코멘트, CREATE TABLE public.doc_orders 정의, 인덱스 3개, 컬럼 코멘트 5개를 보여 주는 정의 보기 창" width="980" height="590">
-    <figcaption>그림 5-8. 테이블에서 <kbd>Ctrl+Q</kbd>. 테이블·컬럼 코멘트와 인덱스도 보여 줍니다. 위쪽 막대를 끌어 옮기고, 오른쪽 아래 모서리를 끌어 크기를 바꿉니다.</figcaption>
+    <figcaption>그림 5-10. 테이블에서 <kbd>Ctrl+Q</kbd>. 테이블·컬럼 코멘트와 인덱스도 보여 줍니다. 위쪽 막대를 끌어 옮기고, 오른쪽 아래 모서리를 끌어 크기를 바꿉니다.</figcaption>
   </figure>
 </div>
 <figure id="fig-32b-quick-definition-view">
   <img src="img/32b-quick-definition-view.png" alt="doc_order_summary에서 Ctrl+Q: CREATE OR REPLACE VIEW 정의 팝업" width="900" height="380">
-  <figcaption>그림 5-9. 뷰에서 <kbd>Ctrl+Q</kbd>. DB에서 읽은 뷰 정의를 보여 줍니다.</figcaption>
+  <figcaption>그림 5-11. 뷰에서 <kbd>Ctrl+Q</kbd>. DB에서 읽은 뷰 정의를 보여 줍니다.</figcaption>
 </figure>
 
 <h3 id="table-definition">테이블 정의 탭<a class="since" href="#v0.2.0-rc.7" title="v0.2.0-rc.7에서 바뀐 내용 (버전 기록)">v0.2.0-rc.7</a></h3>
 <p>테이블(또는 뷰)의 정의를 하위 탭으로 나눠 보여 주는 에디터 탭입니다. 에디터에서 테이블 이름을 <a href="#table-def-click">Ctrl+클릭</a>하거나, 사이드바에서 테이블을 우클릭 &gt; <a href="#tree-table-def"><b>테이블 정의 열기</b></a>로 엽니다. 탭 이름은 테이블 이름이고, 같은 데이터 소스의 같은 테이블은 탭 하나로 엽니다 (이미 있으면 그 탭으로 가서 다시 읽습니다).</p>
 <div class="table-wrap"><table>
-  <caption>표 5-3. 테이블 정의 탭의 하위 탭</caption>
+  <caption>표 5-5. 테이블 정의 탭의 하위 탭</caption>
   <thead><tr><th>하위 탭</th><th>내용</th></tr></thead>
   <tbody>
     <tr><td>컬럼</td><td>순서, 이름, 타입, NULL 허용, 기본값(SQL Server의 IDENTITY, MySQL의 auto_increment 포함), PK 안의 순서(열쇠 아이콘), 그 컬럼과 연계된 트리거, 코멘트</td></tr>
@@ -756,14 +816,14 @@ SELECT id, customer, amount FROM doc_orders WHERE status = 'PAID' ORDER BY id;</
 </ul>
 <figure id="fig-37-table-definition">
   <img src="img/37-table-definition.png" alt="doc_orders 테이블 정의 탭: 트리거 하위 탭에서 트리거 목록, 연계 컬럼, 선택한 트리거 정의" width="1440" height="860">
-  <figcaption>그림 5-10. 테이블 정의 탭의 트리거 하위 탭. 행을 누르면 아래에 정의가 나옵니다.</figcaption>
+  <figcaption>그림 5-12. 테이블 정의 탭의 트리거 하위 탭. 행을 누르면 아래에 정의가 나옵니다.</figcaption>
 </figure>
 
 <h3 id="tx">트랜잭션 (자동/수동 커밋)</h3>
 <p>도구 모음 오른쪽의 <b>Tx</b>를 눌러 탭의 모드를 바꿉니다. 수동 커밋 탭은 커넥션 풀과 별개인 전용 커넥션 하나를 쓰고, 변경이 있으면 탭에 <b>TX</b>, 도구 모음에 <b>● 커밋 대기</b>가 표시됩니다. <b>커밋</b>/<b>롤백</b> 버튼으로 끝냅니다.</p>
 <figure id="fig-13-manual-commit">
   <img src="img/13-manual-commit.png" alt="수동 커밋 탭: 커밋/롤백 버튼과 커밋 대기 표시" width="1190" height="140">
-  <figcaption>그림 5-11. 수동 커밋 모드에서 UPDATE를 실행한 뒤</figcaption>
+  <figcaption>그림 5-13. 수동 커밋 모드에서 UPDATE를 실행한 뒤</figcaption>
 </figure>
 <ul>
   <li>커밋하지 않은 변경이 있는 탭을 닫거나 데이터 소스를 바꾸면 롤백할지 묻습니다.</li>
@@ -783,7 +843,7 @@ SELECT id, customer, amount FROM doc_orders WHERE status = 'PAID' ORDER BY id;</
 <h3 id="split">에디터 분할</h3>
 <figure id="fig-16-split">
   <img src="img/16-split.png" alt="에디터 세 열 분할, 오른쪽 열은 다시 위아래로 분할" width="1440" height="860">
-  <figcaption>그림 5-12. 에디터 분할. 결과 그리드는 하나이고 포커스 창의 탭 결과를 보여 줍니다.</figcaption>
+  <figcaption>그림 5-14. 에디터 분할. 결과 그리드는 하나이고 포커스 창의 탭 결과를 보여 줍니다.</figcaption>
 </figure>
 <ul>
   <li>탭 우클릭 &gt; <b>오른쪽으로 분할</b> / <b>아래로 분할</b>: 그 탭을 새 창으로 옮깁니다. 원래 창에 그 탭 하나뿐이었다면 빈 콘솔 탭이 남습니다. 몇 개든 나눌 수 있고 경계선을 끌어 크기를 바꿉니다.</li>
@@ -795,11 +855,11 @@ SELECT id, customer, amount FROM doc_orders WHERE status = 'PAID' ORDER BY id;</
 <div class="grid2">
   <figure id="fig-17-tab-switcher">
     <img src="img/17-tab-switcher.png" alt="Ctrl+E 탭 전환 목록" width="1440" height="860">
-    <figcaption>그림 5-13. 탭 전환 (<kbd>Ctrl+E</kbd>)</figcaption>
+    <figcaption>그림 5-15. 탭 전환 (<kbd>Ctrl+E</kbd>)</figcaption>
   </figure>
   <figure id="fig-18-conn-switcher">
     <img src="img/18-conn-switcher.png" alt="Ctrl+Shift+E 데이터 소스 전환 목록" width="1440" height="860">
-    <figcaption>그림 5-14. 데이터 소스 전환 (<kbd>Ctrl+Shift+E</kbd>)</figcaption>
+    <figcaption>그림 5-16. 데이터 소스 전환 (<kbd>Ctrl+Shift+E</kbd>)</figcaption>
   </figure>
 </div>
 <ul>
@@ -838,10 +898,10 @@ FROM doc_orders
 WHERE status IN ('PAID', 'SHIPPED')
 ORDER BY id;</code></pre>
 </div>
-<p>첫 줄은 주석만 다르므로 회색으로, 넷째 줄은 조건이 바뀌었으므로 파란색으로 표시합니다 (<a class="figref" href="#fig-41-query-compare">그림 5-15</a>). 제목 줄에 <b>차이 2개</b>가 나오고, <kbd>F7</kbd>로 첫 차이에서 둘째 차이로 옮깁니다. 넷째 줄에서 <kbd>Alt+←</kbd>를 누르면 왼쪽 쿼리의 조건도 <code>IN ('PAID', 'SHIPPED')</code>로 바뀌고, <b>에디터에 적용</b>을 누르면 에디터의 선택 영역이 왼쪽 내용으로 바뀝니다. 붙어 있는 줄들이 함께 바뀌면 차이 하나로 셉니다.</p>
+<p>첫 줄은 주석만 다르므로 회색으로, 넷째 줄은 조건이 바뀌었으므로 파란색으로 표시합니다 (<a class="figref" href="#fig-41-query-compare">그림 5-17</a>). 제목 줄에 <b>차이 2개</b>가 나오고, <kbd>F7</kbd>로 첫 차이에서 둘째 차이로 옮깁니다. 넷째 줄에서 <kbd>Alt+←</kbd>를 누르면 왼쪽 쿼리의 조건도 <code>IN ('PAID', 'SHIPPED')</code>로 바뀌고, <b>에디터에 적용</b>을 누르면 에디터의 선택 영역이 왼쪽 내용으로 바뀝니다. 붙어 있는 줄들이 함께 바뀌면 차이 하나로 셉니다.</p>
 <figure id="fig-41-query-compare">
   <img src="img/41-query-compare.png" alt="쿼리 비교 창: 주석만 다른 첫 줄은 회색, WHERE 조건이 바뀐 넷째 줄은 파란색으로 강조, 제목 줄에 차이 2개" width="1440" height="860">
-  <figcaption>그림 5-15. 쿼리 비교. 주석만 다른 첫 줄은 회색, 조건이 바뀐 넷째 줄은 파란색입니다.</figcaption>
+  <figcaption>그림 5-17. 쿼리 비교. 주석만 다른 첫 줄은 회색, 조건이 바뀐 넷째 줄은 파란색입니다.</figcaption>
 </figure>
 
 <!-- ============================================================ 6 -->
@@ -1224,6 +1284,9 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
   <li><a href="#conn-session">커넥션과 세션</a> 소절과 <a href="#icons">도구 모음 아이콘</a> 표를 넣었습니다. 그림 1에 영역 번호를 붙였습니다.</li>
   <li>그림과 표 번호를 장별로 바꿨습니다 (예: 그림 6-3, 표 5-1).</li>
   <li><a href="#settings">11. 설정</a>을 설정 창의 탭 순서대로 나누고, 터미널 탭 그림을 넣었습니다.</li>
+  <li>Explain 결과를 <a href="#plan-tree">실행 계획 트리</a>로 봅니다: 단계별로 열고 접고, 연산 종류마다 아이콘을 붙입니다. 원본 출력 탭에는 DB가 돌려준 행이 그대로 나옵니다.</li>
+  <li>에디터 탭마다 실행 취소/다시 실행 기록이 따로 남습니다. 다른 탭에서 한 편집이 되돌려지지 않습니다.</li>
+  <li>키를 저장하지 않은 암호화 SQLite는 키를 입력한 뒤에 오브젝트 트리를 읽습니다. 입력 전에 트리가 오류로 표시되던 문제를 고쳤습니다.</li>
 </ul>
 <h3 id="v0.2.0-rc.21" class="ver-entry">v0.2.0-rc.21<span class="meta">2026-12-17</span></h3>
 <ul>

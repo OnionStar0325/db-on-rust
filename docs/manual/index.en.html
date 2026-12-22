@@ -96,6 +96,9 @@
   table.icons th:nth-child(1), table.icons td:nth-child(1) { width: 64px; text-align: center; white-space: nowrap; }
   table.icons th:nth-child(2) { width: 24%; }
   table.icons th:nth-child(3) { width: 22%; }
+  table.plan-icons th:nth-child(2) { width: 22%; }
+  table.plan-icons th:nth-child(3) { width: auto; }
+  table.plan-db td:first-child { white-space: nowrap; }
   caption { caption-side: top; text-align: left; color: var(--muted); font-size: 13px; padding: 0 0 6px; }
   .callouts { position: relative; }
   .callouts .co {
@@ -218,6 +221,7 @@
     <li><a href="#editor">5. SQL editor</a>
       <ol>
         <li><a href="#run">Run, script, Explain, cancel</a></li>
+        <li><a href="#plan-tree">Execution plan tree</a></li>
         <li><a href="#complete">Auto-completion and checks</a></li>
         <li><a href="#editing">Editing, fonts, highlighting</a></li>
         <li><a href="#vars">Variable binding</a></li>
@@ -605,7 +609,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
     <tr><td>Run</td><td><kbd>Ctrl+Enter</kbd></td><td>Runs the selection, or the statement at the cursor if nothing is selected. The result goes to the result grid you are viewing.</td></tr>
     <tr><td>Run in a new result grid</td><td><kbd>Ctrl+\</kbd></td><td>Keeps the result you are viewing and runs into a new result grid (Result N). See <a href="#grid-multi">Multiple result grids</a>.</td></tr>
     <tr><td>Run script</td><td><kbd>Ctrl+Shift+F10</kbd></td><td>Splits the whole text (or the selection) into statements and runs them one after another. Whether to stop at an error is set in Settings.</td></tr>
-    <tr id="explain"><td>Explain</td><td><kbd>Ctrl+Alt+Shift+E</kbd></td><td>Shows the execution plan of the SQL at the cursor (or of the selection). The result grid widens its columns to fit the plan and keeps the plan's indentation.<a class="since" href="#v0.2.0-rc.16" title="Changed in v0.2.0-rc.16 (version history)">v0.2.0-rc.16</a></td></tr>
+    <tr id="explain"><td>Explain</td><td><kbd>Ctrl+Alt+Shift+E</kbd></td><td>Shows the execution plan of the SQL at the cursor (or of the selection). View the result as an <a href="#plan-tree">execution plan tree</a> or as raw output. The raw output grid widens its columns to fit the plan and keeps the plan's indentation.<a class="since" href="#v0.2.0-rc.16" title="Changed in v0.2.0-rc.16 (version history)">v0.2.0-rc.16</a></td></tr>
     <tr><td>Cancel</td><td><kbd>Ctrl+F2</kbd></td><td>Stops the statement running in the database (PostgreSQL, MySQL, Oracle and SQLite cancel it in the database; for SQL Server the connection is dropped and reopened).</td></tr>
     <tr><td>Format</td><td><kbd>Ctrl+Alt+L</kbd></td><td>Formats the selection, or everything. The formatting style is set in Settings.</td></tr>
   </tbody>
@@ -616,14 +620,70 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
   <figcaption>Figure 5-1. A query error. The schema check underlines the wrong column name, and the error stays below the editor.</figcaption>
 </figure>
 
+<h3 id="plan-tree">Execution plan tree<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></h3>
+<p>An Explain result shows two tabs above the result grid: <b>Plan Tree</b> and <b>Raw Output</b>. Plan Tree turns the plan the database returned into a tree of operations; Raw Output shows the rows exactly as the database returned them. Plan Tree opens first, with every level expanded. Export saves the Raw Output rows. If the output is in a shape the app does not recognize, only Raw Output is shown, without the tabs.</p>
+<ul>
+  <li><b>Each line</b> shows the operation type icon, the operation name, the target object (table or index), and metrics such as cost and rows. When you expand a node, its conditions (<code>Filter</code>, <code>Index Cond</code>, Oracle <code>access</code> and <code>filter</code>, and so on) come before its child nodes. Planning Time, Plan hash value and Note lines are collected below the tree.</li>
+  <li><b>Expand and collapse</b>: click the arrow left of a node, or double-click the node. The <b>Expand all</b> and <b>Collapse all</b> buttons and the <b>Level</b> buttons (1, 2, 3 …) in the bar above expand the tree down to that level at once. The root is level 1.</li>
+  <li><b>Keyboard</b>: <kbd>↑</kbd>/<kbd>↓</kbd> move, <kbd>→</kbd> expands (or moves to the first child when expanded), <kbd>←</kbd> collapses (or moves to the parent when collapsed), <kbd>Home</kbd>/<kbd>End</kbd> go to the first and last line, <kbd>Enter</kbd>/<kbd>Space</kbd> toggle.</li>
+</ul>
+<div class="table-wrap"><table class="plan-db">
+  <caption>Table 5-2. How each database's plan is read</caption>
+  <thead><tr><th>Database</th><th>Statement Explain runs</th><th>How the tree is built</th></tr></thead>
+  <tbody>
+    <tr><td>PostgreSQL</td><td><code>EXPLAIN</code></td><td>The indent of <code>-&gt;</code> is the level. If you run <code>EXPLAIN ANALYZE</code> yourself, the actual time and rows (<code>actual …</code>) also show as metrics.</td></tr>
+    <tr><td>MySQL, MariaDB</td><td><code>EXPLAIN</code></td><td>Follows the format the server returns. In tree format the indent of <code>-&gt;</code> is the level; in table format rows are grouped by <code>id</code>, with <code>type</code> (ALL is a full scan), <code>key</code> and <code>rows</code> as metrics and <code>Extra</code> as condition lines.</td></tr>
+    <tr><td>Oracle</td><td><code>EXPLAIN PLAN FOR …</code>, then <code>DBMS_XPLAN.DISPLAY</code></td><td>The indent of the Operation column is the level. Conditions from Predicate Information move under their operation.</td></tr>
+    <tr><td>SQLite</td><td><code>EXPLAIN QUERY PLAN</code></td><td>The <code>parent</code> column gives each node's parent.</td></tr>
+    <tr><td>SQL Server</td><td colspan="2">Explain is not supported.</td></tr>
+  </tbody>
+</table></div>
+<div class="table-wrap"><table class="icons plan-icons">
+  <caption>Table 5-3. Operation type icons</caption>
+  <thead><tr><th>Icon</th><th>Type</th><th>Operations (examples)</th></tr></thead>
+  <tbody>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5V19A9 3 0 0 0 21 19V5"/><path d="M3 12A9 3 0 0 0 21 12"/></svg></td><td>Statement</td><td>SELECT STATEMENT; the SIMPLE or PRIMARY group of a MySQL table plan</td></tr>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/></svg></td><td>Full scan</td><td>Seq Scan, TABLE ACCESS FULL, Table scan, SQLite SCAN, MySQL type ALL</td></tr>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/></svg></td><td>Index scan</td><td>Index Scan, Bitmap Index Scan, INDEX RANGE SCAN, SQLite SEARCH … USING INDEX, MySQL type ref or range</td></tr>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M21 9H3"/><path d="M21 15H3"/></svg></td><td>Row lookup</td><td>TABLE ACCESS BY INDEX ROWID, Bitmap Heap Scan, MySQL Index lookup</td></tr>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 6 4-4 4 4"/><path d="M12 2v10.3a4 4 0 0 1-1.172 2.872L4 22"/><path d="m20 22-5-5"/></svg></td><td>Join</td><td>Hash Join, Merge Join, MERGE JOIN, HASH JOIN</td></tr>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg></td><td>Nested loop</td><td>Nested Loop, NESTED LOOPS, Nested loop inner join</td></tr>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" x2="20" y1="9" y2="9"/><line x1="4" x2="20" y1="15" y2="15"/><line x1="10" x2="8" y1="3" y2="21"/><line x1="16" x2="14" y1="3" y2="21"/></svg></td><td>Hash</td><td>PostgreSQL Hash (builds the hash table of a hash join)</td></tr>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 16 4 4 4-4"/><path d="M7 20V4"/><path d="m21 8-4-4-4 4"/><path d="M17 4v16"/></svg></td><td>Sort</td><td>Sort, SORT ORDER BY, SORT JOIN, USE TEMP B-TREE FOR ORDER BY, Using filesort</td></tr>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 7V5a1 1 0 0 0-1-1H6.5a.5.5 0 0 0-.4.8l4.5 6a2 2 0 0 1 0 2.4l-4.5 6a.5.5 0 0 0 .4.8H17a1 1 0 0 0 1-1v-2"/></svg></td><td>Aggregate or group</td><td>Aggregate, HashAggregate, SORT AGGREGATE, HASH GROUP BY</td></tr>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg></td><td>Filter</td><td>Filter, FILTER, Result</td></tr>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="3"/><path d="M8.12 8.12 12 12"/><path d="M20 4 8.12 15.88"/><circle cx="6" cy="18" r="3"/><path d="M14.8 14.8 20 20"/></svg></td><td>Row limit</td><td>Limit, COUNT STOPKEY</td></tr>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"/><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"/></svg></td><td>Subquery or view</td><td>InitPlan, SubPlan, VIEW, SCALAR SUBQUERY, Select #2</td></tr>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 18H5a3 3 0 0 1-3-3v-1"/><path d="M14 2a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2"/><path d="M20 2a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2"/><path d="m7 21 3-3-3-3"/><rect x="14" y="14" width="8" height="8" rx="2"/><rect x="2" y="2" width="8" height="8" rx="2"/></svg></td><td>Set operation</td><td>Append, UNION-ALL, COMPOUND QUERY</td></tr>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z"/><path d="m15 5 3 3"/></svg></td><td>Data change</td><td>Update, Insert, Delete, ModifyTable</td></tr>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><polyline points="3.29 7 12 12 20.71 7"/><path d="m7.5 4.27 9 5.15"/></svg></td><td>Temporary result</td><td>Materialize, CTE Scan, MATERIALIZE, &lt;derived2&gt;</td></tr>
+    <tr><td><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="1"/></svg></td><td>Other operation</td><td>Any other operation</td></tr>
+  </tbody>
+</table></div>
+<p id="plan-tree-example"><b>Example</b>: put the cursor in the following query and press <kbd>Ctrl+Alt+Shift+E</kbd>. On PostgreSQL, <code>InitPlan 1</code> computes the average amount first, <code>Bitmap Index Scan</code> finds the rows where <code>status = 'PAID'</code>, <code>Hash Join</code> joins them to the customers, and a sort runs last (<a class="figref" href="#fig-43-plan-tree">Figure 5-2</a>). Run on Oracle, the same query puts conditions such as <code>access("O"."STATUS"='PAID')</code> under <code>INDEX RANGE SCAN</code>, and the Plan hash value appears below the tree (<a class="figref" href="#fig-44-plan-tree-oracle">Figure 5-3</a>).</p>
+<pre><code>SELECT o.id, c.name, o.amount
+FROM plan_orders o
+JOIN plan_customers c ON c.id = o.customer_id
+WHERE o.status = 'PAID'
+  AND o.amount &gt; (SELECT AVG(amount) FROM plan_orders)
+ORDER BY o.amount DESC;</code></pre>
+<figure id="fig-43-plan-tree">
+  <img src="img/43-plan-tree.png" alt="PostgreSQL plan tree: Sort with InitPlan 1 and Hash Join below it, then Bitmap Heap Scan and Bitmap Index Scan, Hash and Seq Scan" width="1020" height="512">
+  <figcaption>Figure 5-2. A PostgreSQL plan tree. Expanding a node shows conditions such as Sort Key and Hash Cond before its children.</figcaption>
+</figure>
+<figure id="fig-44-plan-tree-oracle">
+  <img src="img/44-plan-tree-oracle.png" alt="Oracle plan tree: SELECT STATEMENT, SORT ORDER BY and MERGE JOIN, with Rows, Bytes and Cost metrics and access and filter conditions" width="1020" height="512">
+  <figcaption>Figure 5-3. An Oracle plan tree. Conditions from Predicate Information appear under their operation.</figcaption>
+</figure>
+
 <h3 id="complete">Auto-completion and checks</h3>
 <figure id="fig-04-autocomplete">
   <img src="img/04-autocomplete.png" alt="Auto-completion suggesting the customer column after the alias o" width="900" height="420">
-  <figcaption>Figure 5-2. Auto-completion from the schema cache (columns after the alias <code>o.</code>)</figcaption>
+  <figcaption>Figure 5-4. Auto-completion from the schema cache (columns after the alias <code>o.</code>)</figcaption>
 </figure>
 <ul>
   <li>While you type, or with <kbd>Ctrl+Space</kbd>, the editor suggests tables, views, columns, schemas, functions, sequences and keywords. Names are found even if you leave out the underscores or start typing from the middle of the name (<code>tbabc</code> → <code>TB_ABC_DEF</code>, <code>abch</code> → <code>TB_SOM_ABC_HISTORY</code>). Names that match from the beginning come first.</li>
-  <li id="complete-list"><b>Reading the suggestion list</b> (<a class="figref" href="#fig-39-autocomplete-keys">Figure 5-3</a>)
+  <li id="complete-list"><b>Reading the suggestion list</b> (<a class="figref" href="#fig-39-autocomplete-keys">Figure 5-5</a>)
     <ul>
       <li>The icon at the left of a row is the kind: table, view, column, function, procedure, sequence, schema, keyword, or Live Templates abbreviation.</li>
       <li>To the right of the name, columns show <a href="#complete-keys">key icons</a> (key: primary key, tree: index, number next to it: how many indexes); a column without key icons shows its type on the selected row. Sequences show the increment.</li>
@@ -653,15 +713,15 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 </ul>
 <figure id="fig-39-autocomplete-keys">
   <img src="img/39-autocomplete-keys.png" alt="Column suggestions after alias o.: id has a key and a tree with 2, customer_id has a tree with 2. Hovering over the tree icon of customer_id shows a popup with two indexes (name, UNIQUE, column position, column list)" width="900" height="330">
-  <figcaption>Figure 5-3. Key icons in column suggestions and index details. customer_id is in two indexes.</figcaption>
+  <figcaption>Figure 5-5. Key icons in column suggestions and index details. customer_id is in two indexes.</figcaption>
 </figure>
 <figure id="fig-15-nolock">
   <img src="img/15-nolock.png" alt="Warning underline and message on a table without NOLOCK" width="900" height="300">
-  <figcaption>Figure 5-4. NOLOCK warning. The table in the subquery has the hint, so it has no warning.</figcaption>
+  <figcaption>Figure 5-6. NOLOCK warning. The table in the subquery has the hint, so it has no warning.</figcaption>
 </figure>
 <figure id="fig-33-autocomplete-sequence">
   <img src="img/33-autocomplete-sequence.png" alt="Auto-completion after typing doc: the sequence doc_order_seq shown as SEQUENCE · public · INCREMENT BY 1 along with tables and views" width="900" height="300">
-  <figcaption>Figure 5-5. Sequence suggestions. They appear with tables and views and show the increment.</figcaption>
+  <figcaption>Figure 5-7. Sequence suggestions. They appear with tables and views and show the increment.</figcaption>
 </figure>
 
 <h3 id="editing">Editing, fonts, highlighting</h3>
@@ -677,15 +737,15 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 <h3 id="vars">Variable binding</h3>
 <p>If the SQL contains variables such as <code>:name</code>, <code>$name</code>, <code>$1</code> or <code>#{name}</code>, you are asked for their values when it runs. Enter values as they are, without quotes. The server turns each value into an SQL literal: numbers stay numbers, an empty field or <code>null</code> becomes <code>NULL</code>, and anything else becomes a string with its single quotes escaped (<code>N'…'</code> on SQL Server), so a value cannot change the SQL syntax. You can check them in advance with <b>Variable Binding</b> on the toolbar.</p>
 <p>The editor shows <code>:name</code>, <code>$name</code> and <code>$1</code> variables in <span style="color:#D5B778">gold</span>. PostgreSQL casts such as <code>::text</code>, Oracle names such as <code>v$session</code>, and a <code>:</code> inside a string are not variables.</p>
-<p id="vars-example"><b>Example</b>: running the query below (<kbd>Ctrl+Enter</kbd>) opens the variable binding window. Enter <code>PAID</code> for <code>status</code> and press <kbd>Ctrl+Enter</kbd> to list only the orders whose <code>status</code> is <code>PAID</code> (<a class="figref" href="#fig-05-variables">Figure 5-6</a>). The statement that actually runs is the second line. If you type the quotes too (<code>'PAID'</code>), they become part of the value and no rows match.</p>
+<p id="vars-example"><b>Example</b>: running the query below (<kbd>Ctrl+Enter</kbd>) opens the variable binding window. Enter <code>PAID</code> for <code>status</code> and press <kbd>Ctrl+Enter</kbd> to list only the orders whose <code>status</code> is <code>PAID</code> (<a class="figref" href="#fig-05-variables">Figure 5-8</a>). The statement that actually runs is the second line. If you type the quotes too (<code>'PAID'</code>), they become part of the value and no rows match.</p>
 <pre><code>SELECT id, customer, amount FROM doc_orders WHERE status = :status ORDER BY id;
 SELECT id, customer, amount FROM doc_orders WHERE status = 'PAID' ORDER BY id;</code></pre>
 <figure id="fig-05-variables">
   <img src="img/05-variables.png" alt="Variable binding window: PAID entered for status, with hints for Tab, Ctrl+Enter and Esc" width="1440" height="860">
-  <figcaption>Figure 5-6. Variable binding. When the window opens, the cursor is in the first field.</figcaption>
+  <figcaption>Figure 5-8. Variable binding. When the window opens, the cursor is in the first field.</figcaption>
 </figure>
 <div class="table-wrap"><table>
-  <caption>Table 5-2. Keys in the variable binding window</caption>
+  <caption>Table 5-4. Keys in the variable binding window</caption>
   <thead><tr><th>Key (variable binding window)</th><th>Action</th></tr></thead>
   <tbody>
     <tr><td><kbd>Tab</kbd> / <kbd>Shift+Tab</kbd></td><td>Next / previous field (wraps from the last to the first)</td></tr>
@@ -719,22 +779,22 @@ SELECT id, customer, amount FROM doc_orders WHERE status = 'PAID' ORDER BY id;</
 <div class="grid2">
   <figure id="fig-31-alias-hover">
     <img src="img/31-alias-hover.png" alt="Popup showing the inline view subquery when hovering over the alias s" width="900" height="380">
-    <figcaption>Figure 5-7. Hovering over the inline view alias <code>s</code></figcaption>
+    <figcaption>Figure 5-9. Hovering over the inline view alias <code>s</code></figcaption>
   </figure>
   <figure id="fig-32-quick-definition">
     <img src="img/32-quick-definition.png" alt="Ctrl+Q on doc_orders: quick definition window with the table comment, the CREATE TABLE public.doc_orders definition, three indexes and five column comments" width="980" height="590">
-    <figcaption>Figure 5-8. <kbd>Ctrl+Q</kbd> on a table. Table and column comments and indexes are shown too. Drag the top bar to move it and the bottom-right corner to resize it.</figcaption>
+    <figcaption>Figure 5-10. <kbd>Ctrl+Q</kbd> on a table. Table and column comments and indexes are shown too. Drag the top bar to move it and the bottom-right corner to resize it.</figcaption>
   </figure>
 </div>
 <figure id="fig-32b-quick-definition-view">
   <img src="img/32b-quick-definition-view.png" alt="Ctrl+Q on doc_order_summary: popup with the CREATE OR REPLACE VIEW definition" width="900" height="380">
-  <figcaption>Figure 5-9. <kbd>Ctrl+Q</kbd> on a view. It shows the view definition read from the database.</figcaption>
+  <figcaption>Figure 5-11. <kbd>Ctrl+Q</kbd> on a view. It shows the view definition read from the database.</figcaption>
 </figure>
 
 <h3 id="table-definition">Table definition tab<a class="since" href="#v0.2.0-rc.7" title="Changed in v0.2.0-rc.7 (version history)">v0.2.0-rc.7</a></h3>
 <p>An editor tab that shows the definition of a table (or view), split into sub-tabs. Open it by <a href="#table-def-click">Ctrl+clicking</a> a table name in the editor, or by right-clicking a table in the sidebar &gt; <a href="#tree-table-def"><b>Open Table Definition</b></a>. The tab is named after the table, and each table of a connection opens in one tab only (if the tab exists, it switches to it and reloads).</p>
 <div class="table-wrap"><table>
-  <caption>Table 5-3. Sub-tabs of the table definition tab</caption>
+  <caption>Table 5-5. Sub-tabs of the table definition tab</caption>
   <thead><tr><th>Sub-tab</th><th>Contents</th></tr></thead>
   <tbody>
     <tr><td>Columns</td><td>Position, name, type, nullable, default (including SQL Server IDENTITY and MySQL auto_increment), position in the primary key (key icon), the triggers linked to the column, comment</td></tr>
@@ -756,14 +816,14 @@ SELECT id, customer, amount FROM doc_orders WHERE status = 'PAID' ORDER BY id;</
 </ul>
 <figure id="fig-37-table-definition">
   <img src="img/37-table-definition.png" alt="Table definition tab for doc_orders: the Triggers sub-tab with the trigger list, linked columns and the selected trigger definition" width="1440" height="860">
-  <figcaption>Figure 5-10. The Triggers sub-tab of the table definition tab. Click a row to see its definition below.</figcaption>
+  <figcaption>Figure 5-12. The Triggers sub-tab of the table definition tab. Click a row to see its definition below.</figcaption>
 </figure>
 
 <h3 id="tx">Transactions (auto/manual commit)</h3>
 <p>Click <b>Tx</b> on the right side of the toolbar to switch the tab's mode. A manual-commit tab uses its own dedicated connection, separate from the connection pool. When it has changes, the tab shows <b>TX</b> and the toolbar shows <b>● Pending commit</b>. Finish with the <b>Commit</b> or <b>Rollback</b> button.</p>
 <figure id="fig-13-manual-commit">
   <img src="img/13-manual-commit.png" alt="Manual-commit tab: Commit and Rollback buttons and the pending-commit indicator" width="1190" height="140">
-  <figcaption>Figure 5-11. After running an UPDATE in manual-commit mode</figcaption>
+  <figcaption>Figure 5-13. After running an UPDATE in manual-commit mode</figcaption>
 </figure>
 <ul>
   <li>If you close a tab or switch connections while there are uncommitted changes, you are asked whether to roll back.</li>
@@ -783,7 +843,7 @@ SELECT id, customer, amount FROM doc_orders WHERE status = 'PAID' ORDER BY id;</
 <h3 id="split">Split editor</h3>
 <figure id="fig-16-split">
   <img src="img/16-split.png" alt="Editor split into three columns, with the right column split again top and bottom" width="1440" height="860">
-  <figcaption>Figure 5-12. Split editor. There is one result grid; it shows the result of the tab in the focused pane.</figcaption>
+  <figcaption>Figure 5-14. Split editor. There is one result grid; it shows the result of the tab in the focused pane.</figcaption>
 </figure>
 <ul>
   <li>Right-click a tab &gt; <b>Split right</b> / <b>Split down</b>: moves the tab into a new pane. If it was the only tab in its pane, an empty console tab is left behind. You can split as often as you like and drag the borders to resize the panes.</li>
@@ -795,11 +855,11 @@ SELECT id, customer, amount FROM doc_orders WHERE status = 'PAID' ORDER BY id;</
 <div class="grid2">
   <figure id="fig-17-tab-switcher">
     <img src="img/17-tab-switcher.png" alt="Tab switcher list opened with Ctrl+E" width="1440" height="860">
-    <figcaption>Figure 5-13. Tab switcher (<kbd>Ctrl+E</kbd>)</figcaption>
+    <figcaption>Figure 5-15. Tab switcher (<kbd>Ctrl+E</kbd>)</figcaption>
   </figure>
   <figure id="fig-18-conn-switcher">
     <img src="img/18-conn-switcher.png" alt="Connection switcher list opened with Ctrl+Shift+E" width="1440" height="860">
-    <figcaption>Figure 5-14. Connection switcher (<kbd>Ctrl+Shift+E</kbd>)</figcaption>
+    <figcaption>Figure 5-16. Connection switcher (<kbd>Ctrl+Shift+E</kbd>)</figcaption>
   </figure>
 </div>
 <ul>
@@ -838,10 +898,10 @@ FROM doc_orders
 WHERE status IN ('PAID', 'SHIPPED')
 ORDER BY id;</code></pre>
 </div>
-<p>The first line differs only in a comment, so it is grey; the fourth line has a different condition, so it is blue (<a class="figref" href="#fig-41-query-compare">Figure 5-15</a>). The title bar shows <b>2 differences</b>, and <kbd>F7</kbd> moves from the first to the second. On the fourth line, <kbd>Alt+←</kbd> changes the left query's condition to <code>IN ('PAID', 'SHIPPED')</code> too, and <b>Apply to editor</b> replaces the selection in the editor with the left side. Adjacent changed lines count as one difference.</p>
+<p>The first line differs only in a comment, so it is grey; the fourth line has a different condition, so it is blue (<a class="figref" href="#fig-41-query-compare">Figure 5-17</a>). The title bar shows <b>2 differences</b>, and <kbd>F7</kbd> moves from the first to the second. On the fourth line, <kbd>Alt+←</kbd> changes the left query's condition to <code>IN ('PAID', 'SHIPPED')</code> too, and <b>Apply to editor</b> replaces the selection in the editor with the left side. Adjacent changed lines count as one difference.</p>
 <figure id="fig-41-query-compare">
   <img src="img/41-query-compare.png" alt="Query compare window: the first line, which differs only in a comment, in grey, and the fourth line, whose WHERE condition changed, in blue; 2 differences in the title bar" width="1440" height="860">
-  <figcaption>Figure 5-15. Query compare. The first line differs only in a comment (grey); the fourth line has a different condition (blue).</figcaption>
+  <figcaption>Figure 5-17. Query compare. The first line differs only in a comment (grey); the fourth line has a different condition (blue).</figcaption>
 </figure>
 
 <!-- ============================================================ 6 -->
@@ -1224,6 +1284,9 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
   <li>Added the <a href="#conn-session">Connections and sessions</a> section and the <a href="#icons">toolbar icon</a> tables. Figure 1 has area numbers.</li>
   <li>Figures and tables are numbered per chapter (for example Figure 6-3, Table 5-1).</li>
   <li><a href="#settings">11. Settings</a> follows the tabs of the settings window and has a figure of the Terminal tab.</li>
+  <li>Explain results can be viewed as an <a href="#plan-tree">execution plan tree</a>: expand and collapse it by level, with an icon for each operation type. The Raw Output tab shows the rows the database returned.</li>
+  <li>Each editor tab keeps its own undo and redo history. Undo no longer reverts edits made in other tabs.</li>
+  <li>An encrypted SQLite data source whose key is not saved reads the object tree only after you enter the key. Before, the tree showed an error until then.</li>
 </ul>
 <h3 id="v0.2.0-rc.21" class="ver-entry">v0.2.0-rc.21<span class="meta">2026-12-17</span></h3>
 <ul>

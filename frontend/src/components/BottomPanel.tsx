@@ -16,6 +16,7 @@ import {
   PanelTop,
   History,
   SquareTerminal,
+  ListTree,
   X
 } from 'lucide-react';
 import { ConnectionProfile, DatabaseKind, QueryResult, DataValue, ConsoleEntry, RecordField, MultiDbRun, MultiView, dbTimeOf } from '../types';
@@ -29,6 +30,8 @@ import { mergeMultiRun } from '../utils/multiMerge';
 import { dbKindFromUrl } from '../utils/dbKind';
 import { isDml } from '../utils/sqlStatements';
 import { TerminalPanel } from './TerminalPanel';
+import { PlanTreeView } from './PlanTreeView';
+import { buildPlanTree } from '../utils/planTree';
 import type { ShellInfo } from '../terminal/terminalStore';
 
 // 멀티 DB 결과 그리드는 읽기 전용: 편집 관련 props 는 고정 값 (memo 가 깨지지 않도록 모듈 상수)
@@ -202,6 +205,10 @@ export const BottomPanel = React.memo(function BottomPanel({
     resultTabsRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [activeResultId, results, activeTab]);
   const [filterText, setFilterText] = useState<string>('');
+  // 실행 계획(Explain) 결과: 정제한 트리로도 본다 (알아보지 못한 출력이면 null: 원본 그리드만)
+  const planTree = useMemo(() => (data?.explain ? buildPlanTree(data, dbKind) : null), [data, dbKind]);
+  // 계획 보기 방식: 플랜 트리 / 원본 출력 (실행이 바뀌어도 마지막 선택을 유지)
+  const [planView, setPlanView] = useState<'tree' | 'raw'>('tree');
 
   const dirtyCount = pendingCount;
   // 선택 행들 (셀 영역이면 걸친 행 모두, 아니면 선택 셀의 행)
@@ -626,7 +633,32 @@ export const BottomPanel = React.memo(function BottomPanel({
           canRun={canRunSql}
         />
       ) : activeTab === 'result' ? (
-        <div className="flex-1 min-h-0 bg-jb-bg">
+        <div className="flex-1 min-h-0 bg-jb-bg flex flex-col">
+          {planTree && (
+            <div role="tablist" aria-label={t('plan.viewLabel')} className="shrink-0 flex items-center h-6 px-1 border-b border-jb-border bg-jb-panel text-[11px]">
+              {(['tree', 'raw'] as const).map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  role="tab"
+                  aria-selected={planView === v}
+                  onClick={() => setPlanView(v)}
+                  className={`flex items-center gap-1 h-full px-2 border-b-2 ${
+                    planView === v ? 'border-jb-accent text-jb-text' : 'border-transparent text-jb-muted hover:text-jb-text hover:bg-jb-hover'
+                  }`}
+                >
+                  {v === 'tree' ? <ListTree className="w-3.5 h-3.5" /> : <Table2 className="w-3.5 h-3.5" />}
+                  {t(v === 'tree' ? 'plan.tabTree' : 'plan.tabRaw')}
+                </button>
+              ))}
+            </div>
+          )}
+          {planTree && planView === 'tree' ? (
+            <div className="flex-1 min-h-0">
+              <PlanTreeView tree={planTree} />
+            </div>
+          ) : (
+          <div className="flex-1 min-h-0">
           <ResultGrid
             data={data}
             dbKind={dbKind}
@@ -664,6 +696,8 @@ export const BottomPanel = React.memo(function BottomPanel({
             initialActive={gridActive}
             onActiveCellChange={onGridActiveChange}
           />
+          </div>
+          )}
         </div>
       ) : activeTab === 'multi' && multiRun && merged ? (
         <div className="flex-1 min-h-0 flex flex-col bg-jb-bg">
