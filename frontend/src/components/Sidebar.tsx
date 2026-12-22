@@ -395,6 +395,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // 트리를 읽는 접속: 현재 접속과 DB 연결이 열려 있는 접속. 나머지는 접속해야 트리를 읽는다 (트리를 읽으면 DB 에 연결되므로)
   const isLive = (c: ConnectionProfile) => c.id === conn?.id || connectedIds.includes(c.id);
   const liveConns = connections.filter(isLive);
+  // 트리(스키마 캐시)를 읽는 접속: 비밀번호·암호화 키를 아직 입력받지 않은 접속은 뺀다.
+  // 입력 전에 읽으면 암호화 SQLite 같은 DB 가 열리지 않아 오류로 표시된다. 입력해 접속하면 login_required 가 풀려 그때 읽는다
+  const treeConns = liveConns.filter((c) => !c.login_required);
   // 루트 노드 (접속 목록 순서): 활성 DB만이면 트리를 읽는 접속, 아니면 모든 접속
   const openConns = connectedOnly ? liveConns : connections;
   // 그룹 보기: 루트 노드를 접속 그룹 폴더로 묶는다 (Connection Manager 와 같은 순서, 접속이 없는 그룹은 뺀다)
@@ -456,7 +459,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     setSelConns([]);
   };
   const rootStateOf = (c: ConnectionProfile): ConnState => (c.id === conn?.id ? connState : connectedIds.includes(c.id) ? 'connected' : 'none');
-  const rootsKey = liveConns.map(cacheKeyOf).join('\n');
+  const rootsKey = treeConns.map(cacheKeyOf).join('\n');
 
   const post = async <T,>(path: string, body: unknown): Promise<T> => {
     const res = await postJson(path, body);
@@ -487,7 +490,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // 스키마 캐시가 바뀌면(reloadToken) 서버 캐시에서 다시 읽는다.
   useEffect(() => {
     const reload = reloadToken !== lastToken.current;
-    for (const c of liveConns) {
+    for (const c of treeConns) {
       if (!trees[cacheKeyOf(c)]) loadTree(c);
       else if (reload) loadTree(c, true);
     }
@@ -497,6 +500,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   // 새로고침: 대상 스키마를 DB 에서 다시 읽어 캐시를 갱신한 뒤 트리를 갱신
   const refreshConn = async (conn: ConnectionProfile) => {
+    // 비밀번호·키 입력 전에는 DB 를 열 수 없다 (입력하면 트리를 읽는다)
+    if (conn.login_required) return;
     const key = cacheKeyOf(conn);
     setRefreshing(true);
     try {
@@ -1279,7 +1284,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
             {live && isOpen(rootId, true) && (
               <div className="ml-3 pl-1 border-l border-jb-border/60 space-y-0.5 mt-0.5">
-                {!tree || tree.status === 'loading' ? (
+                {conn.login_required ? (
+                  // 비밀번호·키 입력 전: 캐시를 읽지 않는다 (입력 창에서 접속하면 트리를 읽는다)
+                  <div className="px-1.5 py-1 text-jb-muted">{t('tree.loginRequired')}</div>
+                ) : !tree || tree.status === 'loading' ? (
                   <div className="flex items-center space-x-1.5 px-1.5 py-1 text-jb-muted">
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     <span>{t('tree.loading')}</span>

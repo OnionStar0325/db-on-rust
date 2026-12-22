@@ -597,6 +597,7 @@ export const en: Record<MessageKey, string> = {
   'sidebar.searchPlaceholder': 'Search data sources (name, URL, environment)...',
   'sidebar.noMatch': 'No matching data source.',
   'tree.loading': 'Loading...',
+  'tree.loginRequired': 'Enter the password (encryption key) to load objects.',
   'tree.error': 'Failed to load schema: {error}',
   'tree.retry': 'Retry',
   'tree.empty': 'No tables.',

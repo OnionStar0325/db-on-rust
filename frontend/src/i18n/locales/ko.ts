@@ -612,6 +612,7 @@ export const ko = {
   'sidebar.searchPlaceholder': '데이터 소스 검색 (이름, URL, 환경)...',
   'sidebar.noMatch': '일치하는 데이터 소스가 없습니다.',
   'tree.loading': '불러오는 중...',
+  'tree.loginRequired': '비밀번호(암호화 키)를 입력하면 오브젝트를 불러옵니다.',
   'tree.error': '스키마를 불러오지 못했습니다: {error}',
   'tree.retry': '다시 시도',
   'tree.empty': '테이블이 없습니다.',
