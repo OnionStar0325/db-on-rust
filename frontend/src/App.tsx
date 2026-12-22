@@ -15,6 +15,7 @@ import { ResizeHandle } from './components/ResizeHandle';
 import { useI18n } from './i18n';
 import { SettingsModal } from './components/SettingsModal';
 import type { EditorDoc, SelectionInfo } from './components/Editor';
+import { disposeClosedTabModels } from './components/Editor';
 import { ActionId, useSettings } from './settings';
 import { useMessage } from './components/MessageDialog';
 import { ConnectionProfile, QueryResult, DataValue, GridContext, ConsoleEntry, SelectedCell, MultiDbRun, MultiView, PoolStatus, ConnState, openConnectionsOf } from './types';
@@ -65,6 +66,9 @@ export default function App() {
   const [tabs, setTabs] = useState<TabState[]>(initialTabs.tabs);
   const [activeTabId, setActiveTabId] = useState<string>(initialTabs.activeId);
   const activeTab = tabs.find((x) => x.id === activeTabId);
+  // 닫힌 탭의 에디터 모델(실행 취소 기록)을 버린다. 탭 목록이 바뀐 렌더의 에디터 모델 전환이 끝난 뒤에 실행된다
+  const tabIdsKey = tabs.map((x) => x.id).join(',');
+  useEffect(() => disposeClosedTabModels(tabIdsKey.split(',')), [tabIdsKey]);
   // 에디터 분할 배치. 탭 목록이 바뀌면 배치를 맞춘다 (app/paneLayout.ts 의 reconcileLayout)
   const [rawLayout, setLayout] = useState<PaneLayout>(
     () => initialTabs.layout ?? singlePaneLayout(initialTabs.tabs.map((x) => x.id), initialTabs.activeId),
@@ -691,6 +695,7 @@ export default function App() {
         <EditorArea
           key={pane.id}
           doc={focused ? editorDoc : docOf(tab)}
+          modelKey={tab.id}
           onSqlChange={focused ? handleSqlChange : ifActive(handleSqlChange)}
           currentConnection={conn}
           tabBar={tabBar}

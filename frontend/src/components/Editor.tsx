@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import Editor, { BeforeMount, OnMount } from '@monaco-editor/react';
+import Editor, { BeforeMount, OnMount, loader } from '@monaco-editor/react';
 import '../monacoSetup';
 import { dbKindFromUrl } from '../utils/dbKind';
 import { useI18n } from '../i18n';
@@ -44,6 +44,25 @@ const getOverflowWidgetsNode = (): HTMLDivElement => {
   return overflowWidgetsNode;
 };
 
+/**
+ * 에디터 탭의 Monaco 모델 경로. 탭마다 모델을 따로 두어 실행 취소/다시 실행 기록과 화면 상태가 탭별로 남는다.
+ * (한 모델의 내용을 탭 전환 때 바꿔 끼우면 다른 탭에서 한 편집까지 되돌려진다)
+ */
+const TAB_MODEL_PREFIX = 'inmemory://tab/';
+export const tabModelPath = (tabId: string) => `${TAB_MODEL_PREFIX}${encodeURIComponent(tabId)}.sql`;
+
+/** 닫힌 탭의 모델을 버린다 (liveTabIds: 열려 있는 탭). 에디터에 붙어 있는 모델은 남긴다 */
+export const disposeClosedTabModels = (liveTabIds: string[]) => {
+  const monaco = loader.__getMonacoInstance();
+  if (!monaco) return;
+  const keep = new Set(liveTabIds.map((id) => monaco.Uri.parse(tabModelPath(id)).toString()));
+  const attached = new Set(monaco.editor.getEditors().map((e: any) => e.getModel()));
+  for (const model of monaco.editor.getModels()) {
+    const uri = model.uri.toString();
+    if (uri.startsWith(TAB_MODEL_PREFIX) && !keep.has(uri) && !attached.has(model)) model.dispose();
+  }
+};
+
 export interface SelectionInfo {
   /** 커서의 문서 오프셋 */
   offset: number;
@@ -72,6 +91,8 @@ interface SqlEditorProps {
    * 입력 내용은 에디터(Monaco 모델)가 직접 보관하고 onChange 로만 알린다 — 키 입력마다 상위가 리렌더되지 않도록.
    */
   doc: EditorDoc;
+  /** 에디터 탭 id (탭별 Monaco 모델: 실행 취소/다시 실행 기록이 탭마다 따로 남는다). 없으면 모델 하나를 함께 쓴다 */
+  modelKey?: string;
   onChange: (value: string) => void;
   primaryColor?: string;
   /** 구문/스키마 검사에 사용할 접속 URL */
@@ -99,6 +120,7 @@ interface SqlEditorProps {
 
 export const SqlEditor: React.FC<SqlEditorProps> = ({
   doc,
+  modelKey,
   onChange,
   primaryColor,
   connectionUrl,
@@ -998,6 +1020,8 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
     editor.onDidChangeModelContent(() => highlights.clear());
 
     editor.onDidChangeModelContent(() => scheduleValidateRef.current());
+    // 탭 전환으로 모델이 바뀌면 그 탭 내용을 다시 검사한다 (접속이 다를 수 있다)
+    editor.onDidChangeModel(() => scheduleValidateRef.current());
 
     editor.onDidChangeCursorSelection((e) => {
       const model = editor.getModel();
@@ -1097,6 +1121,9 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
         theme="db-dark"
         beforeMount={handleBeforeMount}
         defaultValue={doc.text}
+        // 탭마다 모델을 따로 둔다. 창(분할)을 닫아도 모델은 남기고, 탭을 닫을 때 버린다 (disposeClosedTabModels)
+        path={modelKey ? tabModelPath(modelKey) : undefined}
+        keepCurrentModel={!!modelKey}
         onChange={(val) => {
           if (!applyingExternal.current) onChangeRef.current(val || '');
         }}

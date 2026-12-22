@@ -25,6 +25,8 @@ import type { RunMark } from '../tabs/tabs';
 interface EditorAreaProps {
   /** 바깥에서 에디터 내용을 교체할 때만 rev 가 바뀐다 (입력 중에는 그대로) */
   doc: EditorDoc;
+  /** 에디터 탭 id. 탭마다 Monaco 모델을 따로 두어 실행 취소/다시 실행 기록이 탭별로 남는다 */
+  modelKey?: string;
   onSqlChange: (sql: string) => void;
   currentConnection: ConnectionProfile | null;
   /** 콘솔 탭 바 (App 이 탭 상태를 소유) */
@@ -67,6 +69,7 @@ interface EditorAreaProps {
 
 export const EditorArea: React.FC<EditorAreaProps> = ({
   doc,
+  modelKey,
   onSqlChange,
   currentConnection,
   tabBar,
@@ -309,6 +312,7 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
       <div className={`flex-1 w-full relative overflow-hidden ${runError?.length ? 'min-h-0' : 'h-full'}`}>
         <SqlEditor
           doc={doc}
+          modelKey={modelKey}
           onChange={onSqlChange}
           primaryColor={primaryColor}
           connectionUrl={currentConnection?.connection_url}
