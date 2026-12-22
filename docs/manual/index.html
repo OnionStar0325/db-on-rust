@@ -304,7 +304,7 @@
 </table></div>
 <p>화면 언어는 상태 표시줄의 언어 메뉴에서 한국어/English로 바꿀 수 있습니다.</p>
 
-<h3 id="icons">도구 모음 아이콘<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></h3>
+<h3 id="icons">도구 모음 아이콘<a class="since" href="#v0.2.0-rc.22" title="v0.2.0-rc.22에서 바뀐 내용 (버전 기록)">v0.2.0-rc.22</a></h3>
 <p>자주 쓰는 도구 모음의 아이콘입니다. 아이콘에 마우스를 올리면 이름과 단축키가 나옵니다. 단축키는 기본값이며 설정 &gt; 키맵에서 바꿀 수 있습니다.</p>
 <div class="table-wrap"><table class="icons">
   <caption>표 1-2. 사이드바 아이콘</caption>
@@ -367,7 +367,7 @@
     <tr><td>데이터 소스 저장</td><td><code>--persist</code>를 줄 때만</td><td>항상</td></tr>
   </tbody>
 </table></div>
-<p id="app-version">앱의 버전은 제목 표시줄에 나옵니다 (예: <code>db-on-rust 0.2.0-rc.21</code>). 데스크톱 앱은 창 제목에, 웹 빌드는 브라우저 탭 제목에 표시합니다.<a class="since" href="#v0.2.0-rc.4" title="v0.2.0-rc.4에서 바뀐 내용 (버전 기록)">v0.2.0-rc.4</a></p>
+<p id="app-version">앱의 버전은 제목 표시줄에 나옵니다 (예: <code>db-on-rust 0.2.0-rc.22</code>). 데스크톱 앱은 창 제목에, 웹 빌드는 브라우저 탭 제목에 표시합니다.<a class="since" href="#v0.2.0-rc.4" title="v0.2.0-rc.4에서 바뀐 내용 (버전 기록)">v0.2.0-rc.4</a></p>
 
 <h3 id="download">내려받기<a class="since" href="#v0.2.0-rc.1" title="v0.2.0-rc.1에서 바뀐 내용 (버전 기록)">v0.2.0-rc.1</a></h3>
 <p>빌드된 실행 파일은 <a id="releases-link" href="https://github.com/OnionStar0325/db-on-rust/releases/latest">GitHub 저장소의 Releases</a>에서 내려받습니다. Windows·Linux는 압축 파일 하나에 웹 서버(<code>db-server</code>)와 데스크톱 앱(<code>db-on-rust</code>)이 들어 있습니다. macOS는 데스크톱 앱이 <code>.dmg</code>로, 웹 서버가 <code>.tar.gz</code>로 따로 올라갑니다. <code>.dmg</code>를 열고 <code>db-on-rust.app</code>을 응용 프로그램 폴더로 끌어다 놓으면 터미널 창 없이 실행됩니다.</p>
@@ -470,7 +470,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 
 <!-- ============================================================ 3 -->
 <h2 id="connect">3. 데이터 소스</h2>
-<p id="connect-overview"><b>개요</b>: 데이터 소스는 DB에 접속하는 정보(DB 종류, 호스트, 사용자, 옵션, 환경)를 저장한 것입니다. 데이터 소스를 고르면 앱이 그 DB에 접속하고, 실행에 쓰는 커넥션은 커넥션 풀이 관리합니다. 데이터 소스는 Connection Manager에서 만들고 고칩니다.<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></p>
+<p id="connect-overview"><b>개요</b>: 데이터 소스는 DB에 접속하는 정보(DB 종류, 호스트, 사용자, 옵션, 환경)를 저장한 것입니다. 데이터 소스를 고르면 앱이 그 DB에 접속하고, 실행에 쓰는 커넥션은 커넥션 풀이 관리합니다. 데이터 소스는 Connection Manager에서 만들고 고칩니다.<a class="since" href="#v0.2.0-rc.22" title="v0.2.0-rc.22에서 바뀐 내용 (버전 기록)">v0.2.0-rc.22</a></p>
 <p id="connect-open"><b>여는 방법</b>: 사이드바 머리글의 <b>+</b>(새 데이터 소스 추가)를 누르거나, Active Data Source 줄의 연필(데이터 소스 편집)을 누릅니다. 저장한 데이터 소스로 바꿀 때는 Active Data Source 줄에서 고르거나 <a href="#palettes">데이터 소스 전환</a>(<kbd>Ctrl+Shift+E</kbd>)을 씁니다.</p>
 <h3 id="ds-new">데이터 소스 만들기</h3>
 <p>Connection Manager의 왼쪽은 저장된 데이터 소스 목록(그룹, 끌어서 순서·그룹 변경, 복제·삭제), 오른쪽은 편집 양식입니다.</p>
@@ -547,7 +547,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
 </p>
 <p>환경 색은 에디터 탭 바의 위쪽 선과 배경, 에디터 안쪽 빛, 탭의 점, 상태 표시줄에 항상 보입니다. Production은 변경 쿼리 실행과 그리드 적용 전에 확인을 받습니다 (<a href="#safety">8. 안전 장치</a>).</p>
 
-<h3 id="conn-session">커넥션과 세션<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></h3>
+<h3 id="conn-session">커넥션과 세션<a class="since" href="#v0.2.0-rc.22" title="v0.2.0-rc.22에서 바뀐 내용 (버전 기록)">v0.2.0-rc.22</a></h3>
 <p>데이터 소스 하나는 DB와 커넥션을 여러 개 맺습니다. 어떤 작업이 어떤 커넥션을 쓰는지 알면 커넥션 끊기, 수동 커밋, 결과 더 불러오기가 어떻게 동작하는지 알 수 있습니다.</p>
 <div class="table-wrap"><table>
   <caption>표 3-2. 커넥션 종류</caption>
@@ -620,7 +620,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
   <figcaption>그림 5-1. 실행 오류. 스키마 검사가 잘못된 컬럼명에 물결선을 긋고, 실행 오류는 에디터 아래에 남습니다.</figcaption>
 </figure>
 
-<h3 id="plan-tree">실행 계획 트리<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></h3>
+<h3 id="plan-tree">실행 계획 트리<a class="since" href="#v0.2.0-rc.22" title="v0.2.0-rc.22에서 바뀐 내용 (버전 기록)">v0.2.0-rc.22</a></h3>
 <p>Explain 결과에는 결과 그리드 위에 <b>플랜 트리</b>와 <b>원본 출력</b> 탭이 나옵니다. 플랜 트리는 DB가 돌려준 실행 계획을 연산 단위의 트리로 정리하고, 원본 출력은 DB가 돌려준 행을 그대로 보여 줍니다. 처음에는 플랜 트리가 열리고 모든 단계가 펼쳐져 있습니다. 내보내기는 원본 출력의 행을 저장합니다. 출력 모양을 알아볼 수 없으면 탭 없이 원본 출력만 보여 줍니다.</p>
 <ul>
   <li><b>한 줄</b>: 연산 종류 아이콘, 연산 이름, 대상 오브젝트(테이블·인덱스), 비용·행 수 같은 지표를 보여 줍니다. 노드를 펼치면 조건(<code>Filter</code>, <code>Index Cond</code>, Oracle의 <code>access</code>·<code>filter</code> 등)이 자식 노드보다 먼저 나옵니다. Planning Time, Plan hash value, Note 같은 정보는 트리 아래에 모읍니다.</li>
@@ -1115,7 +1115,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 
 <!-- ============================================================ 11 -->
 <h2 id="settings">11. 설정</h2>
-<p id="settings-overview"><b>개요</b>: 설정 창은 에디터, Live Templates, 쿼리 실행, 키맵, 터미널, 저장소 여섯 탭으로 되어 있습니다. 바꾼 값은 바로 적용되고 저장되어 다음 실행에도 유지됩니다.<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></p>
+<p id="settings-overview"><b>개요</b>: 설정 창은 에디터, Live Templates, 쿼리 실행, 키맵, 터미널, 저장소 여섯 탭으로 되어 있습니다. 바꾼 값은 바로 적용되고 저장되어 다음 실행에도 유지됩니다.<a class="since" href="#v0.2.0-rc.22" title="v0.2.0-rc.22에서 바뀐 내용 (버전 기록)">v0.2.0-rc.22</a></p>
 <p id="settings-open"><b>여는 방법</b>: 에디터 도구 모음 오른쪽의 톱니바퀴를 누르거나 <kbd>Ctrl+Alt+S</kbd>를 누릅니다. 명령 팔레트의 <b>설정 열기</b>도 같습니다.</p>
 
 <h3 id="settings-editor">에디터</h3>
@@ -1275,7 +1275,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. 버전 기록</h2>
 <p>버전마다 바뀐 내용입니다. 항목의 링크를 누르면 그 기능을 설명한 문단으로 가고, 그 문단이 표시됩니다. 거꾸로 본문에서 기능 옆의 버전 표시(예: <a class="since" href="#v0.2.0-rc.3" title="v0.2.0-rc.3에서 바뀐 내용 (버전 기록)">v0.2.0-rc.3</a>)를 누르면 여기로 옵니다. 버전 이름에 <code>-rc</code>가 붙은 것은 시험판입니다.</p>
-<h3 id="next" class="ver-entry">다음 버전 (출시 전)<span class="meta">개발 중</span></h3>
+<h3 id="v0.2.0-rc.22" class="ver-entry">v0.2.0-rc.22<span class="meta">2026-12-23</span></h3>
 <ul>
   <li>매뉴얼과 화면의 용어를 정리했습니다: 저장한 접속 정보는 <b>데이터 소스</b>, DB와 맺은 연결은 <b>커넥션</b>, 그리드 변경을 DB에 보내는 것은 <b>적용</b>입니다. 동작은 그대로 <b>접속</b>이라고 씁니다.</li>
   <li>3~7장, 9장, 10장 첫머리에 <a href="#connect-overview">개요와 여는 방법</a>을 넣었습니다.</li>

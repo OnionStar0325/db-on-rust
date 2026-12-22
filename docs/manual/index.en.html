@@ -304,7 +304,7 @@
 </table></div>
 <p>To change the UI language between Korean and English, use the language menu in the status bar.</p>
 
-<h3 id="icons">Toolbar icons<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></h3>
+<h3 id="icons">Toolbar icons<a class="since" href="#v0.2.0-rc.22" title="Changed in v0.2.0-rc.22 (version history)">v0.2.0-rc.22</a></h3>
 <p>These are the icons of the toolbars you use most. Hover over an icon to see its name and shortcut. The shortcuts are the defaults; you can change them in Settings &gt; Keymap.</p>
 <div class="table-wrap"><table class="icons">
   <caption>Table 1-2. Sidebar icons</caption>
@@ -367,7 +367,7 @@
     <tr><td>Saves connections</td><td>Only with <code>--persist</code></td><td>Always</td></tr>
   </tbody>
 </table></div>
-<p id="app-version">The title bar shows the app version (for example <code>db-on-rust 0.2.0-rc.21</code>): the window title in the desktop app and the browser tab title in the web build.<a class="since" href="#v0.2.0-rc.4" title="Changed in v0.2.0-rc.4 (version history)">v0.2.0-rc.4</a></p>
+<p id="app-version">The title bar shows the app version (for example <code>db-on-rust 0.2.0-rc.22</code>): the window title in the desktop app and the browser tab title in the web build.<a class="since" href="#v0.2.0-rc.4" title="Changed in v0.2.0-rc.4 (version history)">v0.2.0-rc.4</a></p>
 
 <h3 id="download">Download<a class="since" href="#v0.2.0-rc.1" title="Changed in v0.2.0-rc.1 (version history)">v0.2.0-rc.1</a></h3>
 <p>Download the built executables from the <a id="releases-link" href="https://github.com/OnionStar0325/db-on-rust/releases/latest">Releases page of the GitHub repository</a>. For Windows and Linux, one archive contains both the web server (<code>db-server</code>) and the desktop app (<code>db-on-rust</code>). For macOS, the desktop app is published as a <code>.dmg</code> and the web server as a separate <code>.tar.gz</code>. Open the <code>.dmg</code> and drag <code>db-on-rust.app</code> into the Applications folder; it then starts without a Terminal window.</p>
@@ -470,7 +470,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 
 <!-- ============================================================ 3 -->
 <h2 id="connect">3. Data sources (connections)</h2>
-<p id="connect-overview"><b>Overview</b>: a data source is a saved connection: the database type, host, user, options and environment. When you pick a data source, the app connects to that database; the connection pool manages the connections that queries run on. You create and edit data sources in the Connection Manager.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></p>
+<p id="connect-overview"><b>Overview</b>: a data source is a saved connection: the database type, host, user, options and environment. When you pick a data source, the app connects to that database; the connection pool manages the connections that queries run on. You create and edit data sources in the Connection Manager.<a class="since" href="#v0.2.0-rc.22" title="Changed in v0.2.0-rc.22 (version history)">v0.2.0-rc.22</a></p>
 <p id="connect-open"><b>How to open</b>: click <b>+</b> (Add data source) in the sidebar header, or the pencil (Edit data source) on the Active Data Source row. To switch to a saved data source, pick it on the Active Data Source row or use the <a href="#palettes">connection switcher</a> (<kbd>Ctrl+Shift+E</kbd>).</p>
 <h3 id="ds-new">Creating a connection</h3>
 <p>Click <b>+</b> (Add data source) in the sidebar header to open the Connection Manager. The left side lists the saved connections (with groups; drag to reorder or to move between groups; duplicate and delete). The right side is the edit form.</p>
@@ -547,7 +547,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
 </p>
 <p>The environment color is always shown: on the line along the top of the editor tab bar and its background, as a glow inside the editor, as a dot on each tab, and in the status bar. On Production, you are asked to confirm before a query that changes data runs and before grid changes are applied (<a href="#safety">8. Safeguards</a>).</p>
 
-<h3 id="conn-session">Connections and sessions<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></h3>
+<h3 id="conn-session">Connections and sessions<a class="since" href="#v0.2.0-rc.22" title="Changed in v0.2.0-rc.22 (version history)">v0.2.0-rc.22</a></h3>
 <p>One data source opens several connections to the database. Knowing which work uses which connection explains how disconnecting, manual commit and loading more rows behave.</p>
 <div class="table-wrap"><table>
   <caption>Table 3-2. Kinds of connections</caption>
@@ -620,7 +620,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
   <figcaption>Figure 5-1. A query error. The schema check underlines the wrong column name, and the error stays below the editor.</figcaption>
 </figure>
 
-<h3 id="plan-tree">Execution plan tree<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></h3>
+<h3 id="plan-tree">Execution plan tree<a class="since" href="#v0.2.0-rc.22" title="Changed in v0.2.0-rc.22 (version history)">v0.2.0-rc.22</a></h3>
 <p>An Explain result shows two tabs above the result grid: <b>Plan Tree</b> and <b>Raw Output</b>. Plan Tree turns the plan the database returned into a tree of operations; Raw Output shows the rows exactly as the database returned them. Plan Tree opens first, with every level expanded. Export saves the Raw Output rows. If the output is in a shape the app does not recognize, only Raw Output is shown, without the tabs.</p>
 <ul>
   <li><b>Each line</b> shows the operation type icon, the operation name, the target object (table or index), and metrics such as cost and rows. When you expand a node, its conditions (<code>Filter</code>, <code>Index Cond</code>, Oracle <code>access</code> and <code>filter</code>, and so on) come before its child nodes. Planning Time, Plan hash value and Note lines are collected below the tree.</li>
@@ -1115,7 +1115,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 
 <!-- ============================================================ 11 -->
 <h2 id="settings">11. Settings</h2>
-<p id="settings-overview"><b>Overview</b>: the settings window has six tabs: Editor, Live Templates, Query Execution, Keymap, Terminal and Storage. Changes take effect right away and are saved for the next run.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></p>
+<p id="settings-overview"><b>Overview</b>: the settings window has six tabs: Editor, Live Templates, Query Execution, Keymap, Terminal and Storage. Changes take effect right away and are saved for the next run.<a class="since" href="#v0.2.0-rc.22" title="Changed in v0.2.0-rc.22 (version history)">v0.2.0-rc.22</a></p>
 <p id="settings-open"><b>How to open</b>: click the gear at the right end of the editor toolbar or press <kbd>Ctrl+Alt+S</kbd>. <b>Open settings</b> in the command palette does the same.</p>
 
 <h3 id="settings-editor">Editor</h3>
@@ -1275,7 +1275,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. Version history</h2>
 <p>What changed in each version. Each link in an entry jumps to the paragraph that describes the feature and highlights it. In the other direction, the version tag next to a feature (for example <a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a>) links here. Versions with <code>-rc</code> in the name are pre-releases.</p>
-<h3 id="next" class="ver-entry">Next version (unreleased)<span class="meta">In development</span></h3>
+<h3 id="v0.2.0-rc.22" class="ver-entry">v0.2.0-rc.22<span class="meta">2026-12-23</span></h3>
 <ul>
   <li>The Korean manual and UI now use consistent terms: 데이터 소스 for a saved connection, 커넥션 for a live database connection, and 적용 for sending grid changes to the database.</li>
   <li>Chapters 3–7, 9 and 10 now start with an <a href="#connect-overview">overview and how to open</a> the feature.</li>
