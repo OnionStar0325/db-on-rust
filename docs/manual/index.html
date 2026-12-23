@@ -367,7 +367,7 @@
     <tr><td>데이터 소스 저장</td><td><code>--persist</code>를 줄 때만</td><td>항상</td></tr>
   </tbody>
 </table></div>
-<p id="app-version">앱의 버전은 제목 표시줄에 나옵니다 (예: <code>db-on-rust 0.2.0-rc.22</code>). 데스크톱 앱은 창 제목에, 웹 빌드는 브라우저 탭 제목에 표시합니다.<a class="since" href="#v0.2.0-rc.4" title="v0.2.0-rc.4에서 바뀐 내용 (버전 기록)">v0.2.0-rc.4</a></p>
+<p id="app-version">앱의 버전은 제목 표시줄에 나옵니다 (예: <code>db-on-rust 0.2.0-rc.23</code>). 데스크톱 앱은 창 제목에, 웹 빌드는 브라우저 탭 제목에 표시합니다.<a class="since" href="#v0.2.0-rc.4" title="v0.2.0-rc.4에서 바뀐 내용 (버전 기록)">v0.2.0-rc.4</a></p>
 
 <h3 id="download">내려받기<a class="since" href="#v0.2.0-rc.1" title="v0.2.0-rc.1에서 바뀐 내용 (버전 기록)">v0.2.0-rc.1</a></h3>
 <p>빌드된 실행 파일은 <a id="releases-link" href="https://github.com/OnionStar0325/db-on-rust/releases/latest">GitHub 저장소의 Releases</a>에서 내려받습니다. Windows·Linux는 압축 파일 하나에 웹 서버(<code>db-server</code>)와 데스크톱 앱(<code>db-on-rust</code>)이 들어 있습니다. macOS는 데스크톱 앱이 <code>.dmg</code>로, 웹 서버가 <code>.tar.gz</code>로 따로 올라갑니다. <code>.dmg</code>를 열고 <code>db-on-rust.app</code>을 응용 프로그램 폴더로 끌어다 놓으면 터미널 창 없이 실행됩니다.</p>
@@ -1275,6 +1275,10 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. 버전 기록</h2>
 <p>버전마다 바뀐 내용입니다. 항목의 링크를 누르면 그 기능을 설명한 문단으로 가고, 그 문단이 표시됩니다. 거꾸로 본문에서 기능 옆의 버전 표시(예: <a class="since" href="#v0.2.0-rc.3" title="v0.2.0-rc.3에서 바뀐 내용 (버전 기록)">v0.2.0-rc.3</a>)를 누르면 여기로 옵니다. 버전 이름에 <code>-rc</code>가 붙은 것은 시험판입니다.</p>
+<h3 id="v0.2.0-rc.23" class="ver-entry">v0.2.0-rc.23<span class="meta">2026-12-23</span></h3>
+<ul>
+  <li>Oracle의 큰 스키마를 <a href="#cache">스키마 캐시</a>에 읽을 때 시간 초과로 실패하던 문제를 고쳤습니다. 한 번 왕복에 받는 행 수를 늘려, 컬럼이 많은 스키마도 지연이 큰 망에서 빨리 읽습니다.</li>
+</ul>
 <h3 id="v0.2.0-rc.22" class="ver-entry">v0.2.0-rc.22<span class="meta">2026-12-23</span></h3>
 <ul>
   <li>매뉴얼과 화면의 용어를 정리했습니다: 저장한 접속 정보는 <b>데이터 소스</b>, DB와 맺은 연결은 <b>커넥션</b>, 그리드 변경을 DB에 보내는 것은 <b>적용</b>입니다. 동작은 그대로 <b>접속</b>이라고 씁니다.</li>

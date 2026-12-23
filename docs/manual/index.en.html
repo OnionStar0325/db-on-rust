@@ -367,7 +367,7 @@
     <tr><td>Saves connections</td><td>Only with <code>--persist</code></td><td>Always</td></tr>
   </tbody>
 </table></div>
-<p id="app-version">The title bar shows the app version (for example <code>db-on-rust 0.2.0-rc.22</code>): the window title in the desktop app and the browser tab title in the web build.<a class="since" href="#v0.2.0-rc.4" title="Changed in v0.2.0-rc.4 (version history)">v0.2.0-rc.4</a></p>
+<p id="app-version">The title bar shows the app version (for example <code>db-on-rust 0.2.0-rc.23</code>): the window title in the desktop app and the browser tab title in the web build.<a class="since" href="#v0.2.0-rc.4" title="Changed in v0.2.0-rc.4 (version history)">v0.2.0-rc.4</a></p>
 
 <h3 id="download">Download<a class="since" href="#v0.2.0-rc.1" title="Changed in v0.2.0-rc.1 (version history)">v0.2.0-rc.1</a></h3>
 <p>Download the built executables from the <a id="releases-link" href="https://github.com/OnionStar0325/db-on-rust/releases/latest">Releases page of the GitHub repository</a>. For Windows and Linux, one archive contains both the web server (<code>db-server</code>) and the desktop app (<code>db-on-rust</code>). For macOS, the desktop app is published as a <code>.dmg</code> and the web server as a separate <code>.tar.gz</code>. Open the <code>.dmg</code> and drag <code>db-on-rust.app</code> into the Applications folder; it then starts without a Terminal window.</p>
@@ -1275,6 +1275,10 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. Version history</h2>
 <p>What changed in each version. Each link in an entry jumps to the paragraph that describes the feature and highlights it. In the other direction, the version tag next to a feature (for example <a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a>) links here. Versions with <code>-rc</code> in the name are pre-releases.</p>
+<h3 id="v0.2.0-rc.23" class="ver-entry">v0.2.0-rc.23<span class="meta">2026-12-23</span></h3>
+<ul>
+  <li>Loading a large Oracle schema into the <a href="#cache">schema cache</a> no longer fails with a timeout. The app now fetches more rows per round trip, so schemas with many columns load quickly even over a high-latency link.</li>
+</ul>
 <h3 id="v0.2.0-rc.22" class="ver-entry">v0.2.0-rc.22<span class="meta">2026-12-23</span></h3>
 <ul>
   <li>The Korean manual and UI now use consistent terms: 데이터 소스 for a saved connection, 커넥션 for a live database connection, and 적용 for sending grid changes to the database.</li>
