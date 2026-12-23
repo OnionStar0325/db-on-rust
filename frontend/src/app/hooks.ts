@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
-import type { EditorDoc } from '../components/Editor';
+import type { EditorChange, EditorDoc } from '../components/Editor';
 import type { useMessage } from '../components/MessageDialog';
 import type { TFunction } from '../i18n';
 import type { ActionId, Settings } from '../settings';
 import { ACTION_IDS, comboFromEvent } from '../settings/keymap';
 import { multiSessionId } from '../tabs/tabs';
+import { LARGE_SQL } from '../tabs/tabFiles';
 import type { TabState, loadInitialTabs } from '../tabs/tabs';
 import type { ConnectionProfile } from '../types';
 import { postJson } from '../utils/api';
+import { lazyTextRef } from '../utils/modelText';
 import { dbKindFromUrl } from '../utils/dbKind';
-import { SQL_COMMIT_DELAY, currentSchemaQuery } from './helpers';
+import { LARGE_SQL_COMMIT_DELAY, SQL_COMMIT_DELAY, currentSchemaQuery } from './helpers';
 
 /**
  * 에디터 SQL 상태.
@@ -19,7 +21,7 @@ import { SQL_COMMIT_DELAY, currentSchemaQuery } from './helpers';
  * editorDoc: 바깥에서 에디터 내용을 교체할 때(탭 전환, 포맷, 빠른 조회) 사용. rev 가 바뀔 때만 에디터에 반영된다.
  */
 export function useEditorSql(initialSql: string, initialSelection?: EditorDoc['selection']) {
-  const sqlRef = useRef<string>(initialSql);
+  const [sqlRef] = useState(() => lazyTextRef(initialSql));
   const [sql, setSql] = useState<string>(initialSql);
   const [editorDoc, setEditorDoc] = useState<EditorDoc>({ text: initialSql, rev: 0, selection: initialSelection });
   const sqlTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -30,14 +32,14 @@ export function useEditorSql(initialSql: string, initialSelection?: EditorDoc['s
   };
 
   // 에디터 입력: ref 는 즉시, 렌더용 상태는 디바운스
-  const handleSqlChange = useCallback((text: string) => {
-    sqlRef.current = text;
+  const handleSqlChange = useCallback((change: EditorChange) => {
+    sqlRef.defer(change.read);
     if (sqlTimer.current) clearTimeout(sqlTimer.current);
     sqlTimer.current = setTimeout(() => {
       sqlTimer.current = null;
       setSql(sqlRef.current);
-    }, SQL_COMMIT_DELAY);
-  }, []);
+    }, change.length > LARGE_SQL ? LARGE_SQL_COMMIT_DELAY : SQL_COMMIT_DELAY);
+  }, [sqlRef]);
 
   // 에디터 내용을 바깥에서 교체. selection 을 주면 교체한 뒤 그 커서/선택으로 되돌린다 (탭 전환)
   const replaceSql = (text: string, selection?: EditorDoc['selection']) => {

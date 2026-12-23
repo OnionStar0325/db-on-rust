@@ -1,6 +1,6 @@
 //! 저장소 관리 API: 데이터 폴더 정보, 캐시 파일 관리, 접속 내보내기/가져오기.
 
-use axum::extract::{Json, State};
+use axum::extract::{Json, Path as UrlPath, State};
 use axum::http::StatusCode;
 use db_core::ConnectionProfile;
 use serde::{Deserialize, Serialize};
@@ -58,8 +58,39 @@ pub async fn put_client_state(
     Json(changes): Json<std::collections::BTreeMap<String, Option<String>>>,
 ) -> Result<StatusCode, ApiError> {
     let Some(store) = &state.store else { return Ok(StatusCode::NO_CONTENT) };
-    store.update_client_state(changes).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let too_large = store.update_client_state(changes).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if !too_large.is_empty() {
+        return Err((StatusCode::PAYLOAD_TOO_LARGE, format!("too large to save: {}", too_large.join(", "))));
+    }
     Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------------------------------------------------------------- 에디터 탭 본문 (탭마다 파일 하나)
+
+/// 탭 본문을 원문 그대로 저장한다 (본문 = text/plain)
+pub async fn put_tab_body(State(state): State<AppState>, UrlPath(id): UrlPath<String>, sql: String) -> Result<StatusCode, ApiError> {
+    let Some(store) = &state.store else {
+        return Err((StatusCode::CONFLICT, "file storage is off".into()));
+    };
+    if !crate::store::is_tab_id(&id) {
+        return Err((StatusCode::BAD_REQUEST, "invalid tab id".into()));
+    }
+    store.save_tab_body(&id, &sql).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct ReadTabsRequest {
+    ids: Vec<String>,
+}
+
+/// 탭 본문들 (`{ 탭 ID: SQL }`). 파일이 없는 탭은 빠진다
+pub async fn read_tab_bodies(
+    State(state): State<AppState>,
+    Json(req): Json<ReadTabsRequest>,
+) -> Result<Json<std::collections::BTreeMap<String, String>>, ApiError> {
+    let Some(store) = &state.store else { return Ok(Json(Default::default())) };
+    store.load_tab_bodies(&req.ids).map(Json).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))
 }
 
 pub async fn storage_info(State(state): State<AppState>) -> Json<StorageInfo> {

@@ -16,7 +16,7 @@ import {
   Loader2,
   Settings as SettingsIcon
 } from 'lucide-react';
-import { SqlEditor, SelectionInfo, EditorDoc } from './Editor';
+import { SqlEditor, SelectionInfo, EditorChange, EditorDoc } from './Editor';
 import { ActionId, useSettings } from '../settings';
 import { ConnectionProfile, TxMode } from '../types';
 import { useI18n } from '../i18n';
@@ -27,7 +27,7 @@ interface EditorAreaProps {
   doc: EditorDoc;
   /** 에디터 탭 id. 탭마다 Monaco 모델을 따로 두어 실행 취소/다시 실행 기록이 탭별로 남는다 */
   modelKey?: string;
-  onSqlChange: (sql: string) => void;
+  onSqlChange: (change: EditorChange) => void;
   currentConnection: ConnectionProfile | null;
   /** 콘솔 탭 바 (App 이 탭 상태를 소유) */
   tabBar: React.ReactNode;

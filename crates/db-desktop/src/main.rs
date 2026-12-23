@@ -3,7 +3,7 @@
 //! - 서버는 같은 프로세스 안에서 127.0.0.1 의 임의 포트로 열리고, 창은 그 주소를 로드한다.
 //!   (외부에서 접근할 수 없고, Host/Origin 검사로 다른 웹사이트의 호출도 막는다)
 //! - 창을 닫으면 서버도 함께 종료된다. 닫기 직전에 화면 상태(에디터 탭/설정)를 서버 데이터 폴더에 저장하도록
-//!   페이지에 요청하고, 저장이 끝났다는 IPC 를 받거나 1.5초가 지나면 종료한다 (재실행 시 같은 탭 구성으로 복원).
+//!   페이지에 요청하고, 저장이 끝났다는 IPC 를 받거나 5초가 지나면 종료한다 (재실행 시 같은 탭 구성으로 복원).
 //! - 데이터(데모 SQLite 등)는 사용자 데이터 폴더에 둔다. `DBTOOL_DATA_DIR` 로 바꿀 수 있다.
 //! - Windows 는 WebView2 런타임이 필요하다 (Windows 11 에는 기본 포함).
 //! - 아이콘: 실행 파일 리소스(build.rs, assets/app-icon.ico)와 창 아이콘에 같은 그림을 쓴다.
@@ -195,7 +195,8 @@ fn main() {
                     *control_flow = ControlFlow::Exit;
                     return;
                 }
-                // 창은 바로 숨기고, 페이지에 화면 상태 저장을 요청한 뒤 끝나면(또는 시간 초과 시) 종료
+                // 창은 바로 숨기고, 페이지에 화면 상태 저장을 요청한 뒤 끝나면(또는 시간 초과 시) 종료.
+                // 수십 MB 탭 본문도 저장할 수 있게 넉넉히 기다린다 (보통은 바로 끝난다)
                 closing = true;
                 window.set_visible(false);
                 let flushed = webview.evaluate_script(
@@ -206,7 +207,7 @@ fn main() {
                     ),
                 );
                 *control_flow = if flushed.is_ok() {
-                    ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(1500))
+                    ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(5000))
                 } else {
                     ControlFlow::Exit
                 };

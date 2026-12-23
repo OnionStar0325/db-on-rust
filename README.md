@@ -169,7 +169,8 @@ release/desktop/db-on-rust.exe
   cache/<접속 id>.json       접속별 스키마 오브젝트 캐시
   cache/<접속 id>.usage      자동 완성 선택 빈도 가중치
   history/<접속 id>.jsonl    실행 기록 (접속마다 최근 1000건)
-  client-state.json         탭·설정 등 화면 상태
+  client-state.json         탭 목록·설정 등 화면 상태
+  tabs/<탭 id>.sql           탭마다 따로 저장한 SQL
 ```
 
 - **비밀번호**는 파일이 아니라 OS 자격 증명 저장소(Windows 자격 증명 관리자 / macOS 키체인 / Linux Secret Service)에 접속 id를 키로 보관합니다. 저장소에서 찾지 못하면 비밀번호 없이 불러오고 ⚠로 표시하니, 접속 편집에서 다시 입력하세요.

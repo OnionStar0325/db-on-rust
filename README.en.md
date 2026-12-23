@@ -169,7 +169,8 @@ The desktop app always saves them to files in the data folder. The web build doe
   cache/<connection id>.json      Schema object cache for each connection
   cache/<connection id>.usage     How often each auto-completion item was chosen
   history/<connection id>.jsonl   Query history (the latest 1000 entries per connection)
-  client-state.json               UI state such as tabs and settings
+  client-state.json               UI state such as the tab list and settings
+  tabs/<tab id>.sql               SQL of each tab
 ```
 
 - **Passwords** are not written to these files. They are kept in the OS credential store (Windows Credential Manager, macOS Keychain or the Linux Secret Service), keyed by the connection id. If a password cannot be found there, the connection is loaded without it and marked with ⚠; enter the password again in the connection settings.

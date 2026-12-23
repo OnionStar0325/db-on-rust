@@ -31,7 +31,8 @@ import type { CursorObject } from './utils/cursorObject';
 import { SchemaCacheModal } from './components/SchemaCacheModal';
 import { TabState, loadInitialTabs } from './tabs/tabs';
 import { useStableCallback } from './utils/useStableCallback';
-import { onBeforeFlush } from './utils/clientState';
+import { onBeforeFlush, onSaveProblem } from './utils/clientState';
+import type { SaveProblem } from './utils/clientState';
 import { useBlockBrowserContextMenu } from './components/ContextMenu';
 import { blockBrowserKeys } from './utils/browserKeys';
 import { postJson } from './utils/api';
@@ -62,7 +63,8 @@ export default function App() {
   useEffect(() => blockBrowserKeys(), []);
   const { settings, setExec } = useSettings();
   const message = useMessage();
-  const initialTabs = useRef(loadInitialTabs(DEFAULT_SQL)).current;
+  // 처음 한 번만 읽는다 (useRef 의 인자로 두면 렌더마다 저장된 탭 전체를 다시 해석한다)
+  const [initialTabs] = useState(() => loadInitialTabs(DEFAULT_SQL));
   const [tabs, setTabs] = useState<TabState[]>(initialTabs.tabs);
   const [activeTabId, setActiveTabId] = useState<string>(initialTabs.activeId);
   const activeTab = tabs.find((x) => x.id === activeTabId);
@@ -381,6 +383,16 @@ export default function App() {
   // 입력 디바운스 중에 창을 닫아도 마지막 입력을 잃지 않도록
   // (데스크톱 앱 종료 시 서버로 보내기 직전에도 최신 탭 상태를 반영)
   useEffect(() => onBeforeFlush(() => persistNowRef.current()), []);
+  // 탭을 저장하거나 불러오지 못하면 알린다 (같은 탭은 다시 성공할 때까지 한 번만)
+  const showSaveProblem = useStableCallback((p: SaveProblem) =>
+    message.show({
+      kind: 'error',
+      title: t(p.kind === 'load' ? 'tab.loadFailedTitle' : 'tab.saveFailedTitle'),
+      message: t(p.kind === 'load' ? 'tab.loadFailed' : 'tab.saveFailed'),
+      detail: p.detail,
+    }),
+  );
+  useEffect(() => onSaveProblem(showSaveProblem), [showSaveProblem]);
   useEffect(() => {
     const onHide = () => persistNowRef.current();
     window.addEventListener('pagehide', onHide);
@@ -735,6 +747,7 @@ export default function App() {
     );
   };
 
+  const eol = useMemo(() => (sql.includes('\r\n') ? 'CRLF' : 'LF'), [sql]);
   const isProduction = currentConnection?.environment.level === 'production';
   const dirtyCount = pendingCount;
 
@@ -895,7 +908,7 @@ export default function App() {
         currentConnection={currentConnection}
         queryResult={queryResult}
         dirtyCount={dirtyCount}
-        eol={sql.includes('\r\n') ? 'CRLF' : 'LF'}
+        eol={eol}
         hasMore={fetchInfo.hasMore}
         pool={poolStatus}
         connState={connState}

@@ -4,8 +4,17 @@ import type { TabState } from '../tabs/tabs';
 export const DEFAULT_SQL = '-- Query Console\n';
 
 export const firstLine = (sql: string) => {
-  const lines = sql.split('\n').map((l) => l.trim()).filter(Boolean);
-  return (lines.find((l) => !l.startsWith('--')) ?? lines[0] ?? '').slice(0, 80);
+  // 렌더마다 모든 탭에 대해 부르므로 문서 전체를 나누지 않고 앞에서부터 필요한 줄까지만 본다
+  let first = '';
+  for (let from = 0; from <= sql.length; ) {
+    const nl = sql.indexOf('\n', from);
+    const end = nl === -1 ? sql.length : nl;
+    const line = sql.slice(from, end).trim();
+    if (line && !line.startsWith('--')) return line.slice(0, 80);
+    first ||= line;
+    from = end + 1;
+  }
+  return first.slice(0, 80);
 };
 
 export type RunMode = 'statement' | 'script' | 'explain';
@@ -56,6 +65,8 @@ export const txModeOf = (tab: TabState, conn: ConnectionProfile | null): TxMode 
 
 /** 에디터 입력이 멈춘 뒤 렌더용 sql 상태에 반영하기까지의 지연 (ms) */
 export const SQL_COMMIT_DELAY = 300;
+/** 큰 문서(LARGE_SQL 초과)의 반영 지연: 전체 텍스트를 만드는 횟수를 줄인다 */
+export const LARGE_SQL_COMMIT_DELAY = 1500;
 /** 키 컬럼이 없을 때 넘기는 고정 배열 (매 렌더 새 배열이면 memo 된 그리드가 다시 그려진다) */
 export const NO_KEYS: string[] = [];
 

@@ -15,6 +15,8 @@ import { CursorObject, cursorObjectAt } from '../utils/cursorObject';
 import { nameOccurrences, nextOccurrence } from '../utils/sqlOccurrences';
 import { expandSelection } from '../utils/sqlExpandSelection';
 import { postJson } from '../utils/api';
+import { updateLargeMode } from '../utils/largeModel';
+import { dropModelText, modelText, modelTextIs } from '../utils/modelText';
 import { limitSuggestWidth, SUGGEST_MAX_WIDTH_RATIO } from '../utils/suggestWidth';
 import { installSuggestKeyIcons, KeyInfo, registerKeyInfo } from '../utils/suggestKeyIcons';
 import { AliasDef, findAliases, nameAt, resolveAlias, routineRefAt, tableRefAt } from '../utils/sqlAliases';
@@ -85,6 +87,15 @@ export interface EditorDoc {
   selection?: { offset: number; start?: number; end?: number };
 }
 
+/** 에디터에서 내용이 바뀌었다는 알림. 전체 텍스트는 필요할 때 read 로 만든다 (큰 문서에서 키 입력마다 복사하지 않게) */
+export interface EditorChange {
+  length: number;
+  read: () => string;
+}
+
+/** 이보다 긴 문서는 구문/스키마 검사를 요청하지 않는다 (서버의 요청 본문 한도 2MB 를 넘어 항상 거절된다) */
+const VALIDATE_MAX_CHARS = 2_000_000;
+
 interface SqlEditorProps {
   /**
    * 바깥에서 내용을 교체할 때만 rev 가 바뀐다 (탭 전환, 포맷 등).
@@ -93,7 +104,7 @@ interface SqlEditorProps {
   doc: EditorDoc;
   /** 에디터 탭 id (탭별 Monaco 모델: 실행 취소/다시 실행 기록이 탭마다 따로 남는다). 없으면 모델 하나를 함께 쓴다 */
   modelKey?: string;
-  onChange: (value: string) => void;
+  onChange: (change: EditorChange) => void;
   primaryColor?: string;
   /** 구문/스키마 검사에 사용할 접속 URL */
   connectionUrl?: string;
@@ -140,6 +151,8 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
   const hostRef = useRef<HTMLDivElement>(null);
   // Ctrl+휠로 바꾼 글꼴 크기를 잠깐 보여 준다
   const [zoomHint, setZoomHint] = useState<number | null>(null);
+  // 큰 문서로 바뀌어 구문 색 등을 껐다는 안내를 잠깐 보여 준다
+  const [largeHint, setLargeHint] = useState(false);
   const fontSize = Math.min(EDITOR_FONT_MAX, Math.max(EDITOR_FONT_MIN, settings.editor.fontSize || EDITOR_FONT_SIZE));
   const settingsRef = useRef(settings.editor);
   settingsRef.current = settings.editor;
@@ -197,6 +210,11 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
     const monaco = monacoRef.current;
     const model = editorRef.current?.getModel();
     if (!monaco || !model) return;
+    if (model.getValueLength() > VALIDATE_MAX_CHARS) {
+      // 줄이기 전 내용으로 받은 표시가 엉뚱한 자리에 남지 않게 지운다
+      monaco.editor.setModelMarkers(model, 'sql-validator', []);
+      return;
+    }
 
     validateTimer.current = setTimeout(async () => {
       validateTimer.current = null;
@@ -206,7 +224,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
       try {
         const res = await postJson(
           '/api/sql/validate',
-          { sql: model.getValue(), kind: url ? dbKindFromUrl(url) : 'custom', connection_url: url ?? null, connection_id: connectionIdRef.current },
+          { sql: modelText(model), kind: url ? dbKindFromUrl(url) : 'custom', connection_url: url ?? null, connection_id: connectionIdRef.current },
           controller.signal,
         );
         if (!res.ok) return;
@@ -268,7 +286,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
       const typingElsewhere = !!active && !active.closest('.monaco-editor') && (/^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName) || active.isContentEditable);
       if (!typingElsewhere) editor.focus();
     };
-    if (model.getValue() === doc.text) {
+    if (modelTextIs(model, doc.text)) {
       restoreSelection();
       return;
     }
@@ -286,7 +304,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
         const to = model.getPositionAt(edit.start + edit.text.length);
         editor.setSelection(new monacoRef.current.Range(from.lineNumber, from.column, to.lineNumber, to.column));
       }
-      if (model.getValue() !== doc.text) {
+      if (!modelTextIs(model, doc.text)) {
         editor.executeEdits('external', [{ range: model.getFullModelRange(), text: doc.text, forceMoveMarkers: true }]);
         editor.pushUndoStop();
       }
@@ -429,7 +447,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
       const stack = expandStack.current;
       if (!sameRange(stack[stack.length - 1], cur)) expandStack.current = [cur];
       const kind = connectionUrlRef.current ? dbKindFromUrl(connectionUrlRef.current) : 'custom';
-      const next = expandSelection(model.getValue(), cur, splitOptionsFor(kind));
+      const next = expandSelection(modelText(model), cur, splitOptionsFor(kind));
       if (!next) return;
       expandStack.current.push(next);
       applyRange(next);
@@ -612,7 +630,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
         };
 
         // 커서가 있는 문장만 서버로 보낸다 (스크립트 전체를 보내지 않음)
-        const full: string = model.getValue();
+        const full: string = modelText(model);
         const cursor: number = model.getOffsetAt(position);
         const kindNow = connectionUrlRef.current ? dbKindFromUrl(connectionUrlRef.current) : 'custom';
         const stmt = statementAtOffset(full, cursor, splitOptionsFor(kindNow));
@@ -686,7 +704,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
     const editorKind = () => (connectionUrlRef.current ? dbKindFromUrl(connectionUrlRef.current) : 'custom');
     // 커서가 있는 문장과 그 안의 상대 위치 (스크립트 전체가 아니라 문장 하나만 본다)
     const statementAt = (model: any, position: any) => {
-      const full: string = model.getValue();
+      const full: string = modelText(model);
       const offset: number = model.getOffsetAt(position);
       const kind = connectionUrlRef.current ? dbKindFromUrl(connectionUrlRef.current) : 'custom';
       const stmt = statementAtOffset(full, offset, splitOptionsFor(kind));
@@ -963,7 +981,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
   /** 선택 범위가 이름 하나 전체이면 같은 기준의 이름 위치 (커서의 문장 안), 아니면 null (문자 단위로 처리) */
   const sameNamesOf = (model: any, start: number, end: number) => {
     const kind = connectionUrlRef.current ? dbKindFromUrl(connectionUrlRef.current) : 'custom';
-    return nameOccurrences(model.getValue(), start, end, splitOptionsFor(kind));
+    return nameOccurrences(modelText(model), start, end, splitOptionsFor(kind));
   };
 
   const handleEditorDidMount: OnMount = (editor, monaco) => {
@@ -989,7 +1007,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
       }
       let range: { start: number; end: number } | null = null;
       if (first.isEmpty()) {
-        const at = nameAt(model.getValue(), model.getOffsetAt(first.getPosition()));
+        const at = nameAt(modelText(model), model.getOffsetAt(first.getPosition()));
         if (at) range = { start: at.start, end: at.end };
       } else {
         range = { start: model.getOffsetAt(first.getStartPosition()), end: model.getOffsetAt(first.getEndPosition()) };
@@ -1019,6 +1037,28 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
     // 입력 중에는 지운다 (다음 커서 이동에서 다시 그림)
     editor.onDidChangeModelContent(() => highlights.clear());
 
+    // 내용 변경 알림. 라이브러리의 onChange 는 키 입력마다 전체 텍스트를 만들므로 쓰지 않는다
+    editor.onDidChangeModelContent(() => {
+      const model = editor.getModel();
+      if (!model) return;
+      dropModelText(model);
+      if (!applyingExternal.current) onChangeRef.current({ length: model.getValueLength(), read: () => modelText(model) });
+    });
+
+    // 큰 문서 판정: 붙여넣기 등으로 기준을 넘거나 다시 작아지면 바꾼다 (변경 이벤트 처리가 끝난 뒤)
+    let largeTimer: ReturnType<typeof setTimeout> | null = null;
+    const checkLarge = () => {
+      if (largeTimer) clearTimeout(largeTimer);
+      largeTimer = setTimeout(() => {
+        if (updateLargeMode(monaco, editor.getModel())) {
+          setLargeHint(true);
+          setTimeout(() => setLargeHint(false), 5000);
+        }
+      }, 0);
+    };
+    editor.onDidChangeModelContent(checkLarge);
+    editor.onDidChangeModel(checkLarge);
+
     editor.onDidChangeModelContent(() => scheduleValidateRef.current());
     // 탭 전환으로 모델이 바뀌면 그 탭 내용을 다시 검사한다 (접속이 다를 수 있다)
     editor.onDidChangeModel(() => scheduleValidateRef.current());
@@ -1044,7 +1084,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
         const model = editor.getModel();
         const pos = editor.getPosition();
         if (!report || !model || !pos) return;
-        const full: string = model.getValue();
+        const full: string = modelText(model);
         const offset: number = model.getOffsetAt(pos);
         const kind = connectionUrlRef.current ? dbKindFromUrl(connectionUrlRef.current) : 'custom';
         const stmt = statementAtOffset(full, offset, splitOptionsFor(kind));
@@ -1124,9 +1164,6 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
         // 탭마다 모델을 따로 둔다. 창(분할)을 닫아도 모델은 남기고, 탭을 닫을 때 버린다 (disposeClosedTabModels)
         path={modelKey ? tabModelPath(modelKey) : undefined}
         keepCurrentModel={!!modelKey}
-        onChange={(val) => {
-          if (!applyingExternal.current) onChangeRef.current(val || '');
-        }}
         onMount={handleEditorDidMount}
         options={{
           minimap: { enabled: false },
@@ -1165,6 +1202,14 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
           className="pointer-events-none absolute top-2 right-6 z-10 px-2 py-1 rounded bg-jb-panel border border-jb-border text-[11px] text-jb-text font-mono"
         >
           {t('editor.fontSizeHint', { size: zoomHint })}
+        </div>
+      )}
+      {largeHint && (
+        <div
+          role="status"
+          className="pointer-events-none absolute top-2 right-6 z-10 px-2 py-1 rounded bg-jb-panel border border-jb-border text-[11px] text-jb-text"
+        >
+          {t('editor.largeMode')}
         </div>
       )}
       {quick &&

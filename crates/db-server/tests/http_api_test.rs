@@ -266,3 +266,46 @@ async fn unsaved_key_requires_login_and_is_kept_in_memory() {
     assert_eq!(me["connection_url"], json!(url));
     assert_eq!(me["login_required"], json!(false));
 }
+
+/// 에디터 탭 본문: 요청 본문 기본 한도(2MB)와 화면 상태 한도(8MB)를 넘는 탭도 저장하고 다시 읽는다
+#[tokio::test]
+async fn tab_bodies_are_saved_per_tab_beyond_default_limits() {
+    let dir = data_dir("tabs");
+    let mut cfg = ServerConfig::loopback(PORT, dir.clone());
+    cfg.persist = true;
+    let app = build_app(cfg).await;
+    let put = |id: &'static str, sql: String| {
+        let app = app.clone();
+        async move {
+            let req = Request::builder()
+                .method("PUT")
+                .uri(format!("/api/tabs/{id}"))
+                .header("host", format!("127.0.0.1:{PORT}"))
+                .header("content-type", "text/plain;charset=UTF-8");
+            app.oneshot(req.body(Body::from(sql)).unwrap()).await.unwrap().status()
+        }
+    };
+    let big = "SELECT 1; -- 사원".repeat(600_000);
+    assert!(big.len() > 9 * 1024 * 1024);
+    assert_eq!(put("tab-big", big.clone()).await, StatusCode::NO_CONTENT);
+    assert_eq!(put("tab-small", "SELECT 2".into()).await, StatusCode::NO_CONTENT);
+    assert_eq!(put("evil.x", "x".into()).await, StatusCode::BAD_REQUEST);
+    let (s, v) = call(&app, "POST", "/api/tabs/read", Some(json!({ "ids": ["tab-big", "tab-small", "tab-none"] }))).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["tab-big"].as_str(), Some(big.as_str()));
+    assert_eq!(v["tab-small"], "SELECT 2");
+    assert!(v.get("tab-none").is_none());
+    // 너무 큰 화면 상태 값은 성공으로 답하지 않는다
+    let (s, _) = call(&app, "PUT", "/api/client-state", Some(json!({ "dbms.tabs.v1": big }))).await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+/// 파일 저장이 꺼져 있으면 탭 본문을 저장했다고 답하지 않는다
+#[tokio::test]
+async fn tab_bodies_are_refused_without_persistence() {
+    let (app, dir) = app("tabs-off").await;
+    let req = Request::builder().method("PUT").uri("/api/tabs/tab-a").header("host", format!("127.0.0.1:{PORT}"));
+    let res = app.clone().oneshot(req.body(Body::from("x")).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert!(!dir.join("tabs").exists());
+}

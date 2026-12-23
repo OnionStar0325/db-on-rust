@@ -332,6 +332,10 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
     let store: Option<Arc<store::Store>> = cfg
         .persist
         .then(|| Arc::new(store::Store::new(cfg.data_dir.clone(), Arc::new(store::OsSecretStore))));
+    // 닫은 탭의 본문 파일 정리
+    if let Some(s) = &store {
+        s.remove_orphan_tab_bodies();
+    }
     let mut storage_warnings: Vec<String> = Vec::new();
     let stored_groups: Vec<String> = store.as_ref().map(|s| s.load_groups()).unwrap_or_default();
     let profiles = match &store {
@@ -466,6 +470,11 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
                 .put(storage::put_client_state)
                 // 탭 SQL 전체가 들어가므로 기본 본문 제한(2MB)보다 크게
                 .layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024)),
+        )
+        .route("/api/tabs/read", post(storage::read_tab_bodies))
+        .route(
+            "/api/tabs/:id",
+            put(storage::put_tab_body).layer(axum::extract::DefaultBodyLimit::max(store::TAB_BODY_MAX)),
         )
         .route("/api/storage/info", get(storage::storage_info))
         .route("/api/fs/list", post(fsbrowse::list))

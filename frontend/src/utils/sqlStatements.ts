@@ -51,6 +51,16 @@ const PLSQL_HEAD = /^(create\s+(or\s+replace\s+)?((non)?editionable\s+)?(procedu
  */
 export const splitStatements = (sql: string, opts: SplitOptions = {}): SqlStatement[] => {
   const out: SqlStatement[] = [];
+  scanStatements(sql, opts, (s) => {
+    out.push(s);
+    return false;
+  });
+  return out;
+};
+
+/** 문장을 앞에서부터 하나씩 넘긴다. onStatement 가 true 를 돌려주면 멈춘다 */
+const scanStatements = (sql: string, opts: SplitOptions, onStatement: (s: SqlStatement) => boolean): void => {
+  let stopped = false;
   let segStart = 0;
   let i = 0;
   let hasCode = false;
@@ -70,12 +80,12 @@ export const splitStatements = (sql: string, opts: SplitOptions = {}): SqlStatem
     const raw = sql.slice(segStart, end);
     const lead = raw.length - raw.trimStart().length;
     const text = raw.trim();
-    if (text && hasCode) out.push({ text, start: segStart + lead, end: segStart + lead + text.length });
+    if (text && hasCode) stopped = onStatement({ text, start: segStart + lead, end: segStart + lead + text.length });
     hasCode = false;
     inBlock = false;
   };
 
-  while (i < sql.length) {
+  while (i < sql.length && !stopped) {
     const c = sql[i];
     const n = sql[i + 1];
     const goLine = opts.tsql && atLineStart(i) ? GO_LINE.exec(sql.slice(i, i + 16)) : null;
@@ -126,22 +136,30 @@ export const splitStatements = (sql: string, opts: SplitOptions = {}): SqlStatem
       i++;
     }
   }
-  push(sql.length);
-  return out;
+  if (!stopped) push(sql.length);
 };
 
 /** 커서 오프셋이 속한(또는 가장 가까운 이전) 문장을 반환한다. */
 export const statementAtOffset = (sql: string, offset: number, opts: SplitOptions = {}): SqlStatement | null => {
-  const list = splitStatements(sql, opts);
-  if (list.length === 0) return null;
+  const key = `${!!opts.plsql}|${!!opts.tsql}|${!!opts.pg}|${!!opts.mysql}`;
+  // 커서가 멈출 때마다 하이라이트·자동 완성·트리 동기화가 같은 자리를 묻는다: 같은 문장 안이면 다시 나누지 않는다.
+  // 문장의 맨 앞(offset = start)은 바로 앞 문장에 속할 수 있으므로 제외한다
+  if (last && last.key === key && last.sql === sql && offset > last.found.start && offset <= last.found.end + 1) return last.found;
+  let first: SqlStatement | null = null;
   let best: SqlStatement | null = null;
-  for (const s of list) {
-    // 세미콜론 바로 뒤에 커서가 있어도 직전 문장으로 본다
-    if (offset >= s.start && offset <= s.end + 1) return s;
+  scanStatements(sql, opts, (s) => {
+    first ??= s;
+    // 세미콜론 바로 뒤에 커서가 있어도 직전 문장으로 본다. 커서를 지나친 뒤의 문장은 볼 필요가 없다
     if (s.start <= offset) best = s;
-  }
-  return best ?? list[0];
+    return offset <= s.end + 1;
+  });
+  const found = best ?? first;
+  last = found ? { sql, key, found } : null;
+  return found;
 };
+
+/** 마지막으로 찾은 문장 */
+let last: { sql: string; key: string; found: SqlStatement } | null = null;
 
 const stripLeading = (sql: string): string =>
   sql.replace(/^(\s+|--[^\n]*\n?|\/\*[\s\S]*?\*\/)+/g, '');

@@ -279,6 +279,8 @@ pub struct Store {
     secrets: Arc<dyn SecretStore>,
     /// client-state.json 읽기-수정-쓰기 직렬화
     client_lock: std::sync::Mutex<()>,
+    /// tabs/ 의 파일 쓰기 직렬화 (같은 탭의 임시 파일이 겹치지 않게)
+    tabs_lock: std::sync::Mutex<()>,
     /// connections.json 저장 직렬화 (목록 스냅샷부터 파일 쓰기까지 한 번에 하나만)
     save_lock: std::sync::Mutex<()>,
     /// 자격 증명 저장소에 있다고 알고 있는 값 (id → Some(비밀번호) / None = 없음).
@@ -294,6 +296,18 @@ pub fn is_client_state_key(key: &str) -> bool {
     key.len() <= 64
         && key.starts_with("dbms.")
         && key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// 탭 본문 하나의 최대 크기. 화면에는 이보다 큰 탭을 저장하지 못했다고 알린다
+pub const TAB_BODY_MAX: usize = 128 * 1024 * 1024;
+
+/// 어느 탭에도 속하지 않는 본문 파일을 지우기까지의 기간
+/// (다른 브라우저 창이 아직 쓰고 있을 수 있으므로 닫은 탭의 파일을 바로 지우지 않는다)
+const TAB_ORPHAN_TTL: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+
+/// 탭 ID: 화면이 만드는 `tab-…` 형식만 (파일 이름으로 쓰므로 경로 문자를 막는다)
+pub fn is_tab_id(id: &str) -> bool {
+    id.len() <= 64 && id.starts_with("tab-") && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
 }
 
 /// 현재 시각 (epoch ms)
@@ -325,6 +339,7 @@ impl Store {
             dir,
             secrets,
             client_lock: std::sync::Mutex::new(()),
+            tabs_lock: std::sync::Mutex::new(()),
             save_lock: std::sync::Mutex::new(()),
             known_secrets: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
@@ -344,10 +359,12 @@ impl Store {
             .unwrap_or_default()
     }
 
-    /// 값을 덮어쓰고(None 이면 삭제) 파일에 저장한다. 허용되지 않는 키/너무 큰 값은 무시한다.
-    pub fn update_client_state(&self, changes: BTreeMap<String, Option<String>>) -> Result<(), String> {
+    /// 값을 덮어쓰고(None 이면 삭제) 파일에 저장한다. 허용되지 않는 키는 무시한다.
+    /// 너무 큰 값은 저장하지 않고(이전 값 유지) 그 키를 돌려준다. 나머지 값은 저장한다.
+    pub fn update_client_state(&self, changes: BTreeMap<String, Option<String>>) -> Result<Vec<String>, String> {
         let _guard = self.client_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut state = self.load_client_state();
+        let mut too_large = Vec::new();
         for (k, v) in changes {
             if !is_client_state_key(&k) {
                 continue;
@@ -356,14 +373,78 @@ impl Store {
                 Some(v) if v.len() <= CLIENT_STATE_MAX_VALUE => {
                     state.insert(k, v);
                 }
-                Some(_) => {}
+                Some(_) => too_large.push(k),
                 None => {
                     state.remove(&k);
                 }
             }
         }
         let json = serde_json::to_vec(&state).map_err(|e| e.to_string())?;
-        atomic_write(&self.client_state_path(), &json).map_err(|e| e.to_string())
+        atomic_write(&self.client_state_path(), &json).map_err(|e| e.to_string())?;
+        Ok(too_large)
+    }
+
+    /// 에디터 탭 본문 폴더 (탭마다 `<탭 ID>.sql`). 탭 목록·순서·커서는 client-state.json 에 있다
+    pub fn tabs_dir(&self) -> PathBuf {
+        self.dir.join("tabs")
+    }
+
+    fn tab_path(&self, id: &str) -> PathBuf {
+        self.tabs_dir().join(format!("{id}.sql"))
+    }
+
+    pub fn save_tab_body(&self, id: &str, sql: &str) -> Result<(), String> {
+        if !is_tab_id(id) {
+            return Err("invalid tab id".into());
+        }
+        let _guard = self.tabs_lock.lock().unwrap_or_else(|e| e.into_inner());
+        atomic_write(&self.tab_path(id), sql.as_bytes()).map_err(|e| e.to_string())
+    }
+
+    /// 탭 본문들을 읽는다. 파일이 없는 탭은 결과에 없다. 있는 파일을 읽지 못하면 오류
+    /// (빈 탭으로 보이면 사용자가 원래 내용을 덮어쓸 수 있다)
+    pub fn load_tab_bodies(&self, ids: &[String]) -> Result<BTreeMap<String, String>, String> {
+        let mut out = BTreeMap::new();
+        for id in ids.iter().filter(|id| is_tab_id(id)) {
+            match std::fs::read(self.tab_path(id)) {
+                Ok(bytes) => {
+                    let sql = String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+                    out.insert(id.clone(), sql);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("{id}: {e}")),
+            }
+        }
+        Ok(out)
+    }
+
+    /// 닫은 탭의 본문 파일을 지운다 (시작할 때). 탭 목록을 읽지 못하면 아무것도 지우지 않는다
+    pub fn remove_orphan_tab_bodies(&self) {
+        self.remove_orphan_tab_bodies_older_than(TAB_ORPHAN_TTL);
+    }
+
+    fn remove_orphan_tab_bodies_older_than(&self, ttl: std::time::Duration) {
+        let state = self.load_client_state();
+        let Some(tabs) = state
+            .get("dbms.tabs.v2")
+            .and_then(|v| serde_json::from_str::<serde_json::Value>(v).ok())
+            .and_then(|v| v.get("tabs").and_then(|t| t.as_array()).cloned())
+        else {
+            return;
+        };
+        let live: std::collections::HashSet<&str> = tabs.iter().filter_map(|t| t.get("id").and_then(|i| i.as_str())).collect();
+        let Ok(entries) = std::fs::read_dir(self.tabs_dir()) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(id) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+            if !is_tab_id(id) || live.contains(id) {
+                continue;
+            }
+            let old = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age >= ttl);
+            if old {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
     }
 
     pub fn dir(&self) -> &Path {
@@ -877,6 +958,59 @@ mod tests {
         let s = store.load_client_state();
         assert_eq!(s.get("dbms.tabs.v1").map(String::as_str), Some("{\"tabs\":[]}"));
         assert!(!s.contains_key("dbms.lang"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn client_state_reports_too_large_values_and_keeps_the_rest() {
+        let dir = temp_dir("client-state-large");
+        let store = Store::new(dir.clone(), Arc::new(MemorySecretStore::default()));
+        let set = |k: &str, v: String| BTreeMap::from([(k.to_string(), Some(v))]);
+        assert!(store.update_client_state(set("dbms.tabs.v1", "old".into())).unwrap().is_empty());
+        let mut c = set("dbms.tabs.v1", "x".repeat(CLIENT_STATE_MAX_VALUE + 1));
+        c.insert("dbms.lang".into(), Some("ko".into()));
+        assert_eq!(store.update_client_state(c).unwrap(), vec!["dbms.tabs.v1".to_string()]);
+        let s = store.load_client_state();
+        assert_eq!(s.get("dbms.tabs.v1").map(String::as_str), Some("old"));
+        assert_eq!(s.get("dbms.lang").map(String::as_str), Some("ko"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tab_bodies_round_trip_and_reject_paths() {
+        let dir = temp_dir("tab-bodies");
+        let store = Store::new(dir.clone(), Arc::new(MemorySecretStore::default()));
+        let text = "\u{feff}-- 사원\r\nSELECT 1;\n";
+        store.save_tab_body("tab-a_1", text).unwrap();
+        for bad in ["../evil", "tab-../evil", "tab-a/b", "tab-a\\b", "tab-a.b", "other", ""] {
+            assert!(store.save_tab_body(bad, "x").is_err(), "{bad}");
+        }
+        let ids = ["tab-a_1", "tab-missing", "../connections"].map(String::from);
+        let got = store.load_tab_bodies(&ids).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got["tab-a_1"], text);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn orphan_tab_bodies_are_removed_only_when_old_and_unlisted() {
+        let dir = temp_dir("tab-orphans");
+        let store = Store::new(dir.clone(), Arc::new(MemorySecretStore::default()));
+        let zero = std::time::Duration::ZERO;
+        let ids = ["tab-live", "tab-closed"].map(String::from);
+        for id in &ids {
+            store.save_tab_body(id, "x").unwrap();
+        }
+        // 탭 목록이 없으면 지우지 않는다
+        store.remove_orphan_tab_bodies_older_than(zero);
+        assert_eq!(store.load_tab_bodies(&ids).unwrap().len(), 2);
+        let list = "{\"tabs\":[{\"id\":\"tab-live\"}]}".to_string();
+        store.update_client_state(BTreeMap::from([("dbms.tabs.v2".to_string(), Some(list))])).unwrap();
+        // 최근 파일은 남긴다
+        store.remove_orphan_tab_bodies();
+        assert_eq!(store.load_tab_bodies(&ids).unwrap().len(), 2);
+        store.remove_orphan_tab_bodies_older_than(zero);
+        assert_eq!(store.load_tab_bodies(&ids).unwrap().into_keys().collect::<Vec<_>>(), vec!["tab-live".to_string()]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

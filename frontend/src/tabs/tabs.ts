@@ -1,8 +1,9 @@
 import { DataValue, GridContext, MultiDbRun, MultiView, QueryResult, RecordField, SelectedCell, TxMode } from '../types';
-import { setStoredItem } from '../utils/clientState';
+import { LEGACY_TABS_KEY, TABS_KEY, reportSave, setStoredItem, storedTabs } from '../utils/clientState';
 import { PaneLayout, parseLayout } from '../app/paneLayout';
 import { newSlotId } from './resultSlots';
 import type { ResultSlot } from './resultSlots';
+import { saveTabBodies, savedTabBody, usesTabFiles } from './tabFiles';
 
 /** 콘솔 탭 하나의 전체 작업 상태. 활성 탭의 실시간 값은 App 의 state 에 있고, 탭 전환 시 이 구조로 보관/복원한다. */
 export interface TabState {
@@ -89,8 +90,6 @@ export const tabIdOfSession = (sessionId: string) => sessionId.split('::')[0];
 
 export type { RecordField };
 
-const STORAGE_KEY = 'dbms.tabs.v1';
-
 export const newTabId = () => `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 
 /** console, console_1, console_2 ... 중 사용 중이지 않은 이름 (prefix 로 multi 등 다른 이름도 만든다) */
@@ -139,7 +138,10 @@ export const createTab = (name: string, sql: string, connectionId: string | null
 interface PersistedTab {
   id: string;
   name: string;
-  sql: string;
+  /** 본문. 파일에 따로 저장한 탭(file)에는 없다 */
+  sql?: string;
+  /** 본문이 서버의 탭 파일에 있다 (tabFiles) */
+  file?: boolean;
   connectionId: string | null;
   lastUsed: number;
   txMode?: TxMode | null;
@@ -158,11 +160,12 @@ export const loadInitialTabs = (
   defaultSql: string,
 ): { tabs: TabState[]; activeId: string; persisted: boolean; layout: PaneLayout | null } => {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    // 파일 저장: 새 목록, 없으면(업데이트 뒤 첫 실행) 본문까지 든 이전 형식. 이전 형식은 다음 저장 때 파일로 옮긴다
+    const raw = (usesTabFiles() ? storedTabs(TABS_KEY) : null) ?? storedTabs(LEGACY_TABS_KEY);
     if (raw) {
       const saved = JSON.parse(raw) as { tabs: PersistedTab[]; activeId: string; layout?: unknown };
       if (Array.isArray(saved.tabs) && saved.tabs.length > 0) {
-        const tabs = saved.tabs.map((p) => ({
+        const tabs = saved.tabs.map((entry) => ({ ...entry, sql: (entry.file ? savedTabBody(entry.id) : entry.sql) ?? '' })).map((p) => ({
           ...createTab(p.name, p.sql, p.connectionId, p.kind === 'multi' ? 'multi' : p.kind === 'table' && validRef(p.tableRef) ? 'table' : 'sql'),
           ...(p.kind === 'table' && validRef(p.tableRef) ? { tableRef: { schema: p.tableRef.schema, name: p.tableRef.name } } : {}),
           id: p.id,
@@ -190,10 +193,12 @@ const validRef = (r: unknown): r is TableRef =>
 
 export const persistTabs = (tabs: TabState[], activeId: string, layout?: PaneLayout) => {
   try {
+    const files = usesTabFiles();
+    if (files) saveTabBodies(tabs);
     const meta: PersistedTab[] = tabs.map((t) => ({
       id: t.id,
       name: t.name,
-      sql: t.sql,
+      ...(files && t.sql ? { file: true } : { sql: t.sql }),
       connectionId: t.connectionId,
       lastUsed: t.lastUsed,
       txMode: t.txMode,
@@ -204,7 +209,8 @@ export const persistTabs = (tabs: TabState[], activeId: string, layout?: PaneLay
     // 데스크톱 앱 재시작에도 남도록 서버 데이터 폴더에도 보관 (clientState)
     // 창이 하나면 배치는 저장하지 않는다 (이전 형식과 같게)
     const split = layout && layout.root.kind === 'split' ? { layout } : {};
-    setStoredItem(STORAGE_KEY, JSON.stringify({ tabs: meta, activeId, ...split }));
+    const ok = setStoredItem(files ? TABS_KEY : LEGACY_TABS_KEY, JSON.stringify({ tabs: meta, activeId, ...split }));
+    reportSave('tabs', ok ? null : { kind: 'save', detail: 'localStorage' });
   } catch {
     /* 저장 불가 환경에서는 메모리에서만 유지 */
   }
