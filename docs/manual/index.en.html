@@ -367,7 +367,7 @@
     <tr><td>Saves connections</td><td>Only with <code>--persist</code></td><td>Always</td></tr>
   </tbody>
 </table></div>
-<p id="app-version">The title bar shows the app version (for example <code>db-on-rust 0.2.0-rc.23</code>): the window title in the desktop app and the browser tab title in the web build.<a class="since" href="#v0.2.0-rc.4" title="Changed in v0.2.0-rc.4 (version history)">v0.2.0-rc.4</a></p>
+<p id="app-version">The title bar shows the app version (for example <code>db-on-rust 0.2.0-rc.24</code>): the window title in the desktop app and the browser tab title in the web build.<a class="since" href="#v0.2.0-rc.4" title="Changed in v0.2.0-rc.4 (version history)">v0.2.0-rc.4</a></p>
 
 <h3 id="download">Download<a class="since" href="#v0.2.0-rc.1" title="Changed in v0.2.0-rc.1 (version history)">v0.2.0-rc.1</a></h3>
 <p>Download the built executables from the <a id="releases-link" href="https://github.com/OnionStar0325/db-on-rust/releases/latest">Releases page of the GitHub repository</a>. For Windows and Linux, one archive contains both the web server (<code>db-server</code>) and the desktop app (<code>db-on-rust</code>). For macOS, the desktop app is published as a <code>.dmg</code> and the web server as a separate <code>.tar.gz</code>. Open the <code>.dmg</code> and drag <code>db-on-rust.app</code> into the Applications folder; it then starts without a Terminal window.</p>
@@ -839,8 +839,8 @@ SELECT id, customer, amount FROM doc_orders WHERE status = 'PAID' ORDER BY id;</
   <li>Tab layout (Settings &gt; Editor): with <b>Tab set per connection</b> (the default), each connection has its own set of tabs; with <b>Connection per tab</b>, all tabs are in one tab list and each tab keeps its own connection.</li>
   <li>If you switch away from a tab with a running query in the same pane, you are told that the query will be cancelled and asked to confirm. If you move the tab to another pane instead, the query keeps running and its result is shown when you come back.</li>
   <li>Tabs, their SQL, the split layout and each tab's last cursor position (including the selection) are saved and restored after a reload or when the app reopens. If you go to another connection or tab from the sidebar or a palette and come back, you continue typing at that tab's last cursor position.</li>
-  <li id="tab-files">When the app stores files (the desktop app, or the web build with <code>--persist</code>), the SQL of each tab is saved to its own file in the <a href="#data">data folder</a>, and only changed tabs are written. A tab can be up to 128 MB. Tabs over 1 million characters are saved about every 5 seconds while you type. A message appears if a tab cannot be saved. Files of closed tabs are deleted when the app starts, once they are 7 days old.<a class="since" href="#next" title="Changed in the next version (version history)">Next version</a></li>
-  <li id="large-doc">To save memory, tabs over 300,000 lines or about 20 million characters turn off syntax colors, code folding and word wrap. They turn on again when the text gets smaller. Tabs over 2 million characters are not checked for syntax and schema errors (squiggles). Running statements and auto-completion still work.<a class="since" href="#next" title="Changed in the next version (version history)">Next version</a></li>
+  <li id="tab-files">When the app stores files (the desktop app, or the web build with <code>--persist</code>), the SQL of each tab is saved to its own file in the <a href="#data">data folder</a>, and only changed tabs are written. A tab can be up to 128 MB. Tabs over 1 million characters are saved about every 5 seconds while you type. A message appears if a tab cannot be saved. Files of closed tabs are deleted when the app starts, once they are 7 days old.<a class="since" href="#v0.2.0-rc.24" title="Changed in v0.2.0-rc.24 (version history)">v0.2.0-rc.24</a></li>
+  <li id="large-doc">To save memory, tabs over 300,000 lines or about 20 million characters turn off syntax colors, code folding and word wrap. They turn on again when the text gets smaller. Tabs over 2 million characters are not checked for syntax and schema errors (squiggles). Running statements and auto-completion still work.<a class="since" href="#v0.2.0-rc.24" title="Changed in v0.2.0-rc.24 (version history)">v0.2.0-rc.24</a></li>
 </ul>
 
 <h3 id="split">Split editor</h3>
@@ -1278,7 +1278,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. Version history</h2>
 <p>What changed in each version. Each link in an entry jumps to the paragraph that describes the feature and highlights it. In the other direction, the version tag next to a feature (for example <a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a>) links here. Versions with <code>-rc</code> in the name are pre-releases.</p>
-<h3 id="next" class="ver-entry">Next version (unreleased)<span class="meta">In development</span></h3>
+<h3 id="v0.2.0-rc.24" class="ver-entry">v0.2.0-rc.24<span class="meta">2026-12-24</span></h3>
 <ul>
   <li>The SQL of a large tab no longer disappears when the app reopens. Each tab is <a href="#tab-files">saved to its own file</a>, and a message appears if saving fails. Tabs saved by an earlier version are moved on first start.</li>
   <li>Editing <a href="#large-doc">large documents</a> uses less memory. Tabs that become large by pasting also turn off syntax colors, code folding and word wrap.</li>
