@@ -443,6 +443,23 @@ mod native {
     use tokio::task;
     use tokio_util::sync::CancellationToken;
 
+    /// 사전(딕셔너리) 조회가 한 번 왕복할 때 받는 행 수. 드라이버 기본값은 100 이라
+    /// 컬럼이 수만 개인 스키마를 캐시하면 왕복이 수백 번 생기고, 지연이 큰 망에서는 캐시 적재 시간을 넘긴다
+    const DICT_FETCH_ROWS: u32 = 1000;
+    /// 일반 조회(전체 결과를 한 번에 받는 경우)의 왕복당 행 수. 커서와 같은 값
+    const QUERY_FETCH_ROWS: u32 = 500;
+
+    /// 왕복당 행 수를 늘린 `query_as`
+    trait DictQuery {
+        fn dict_query_as<T: oracle::RowValue>(&self, sql: &str, params: &[&dyn oracle::sql_type::ToSql]) -> oracle::Result<oracle::ResultSet<'static, T>>;
+    }
+
+    impl DictQuery for Connection {
+        fn dict_query_as<T: oracle::RowValue>(&self, sql: &str, params: &[&dyn oracle::sql_type::ToSql]) -> oracle::Result<oracle::ResultSet<'static, T>> {
+            self.statement(sql).fetch_array_size(DICT_FETCH_ROWS).prefetch_rows(DICT_FETCH_ROWS).build()?.into_result_set(params)
+        }
+    }
+
     /// 바인드 값 (스레드로 넘기기 위해 소유한 값). 문자열 계열은 VARCHAR2 로 보내고 Oracle 이 컬럼 타입으로 바꾼다
     /// (날짜는 생성기가 TO_TIMESTAMP(:n, 형식) 으로 감싼다)
     enum OraParam {
@@ -651,7 +668,7 @@ mod native {
     fn run_query(conn: &Connection, sql: &str) -> Result<QueryResult, DbError> {
         let start = Instant::now();
         let sql = normalize_oracle_sql(sql);
-        let mut stmt = conn.statement(&sql).build().map_err(qerr)?;
+        let mut stmt = conn.statement(&sql).fetch_array_size(QUERY_FETCH_ROWS).prefetch_rows(QUERY_FETCH_ROWS).build().map_err(qerr)?;
 
         if stmt.is_query() {
             let rs = stmt.query(&[]).map_err(qerr)?;
@@ -757,7 +774,7 @@ mod native {
                         return;
                     }
                 };
-                let mut stmt = match guard.statement(&sql).fetch_array_size(500).build() {
+                let mut stmt = match guard.statement(&sql).fetch_array_size(QUERY_FETCH_ROWS).build() {
                     Ok(s) => s,
                     Err(e) => {
                         let _ = init_tx.send(Err(qerr(e)));
@@ -957,8 +974,8 @@ mod native {
                               WHERE o.owner NOT IN ('SYS','SYSTEM','XDB','MDSYS','CTXSYS','ORDSYS','ORDDATA','OUTLN','WMSYS','DBSNMP','APPQOSSYS','DVSYS','LBACSYS','GSMADMIN_INTERNAL','OJVMSYS','AUDSYS','SYSMAN','EXFSYS') \
                               ORDER BY CASE WHEN o.owner = USER THEN 0 ELSE 1 END, o.owner";
                 let rows = guard
-                    .query_as::<(String,)>(modern, &[])
-                    .or_else(|_| guard.query_as::<(String,)>(legacy, &[]))
+                    .dict_query_as::<(String,)>(modern, &[])
+                    .or_else(|_| guard.dict_query_as::<(String,)>(legacy, &[]))
                     .map_err(schema_err)?;
                 let mut out = Vec::new();
                 for r in rows {
@@ -976,7 +993,7 @@ mod native {
             task::spawn_blocking(move || {
                 let guard = lock(&conn)?;
                 let rows = guard
-                    .query_as::<(String, String, Option<String>)>(
+                    .dict_query_as::<(String, String, Option<String>)>(
                         "SELECT t.table_name, 'TABLE', c.comments FROM all_tables t \
                            LEFT JOIN all_tab_comments c ON c.owner = t.owner AND c.table_name = t.table_name \
                           WHERE t.owner = :1 AND t.nested = 'NO' AND t.table_name NOT LIKE 'BIN$%' \
@@ -1012,7 +1029,7 @@ mod native {
                 let guard = lock(&conn)?;
                 let pks = primary_keys(&guard, &schema, &table)?;
                 let rows = guard
-                    .query_as::<(String, String, Option<i64>, Option<i64>, Option<i64>, String, Option<String>)>(
+                    .dict_query_as::<(String, String, Option<i64>, Option<i64>, Option<i64>, String, Option<String>)>(
                         "SELECT c.column_name, c.data_type, c.data_length, c.data_precision, c.data_scale, c.nullable, m.comments \
                            FROM all_tab_columns c \
                            LEFT JOIN all_col_comments m ON m.owner = c.owner AND m.table_name = c.table_name AND m.column_name = c.column_name \
@@ -1048,7 +1065,7 @@ mod native {
             task::spawn_blocking(move || {
                 let guard = lock(&conn)?;
                 let rows = guard
-                    .query_as::<(String, String, String, Option<String>)>(
+                    .dict_query_as::<(String, String, String, Option<String>)>(
                         "SELECT object_name, object_type, status, TO_CHAR(last_ddl_time, 'YYYY-MM-DD\"T\"HH24:MI:SS') \
                            FROM all_objects \
                           WHERE owner = :1 AND object_type IN ('PROCEDURE', 'FUNCTION') \
@@ -1072,8 +1089,8 @@ mod native {
                     )
                 };
                 let arg_rows = guard
-                    .query_as::<ArgRow>(&args_sql("defaulted"), &[&schema])
-                    .or_else(|_| guard.query_as::<ArgRow>(&args_sql("'N'"), &[&schema]))
+                    .dict_query_as::<ArgRow>(&args_sql("defaulted"), &[&schema])
+                    .or_else(|_| guard.dict_query_as::<ArgRow>(&args_sql("'N'"), &[&schema]))
                     .map_err(schema_err)?;
                 let mut params: HashMap<String, Vec<RoutineParam>> = HashMap::new();
                 for r in arg_rows {
@@ -1130,7 +1147,7 @@ mod native {
                     return Ok(None);
                 }
                 let first = guard
-                    .query_as::<(String, String)>(
+                    .dict_query_as::<(String, String)>(
                         "SELECT table_owner, table_name FROM all_synonyms                           WHERE synonym_name = :1 AND owner IN (USER, 'PUBLIC') AND db_link IS NULL                           ORDER BY CASE WHEN owner = 'PUBLIC' THEN 1 ELSE 0 END",
                         &[&name],
                     )
@@ -1141,7 +1158,7 @@ mod native {
                 let Some(mut target) = first else { return Ok(None) };
                 for _ in 0..5 {
                     let next = guard
-                        .query_as::<(String, String)>(
+                        .dict_query_as::<(String, String)>(
                             "SELECT table_owner, table_name FROM all_synonyms WHERE owner = :1 AND synonym_name = :2 AND db_link IS NULL",
                             &[&target.0, &target.1],
                         )
@@ -1193,7 +1210,7 @@ mod native {
                     Some(s) => s,
                     None => {
                         let rows = guard
-                            .query_as::<(Option<String>,)>(
+                            .dict_query_as::<(Option<String>,)>(
                                 "SELECT text FROM all_source WHERE owner = :1 AND name = :2 AND type = :3 ORDER BY line",
                                 &[&schema, &name, &kind],
                             )
@@ -1223,7 +1240,7 @@ mod native {
             task::spawn_blocking(move || {
                 let guard = lock(&conn)?;
                 let rows = guard
-                    .query_as::<(String, String, Option<String>, String)>(
+                    .dict_query_as::<(String, String, Option<String>, String)>(
                         "SELECT owner, synonym_name, table_owner, table_name FROM all_synonyms \
                           WHERE db_link IS NULL \
                             AND (owner = :1 OR (owner IN ('PUBLIC', USER) AND table_owner = :1)) \
@@ -1250,7 +1267,7 @@ mod native {
             task::spawn_blocking(move || {
                 let guard = lock(&conn)?;
                 let rows = guard
-                    .query_as::<(String, Option<String>)>(
+                    .dict_query_as::<(String, Option<String>)>(
                         "SELECT object_name, procedure_name FROM all_procedures                           WHERE owner = :1 AND object_type = 'PACKAGE'                           ORDER BY object_name, subprogram_id",
                         &[&schema],
                     )
@@ -1280,7 +1297,7 @@ mod native {
             task::spawn_blocking(move || {
                 let guard = lock(&conn)?;
                 let rows = guard
-                    .query_as::<(String, String, Option<String>, Option<String>, Option<String>, String, Option<String>)>(
+                    .dict_query_as::<(String, String, Option<String>, Option<String>, Option<String>, String, Option<String>)>(
                         "SELECT sequence_name, TO_CHAR(increment_by), TO_CHAR(min_value), TO_CHAR(max_value), TO_CHAR(last_number),                                 cycle_flag, TO_CHAR(cache_size)                            FROM all_sequences WHERE sequence_owner = :1 ORDER BY sequence_name",
                         &[&schema],
                     )
@@ -1305,7 +1322,7 @@ mod native {
             let (cols, pks) = task::spawn_blocking(move || {
                 let guard = lock(&conn)?;
                 let col_rows = guard
-                    .query_as::<(String, String, String, Option<i64>, Option<i64>, Option<i64>, String)>(
+                    .dict_query_as::<(String, String, String, Option<i64>, Option<i64>, Option<i64>, String)>(
                         "SELECT table_name, column_name, data_type, data_length, data_precision, data_scale, nullable \
                            FROM all_tab_columns WHERE owner = :1 AND table_name NOT LIKE 'BIN$%' \
                           ORDER BY table_name, column_id",
@@ -1318,7 +1335,7 @@ mod native {
                 }
 
                 let pk_rows = guard
-                    .query_as::<(String, String)>(
+                    .dict_query_as::<(String, String)>(
                         "SELECT c.table_name, cc.column_name FROM all_constraints c \
                            JOIN all_cons_columns cc ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name \
                           WHERE c.constraint_type = 'P' AND c.owner = :1",
@@ -1388,7 +1405,7 @@ mod native {
 
     fn primary_keys(conn: &Connection, schema: &str, table: &str) -> Result<Vec<String>, DbError> {
         let rows = conn
-            .query_as::<(String,)>(
+            .dict_query_as::<(String,)>(
                 "SELECT cc.column_name FROM all_constraints c \
                    JOIN all_cons_columns cc ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name \
                   WHERE c.constraint_type = 'P' AND c.owner = :1 AND c.table_name = :2 \
