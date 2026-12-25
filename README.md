@@ -15,6 +15,8 @@ Rust와 비동기 런타임(Tokio)으로 구동되는 크로스플랫폼 멀티 
 - 📖 **사용 설명서**: [https://onionstar0325.github.io/db-on-rust/manual/](https://onionstar0325.github.io/db-on-rust/manual/)
 - ⬇️ **내려받기**: [Releases](https://github.com/OnionStar0325/db-on-rust/releases/latest) (Windows, macOS, Linux)
 
+![결과 그리드에서 셀 두 개를 고치고 UPDATE 문을 확인한 뒤 DB에 적용하는 화면](docs/manual/video/grid-edit.gif)
+
 ---
 
 ## 🌟 주요 기능

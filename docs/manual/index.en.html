@@ -89,6 +89,9 @@
     display: block; max-width: 100%; height: auto; border: 1px solid var(--border);
     border-radius: 6px; background: var(--panel); cursor: zoom-in;
   }
+  figure video {
+    display: block; width: 100%; height: auto; border: 1px solid var(--border); border-radius: 6px; background: var(--panel);
+  }
   figcaption { color: var(--muted); font-size: 13px; margin-top: 6px; }
   /* 아이콘 표와 그림 위 영역 번호 */
   .ico { width: 16px; height: 16px; vertical-align: -3px; color: var(--icon); }
@@ -152,6 +155,7 @@
     h2, h3, h4 { break-after: avoid; }
     figure, table, pre, .note, .warn, .tip, tr { break-inside: avoid; }
     figure img { cursor: default; }
+    figure.video { display: none; }
     .table-wrap { overflow: visible; }
     .grid2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     a { text-decoration: none; }
@@ -973,6 +977,11 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <figure id="fig-06-grid-edit">
   <img src="img/06-grid-edit.png" alt="Edited cells highlighted in yellow, with a preview of the UPDATE statements in Apply SQL on the right" width="1440" height="860">
   <figcaption>Figure 6-3. Two cells edited. Apply SQL on the right shows the statements that will run (Dry-Run).</figcaption>
+</figure>
+
+<figure id="vid-01-grid-edit" class="video">
+  <video src="video/grid-edit.mp4" poster="video/grid-edit.png" width="1440" height="860" controls muted playsinline preload="none" aria-label="Editing two cells and applying them to the database"></video>
+  <figcaption>Video 6-1. From editing cells to applying them (14 seconds, no sound). Edit <code>status</code> in row 2 and <code>amount</code> in row 4, check the statements in Apply SQL, then click <b>Apply (2)</b> and confirm in the dialog.</figcaption>
 </figure>
 
 <h3 id="grid-edit-add">Adding rows</h3>

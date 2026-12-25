@@ -15,6 +15,8 @@ db-on-rust is a cross-platform database management tool built on Rust and the To
 - 📖 **User manual**: [https://onionstar0325.github.io/db-on-rust/manual/index.en.html](https://onionstar0325.github.io/db-on-rust/manual/index.en.html) (Korean: [index.html](https://onionstar0325.github.io/db-on-rust/manual/))
 - ⬇️ **Download**: [Releases](https://github.com/OnionStar0325/db-on-rust/releases/latest) (Windows, macOS, Linux)
 
+![Editing two cells in the result grid, reviewing the UPDATE statements, and applying them to the database](docs/manual/video/grid-edit.gif)
+
 ---
 
 ## 🌟 Features

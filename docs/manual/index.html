@@ -90,6 +90,9 @@
     display: block; max-width: 100%; height: auto; border: 1px solid var(--border);
     border-radius: 6px; background: var(--panel); cursor: zoom-in;
   }
+  figure video {
+    display: block; width: 100%; height: auto; border: 1px solid var(--border); border-radius: 6px; background: var(--panel);
+  }
   figcaption { color: var(--muted); font-size: 13px; margin-top: 6px; }
   /* 아이콘 표와 그림 위 영역 번호 */
   .ico { width: 16px; height: 16px; vertical-align: -3px; color: var(--icon); }
@@ -153,6 +156,7 @@
     h2, h3, h4 { break-after: avoid; }
     figure, table, pre, .note, .warn, .tip, tr { break-inside: avoid; }
     figure img { cursor: default; }
+    figure.video { display: none; }
     .table-wrap { overflow: visible; }
     .grid2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     a { text-decoration: none; }
@@ -973,6 +977,11 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <figure id="fig-06-grid-edit">
   <img src="img/06-grid-edit.png" alt="수정한 셀이 노란색으로 표시되고 오른쪽 Apply SQL에 UPDATE 문 미리보기" width="1440" height="860">
   <figcaption>그림 6-3. 셀 두 개를 고친 상태. 오른쪽 Apply SQL에 만들어질 문장이 보입니다 (Dry-Run).</figcaption>
+</figure>
+
+<figure id="vid-01-grid-edit" class="video">
+  <video src="video/grid-edit.mp4" poster="video/grid-edit.png" width="1440" height="860" controls muted playsinline preload="none" aria-label="셀 두 개를 고쳐 DB에 적용하는 과정"></video>
+  <figcaption>영상 6-1. 셀 수정부터 적용까지 (14초, 소리 없음). 2번 행의 <code>status</code>와 4번 행의 <code>amount</code>를 고치고, Apply SQL의 문장을 본 뒤 <b>Apply (2)</b>를 눌러 확인 창에서 적용합니다.</figcaption>
 </figure>
 
 <h3 id="grid-edit-add">행 추가하기</h3>

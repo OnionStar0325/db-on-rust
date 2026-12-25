@@ -9,6 +9,7 @@
 | `docs/manual/index.html` | 한국어판 (기준 문서) |
 | `docs/manual/index.en.html` | 영문판 |
 | `docs/manual/img/` | 스크린샷 (두 언어판이 함께 씀) |
+| `docs/manual/video/` | 영상(MP4)과 재생 전 화면(PNG), README용 GIF (두 언어판이 함께 씀) |
 | `docs/.nojekyll` | Jekyll 처리를 끈다 (지우지 않는다) |
 
 - 두 언어판은 **같은 내용, 같은 구조**입니다. 한쪽을 고치면 같은 커밋에서 다른 쪽도 고칩니다.
@@ -31,6 +32,18 @@
 - 그림은 `<figure>` + `<figcaption>그림 N. …</figcaption>`으로 넣고, 번호는 문서 순서대로 매깁니다. 그림을 넣거나 빼면 뒤 번호를 모두 고칩니다.
 - 스크린샷은 한국어 화면으로 찍습니다 (영문판은 이를 머리말에 안내).
 - 테스트 DB 접속 정보(호스트, 계정, 비밀번호)가 화면에 보이지 않게 찍습니다.
+
+### 3.1 영상
+
+조작 순서나 화면 변화가 핵심인 기능에만 영상을 넣습니다. 설정 화면처럼 읽는 화면은 스크린샷으로 충분합니다.
+
+- `scripts/record-manual.py`로 녹화합니다 (`python scripts/record-manual.py grid-edit`). 새 영상은 이 스크립트에 장면 함수로 추가합니다. 앱 화면이 바뀌면 다시 실행합니다.
+- 녹화에는 Oracle 샘플 DB를 씁니다. 접속 주소는 환경 변수 `MANUAL_ORACLE_URL`로만 넘기고 저장소에 적지 않습니다. 샘플 데이터(`scripts/manual-sample-oracle.sql`)가 없으면 `python scripts/record-manual.py --seed`를 먼저 한 번 실행합니다. 화면에는 접속 이름만 나오게 합니다.
+- 화면은 1440×860, 길이는 15초 이내, 파일은 1MB 이내로 합니다. 소리는 넣지 않습니다.
+- 누른 키는 화면 자막으로 보여 줍니다. 두 언어판이 함께 쓰므로 자막에는 키 이름만 씁니다.
+- `<figure class="video">` 안에 `<video controls muted playsinline preload="none">`로 넣고 `poster`, `width`, `height`, `aria-label`을 꼭 넣습니다. 자동 재생하지 않습니다.
+- 번호는 그림과 따로 `영상 N-M.`으로 매깁니다. 캡션에 조작 순서를 글로 적습니다.
+- 인쇄(PDF)에서는 영상이 빠집니다. 영상에만 있는 내용이 없도록 본문과 스크린샷을 남겨 둡니다.
 
 ## 4. 버전 표시와 버전 기록
 
