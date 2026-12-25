@@ -41,8 +41,8 @@
 - 녹화에는 Oracle 샘플 DB를 씁니다. 접속 주소는 환경 변수 `MANUAL_ORACLE_URL`로만 넘기고 저장소에 적지 않습니다. 샘플 데이터(`scripts/manual-sample-oracle.sql`)가 없으면 `python scripts/record-manual.py --seed`를 먼저 한 번 실행합니다. 화면에는 접속 이름만 나오게 합니다.
 - 화면은 1440×860, 길이는 15초 이내, 파일은 1MB 이내로 합니다. 소리는 넣지 않습니다.
 - 누른 키는 화면 자막으로 보여 줍니다. 두 언어판이 함께 쓰므로 자막에는 키 이름만 씁니다.
-- `<figure class="video">` 안에 `<video controls muted playsinline preload="none">`로 넣고 `poster`, `width`, `height`, `aria-label`을 꼭 넣습니다. 자동 재생하지 않습니다.
-- 번호는 그림과 따로 `영상 N-M.`으로 매깁니다. 캡션에 조작 순서를 글로 적습니다.
+- `<figure class="video">` 안에 `<video controls muted loop playsinline preload="none">`로 넣고 `poster`, `width`, `height`, `aria-label`을 꼭 넣습니다. 스크롤이 멈췄을 때 화면에 보이는 영상을 페이지 스크립트가 자동으로 반복 재생합니다. 동작 줄이기를 켠 환경에서는 자동 재생하지 않습니다.
+- 번호는 그림과 따로 `영상 N-M.`으로 매깁니다. 캡션에 조작 순서를 글로 적습니다. 영상 길이와 소리 유무는 적지 않습니다.
 - 인쇄(PDF)에서는 영상이 빠집니다. 영상에만 있는 내용이 없도록 본문과 스크린샷을 남겨 둡니다.
 
 ## 4. 버전 표시와 버전 기록
