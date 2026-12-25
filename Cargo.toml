@@ -50,3 +50,5 @@ db-formatter = { path = "crates/db-formatter" }
 # 번들 SQLite 소스만 sqlite3mc 로 바뀌었고, 키가 없으면 일반 SQLite 와 똑같이 동작한다 (vendor/libsqlite3-sys/PATCHED.md)
 [patch.crates-io]
 libsqlite3-sys = { path = "vendor/libsqlite3-sys" }
+# Oracle: 고유 JSON 컬럼을 문자열로 읽도록 한 곳을 고친 사본 (vendor/oracle/PATCHED.md)
+oracle = { path = "vendor/oracle" }

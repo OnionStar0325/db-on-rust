@@ -6,7 +6,7 @@
 //! (Oracle Instant Client 가 PATH 에 있어야 한다)
 #![cfg(feature = "oracle")]
 
-use db_core::{DataValue, DbConnection, DbDriver, RowData};
+use db_core::{ColumnType, DataValue, DbConnection, DbDriver, RowData};
 use db_drivers::OracleDriver;
 use tokio_util::sync::CancellationToken;
 
@@ -384,4 +384,43 @@ async fn oracle_routines() {
         exec(&mut conn, &format!("DROP PROCEDURE {n}")).await;
     }
     exec(&mut conn, &format!("DROP FUNCTION {f}")).await;
+}
+
+/// 고유 JSON 컬럼 (21c 이상): 일반 조회와 커서 모두 JSON 값으로 읽는다. Instant Client 도 21 이상이어야 한다
+#[tokio::test]
+async fn oracle_native_json_column() {
+    let Some(url) = url() else {
+        eprintln!("ORACLE_TEST_URL not set; skipping");
+        return;
+    };
+    let mut conn = OracleDriver.connect(&url).await.expect("connect");
+    let t = table_name();
+    exec(&mut conn, &format!("CREATE TABLE {t} (ID NUMBER(10) PRIMARY KEY, DOC JSON)")).await;
+    exec(&mut conn, &format!(r#"INSERT INTO {t} VALUES (1, '{{"a":[1,2],"name":"가나다"}}')"#)).await;
+    exec(&mut conn, &format!("INSERT INTO {t} VALUES (2, NULL)")).await;
+    // VARCHAR2 한도(4000바이트)를 넘는 값
+    exec(
+        &mut conn,
+        &format!("INSERT INTO {t} SELECT 3, JSON_ARRAY(RPAD('x', 4000, 'x'), RPAD('y', 4000, 'y'), RPAD('z', 4000, 'z') RETURNING JSON) FROM dual"),
+    )
+    .await;
+
+    // 단언이 실패해도 테이블을 지우도록 결과를 먼저 모은다
+    let sql = format!("SELECT ID, DOC FROM {t} ORDER BY ID");
+    let query = conn.execute_query(&sql, &[], tok()).await.map(|r| (r.columns, r.rows));
+    let cursor = match conn.open_cursor(&sql, &[], tok()).await {
+        Ok(mut cur) => cur.fetch(100).await.map(|(rows, _)| (cur.columns().to_vec(), rows)),
+        Err(e) => Err(e),
+    };
+    exec(&mut conn, &format!("DROP TABLE {t} PURGE")).await;
+
+    for (label, result) in [("query", query), ("cursor", cursor)] {
+        let (columns, rows) = result.unwrap_or_else(|e| panic!("{label}: {e}"));
+        assert_eq!(columns[1].data_type, ColumnType::Json, "{label}");
+        assert_eq!(columns[1].raw_type_name, "JSON", "{label}");
+        assert_eq!(rows.len(), 3, "{label}");
+        assert!(matches!(&rows[0].values[1], DataValue::Json(j) if *j == serde_json::json!({ "a": [1, 2], "name": "가나다" })), "{label}: {:?}", rows[0]);
+        assert!(matches!(rows[1].values[1], DataValue::Null), "{label}: {:?}", rows[1]);
+        assert!(matches!(&rows[2].values[1], DataValue::Json(j) if j[2].as_str().is_some_and(|s| s.len() == 4000)), "{label}");
+    }
 }

@@ -580,6 +580,7 @@ mod native {
             OracleType::Timestamp(_) | OracleType::TimestampTZ(_) | OracleType::TimestampLTZ(_) => ColumnType::DateTime,
             OracleType::Raw(_) | OracleType::BLOB | OracleType::LongRaw => ColumnType::Blob,
             OracleType::Boolean => ColumnType::Boolean,
+            OracleType::Json => ColumnType::Json,
             _ => ColumnType::Text,
         }
     }
