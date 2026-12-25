@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS products (
   category   VARCHAR2(30)  NOT NULL,
   price      NUMBER(10)    NOT NULL,
   stock      NUMBER(10)    NOT NULL,
-  spec       JSON
+  spec       VARCHAR2(400) CONSTRAINT ck_products_spec CHECK (spec IS JSON)
 )
 /
 CREATE TABLE IF NOT EXISTS orders (
@@ -69,8 +69,8 @@ WHERE NOT EXISTS (SELECT 1 FROM customers)
 INSERT INTO products (id, name, category, price, stock, spec)
 SELECT n, DECODE(MOD(n, 4), 0, 'Compact ', 1, 'Classic ', 2, 'Pro ', 'Light ') || item, category,
        5000 + MOD(n * 37, 60) * 1000, MOD(n * 53, 200),
-       JSON('{"color":"' || DECODE(MOD(n, 3), 0, 'black', 1, 'white', 'gray') || '","weight_g":' || (150 + n * 25)
-            || ',"tags":["' || LOWER(category) || '","new"],"size":{"w":' || (10 + n) || ',"h":' || (5 + MOD(n, 9)) || '}}')
+       '{"color":"' || DECODE(MOD(n, 3), 0, 'black', 1, 'white', 'gray') || '","weight_g":' || (150 + n * 25)
+            || ',"tags":["' || LOWER(category) || '","new"],"size":{"w":' || (10 + n) || ',"h":' || (5 + MOD(n, 9)) || '}}'
 FROM (SELECT LEVEL n,
              DECODE(MOD(LEVEL, 6), 0, 'Keyboard', 1, 'Mouse', 2, 'Desk Lamp', 3, 'Notebook', 4, 'Backpack', 'Mug') item,
              DECODE(MOD(LEVEL, 6), 0, 'DIGITAL', 1, 'DIGITAL', 2, 'HOME', 3, 'OFFICE', 4, 'FASHION', 'HOME') category

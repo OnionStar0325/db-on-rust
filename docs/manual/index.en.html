@@ -729,6 +729,11 @@ ORDER BY o.amount DESC;</code></pre>
   <figcaption>Figure 5-7. Sequence suggestions. They appear with tables and views and show the increment.</figcaption>
 </figure>
 
+<figure id="vid-02-autocomplete" class="video">
+  <video src="video/autocomplete.mp4" poster="video/autocomplete.png" width="1440" height="860" controls muted playsinline preload="none" aria-label="Writing a join query with auto-completion"></video>
+  <figcaption>Video 5-1. Writing a query with auto-completion (13 seconds, no sound). Pick ORDER_ITEMS with <code>orderi</code> and STATUS with <code>o.st</code>, insert each with <kbd>Enter</kbd>, then run with <kbd>Ctrl+Enter</kbd>.</figcaption>
+</figure>
+
 <h3 id="editing">Editing, fonts, highlighting</h3>
 <p><b>Font</b>: change the font, size, line height, weight and ligatures in Settings &gt; Editor &gt; Editor font (with a preview). While the editor has focus, <kbd>Ctrl</kbd>+mouse wheel up makes the font larger and wheel down makes it smaller (8–40px; the new size is saved and applied to every editor pane). You can turn this off on the same screen.</p>
 <p><b>Editing shortcuts</b>: <kbd>Ctrl+D</kbd> duplicates the line, <kbd>Ctrl+Y</kbd> deletes the line, <kbd>Alt+J</kbd> adds the next occurrence to the selection, <kbd>Alt+Shift+J</kbd> removes the last added selection, and <kbd>Ctrl+Shift+I</kbd> toggles column (vertical) selection mode. <kbd>F2</kbd> moves to the next error (red wavy underline) after the cursor and shows its description. Pressing it again moves to the following error; after the last error it goes back to the first. <kbd>Ctrl+W</kbd> expands the selection by SQL structure: word (for a string, inside the quotes → including the quotes) → qualified name (<code>A.COL</code>) → SELECT list item or condition (<code>b + c AS x</code>, <code>x = 1</code>) → inside the parentheses → including the parentheses → clause (<code>WHERE …</code>) → statement → whole document. <kbd>Ctrl+Shift+W</kbd> undoes the expansion one step at a time. In the web build, the browser handles <kbd>Ctrl+W</kbd> first (it closes the browser tab), so use <kbd>Alt+Shift+↑</kbd> / <kbd>Alt+Shift+↓</kbd> instead (both key sets work). Monaco's built-in shortcuts that conflict with app shortcuts are released, so only the app action runs (redo is <kbd>Ctrl+Shift+Z</kbd>).</p>
@@ -794,6 +799,11 @@ SELECT id, customer, amount FROM doc_orders WHERE status = 'PAID' ORDER BY id;</
 <figure id="fig-32b-quick-definition-view">
   <img src="img/32b-quick-definition-view.png" alt="Ctrl+Q on doc_order_summary: popup with the CREATE OR REPLACE VIEW definition" width="900" height="380">
   <figcaption>Figure 5-11. <kbd>Ctrl+Q</kbd> on a view. It shows the view definition read from the database.</figcaption>
+</figure>
+
+<figure id="vid-03-definition" class="video">
+  <video src="video/definition.mp4" poster="video/definition.png" width="1440" height="860" controls muted playsinline preload="none" aria-label="Going to an alias definition and viewing a table definition"></video>
+  <figcaption>Video 5-2. Alias navigation and quick definition (11 seconds, no sound). Hover over the alias <code>s</code> to see the inline view, <kbd>Ctrl</kbd>+click to go to it, then press <kbd>Ctrl+Q</kbd> on <code>orders</code> to see the table definition.</figcaption>
 </figure>
 
 <h3 id="table-definition">Table definition tab<a class="since" href="#v0.2.0-rc.7" title="Changed in v0.2.0-rc.7 (version history)">v0.2.0-rc.7</a></h3>
@@ -911,6 +921,11 @@ ORDER BY id;</code></pre>
   <figcaption>Figure 5-17. Query compare. The first line differs only in a comment (grey); the fourth line has a different condition (blue).</figcaption>
 </figure>
 
+<figure id="vid-04-query-compare" class="video">
+  <video src="video/query-compare.mp4" poster="video/query-compare.png" width="1440" height="860" controls muted playsinline preload="none" aria-label="Comparing two queries and applying one condition to the editor"></video>
+  <figcaption>Video 5-3. Query compare (10 seconds, no sound). With another query on the clipboard, open the window with <kbd>Ctrl+Alt+D</kbd>, go to the second difference with <kbd>F7</kbd>, copy its condition with <kbd>Alt+←</kbd>, then click <b>에디터에 적용</b> (Apply to editor).</figcaption>
+</figure>
+
 <!-- ============================================================ 6 -->
 <h2 id="grid">6. Result grid</h2>
 <p id="grid-overview"><b>Overview</b>: the result grid is the bottom-panel tab that shows query results as rows and columns. You can sort, filter, copy and export, and edit cells of a single-table result and apply the changes to the database.</p>
@@ -931,6 +946,11 @@ ORDER BY id;</code></pre>
 <figure id="fig-35-multi-results">
   <img src="img/35-multi-results.png" alt="Bottom panel with tabs Result 1, Result 2 and Result 3. Result 2 is selected, and each tab shows the table name and row count" width="1440" height="860">
   <figcaption>Figure 6-1. Multiple result grids. Three statements were run one after another with <kbd>Ctrl+\</kbd>, and Result 2 is shown.</figcaption>
+</figure>
+
+<figure id="vid-05-multi-results" class="video">
+  <video src="video/multi-results.mp4" poster="video/multi-results.png" width="1440" height="860" controls muted playsinline preload="none" aria-label="Opening the results of three statements in separate result grids"></video>
+  <figcaption>Video 6-1. Multiple result grids (12 seconds, no sound). Run the first statement with <kbd>Ctrl+Enter</kbd> and the next two with <kbd>Ctrl+\</kbd>, then click Result 1 and Result 2 to go back to the earlier results.</figcaption>
 </figure>
 <ul>
   <li>Click a tab to switch to that result. Cell edits, added and deleted rows, the selected cell and the scroll position are kept separately for each result. A result tab with unapplied changes is marked with <code>*</code>.</li>
@@ -981,7 +1001,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 
 <figure id="vid-01-grid-edit" class="video">
   <video src="video/grid-edit.mp4" poster="video/grid-edit.png" width="1440" height="860" controls muted playsinline preload="none" aria-label="Editing two cells and applying them to the database"></video>
-  <figcaption>Video 6-1. From editing cells to applying them (14 seconds, no sound). Edit <code>status</code> in row 2 and <code>amount</code> in row 4, check the statements in Apply SQL, then click <b>Apply (2)</b> and confirm in the dialog.</figcaption>
+  <figcaption>Video 6-2. From editing cells to applying them (14 seconds, no sound). Edit <code>status</code> in row 2 and <code>amount</code> in row 4, check the statements in Apply SQL, then click <b>Apply (2)</b> and confirm in the dialog.</figcaption>
 </figure>
 
 <h3 id="grid-edit-add">Adding rows</h3>
@@ -1147,6 +1167,11 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <figure id="fig-25-settings-templates">
   <img src="img/25-settings-templates.png" alt="Settings: Live Templates tab" width="1440" height="860">
   <figcaption>Figure 11-2. Live Templates</figcaption>
+</figure>
+
+<figure id="vid-06-live-template" class="video">
+  <video src="video/live-template.mp4" poster="video/live-template.png" width="1440" height="860" controls muted playsinline preload="none" aria-label="Expanding the ij abbreviation into an INNER JOIN and filling it in"></video>
+  <figcaption>Video 11-1. Live Templates (12 seconds, no sound). Type <code>ij</code>, expand it with <kbd>Tab</kbd>, then fill in each field and press <kbd>Tab</kbd> to move on. The alias changes in both places at once.</figcaption>
 </figure>
 <p>Manages the templates that expand when you type an abbreviation in the editor and press <kbd>Tab</kbd>. Pick one in the list on the left and edit its <b>Abbreviation</b>, <b>Description</b>, <b>Template text</b> and <b>Enabled</b> state on the right. The buttons are <b>Add template</b>, <b>Delete</b> and <b>Restore defaults</b>.</p>
 <ul>

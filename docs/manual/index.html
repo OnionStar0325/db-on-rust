@@ -729,6 +729,11 @@ ORDER BY o.amount DESC;</code></pre>
   <figcaption>그림 5-7. 시퀀스 추천. 테이블·뷰와 함께 나오고 증가값을 보여 줍니다.</figcaption>
 </figure>
 
+<figure id="vid-02-autocomplete" class="video">
+  <video src="video/autocomplete.mp4" poster="video/autocomplete.png" width="1440" height="860" controls muted playsinline preload="none" aria-label="자동 완성으로 조인 쿼리를 작성하는 과정"></video>
+  <figcaption>영상 5-1. 자동 완성으로 쿼리 쓰기 (13초, 소리 없음). <code>orderi</code>로 ORDER_ITEMS를, <code>o.st</code>로 STATUS를 골라 <kbd>Enter</kbd>로 넣고 <kbd>Ctrl+Enter</kbd>로 실행합니다.</figcaption>
+</figure>
+
 <h3 id="editing">편집·글꼴·하이라이트</h3>
 <p><b>글꼴</b>: 설정 &gt; 에디터 &gt; 에디터 글꼴에서 글꼴·크기·줄 높이·굵기·합자를 바꿉니다 (미리보기 있음). 에디터에 포커스가 있을 때 <kbd>Ctrl</kbd>+마우스 휠을 위로 굴리면 글꼴이 커지고 아래로 굴리면 작아집니다 (8~40px, 바꾼 크기는 저장되고 모든 에디터 창에 적용). 이 기능은 같은 화면에서 끌 수 있습니다.</p>
 <p><b>편집 단축키</b>: <kbd>Ctrl+D</kbd> 줄 복제, <kbd>Ctrl+Y</kbd> 줄 삭제, <kbd>Alt+J</kbd> 다음 같은 항목을 선택에 추가, <kbd>Alt+Shift+J</kbd> 마지막에 추가한 선택 빼기, <kbd>Ctrl+Shift+I</kbd> 컬럼(세로) 선택 모드. <kbd>F2</kbd>는 커서 다음의 오류(빨간색 물결선) 위치로 옮기고 설명을 띄웁니다. 계속 누르면 다음 오류로 이동하고, 마지막 오류 다음에는 다시 첫 오류로 돌아갑니다. <kbd>Ctrl+W</kbd>는 선택 영역을 SQL 구조 단위로 넓힙니다: 단어(문자열은 따옴표 안 → 따옴표 포함) → 접두사가 붙은 이름(<code>A.COL</code>) → SELECT 목록 항목·조건식(<code>b + c AS x</code>, <code>x = 1</code>) → 괄호 안 → 괄호 포함 → 절(<code>WHERE …</code>) → 문장 → 문서 전체. <kbd>Ctrl+Shift+W</kbd>는 넓힌 단계를 하나씩 되돌립니다. 웹 빌드에서는 브라우저가 <kbd>Ctrl+W</kbd>를 탭 닫기로 먼저 처리하므로 <kbd>Alt+Shift+↑</kbd> / <kbd>Alt+Shift+↓</kbd>를 씁니다 (두 키 모두 동작). 앱 단축키와 겹치는 Monaco 기본 단축키는 해제되어 앱 동작만 실행됩니다 (다시 실행은 <kbd>Ctrl+Shift+Z</kbd>).</p>
@@ -794,6 +799,11 @@ SELECT id, customer, amount FROM doc_orders WHERE status = 'PAID' ORDER BY id;</
 <figure id="fig-32b-quick-definition-view">
   <img src="img/32b-quick-definition-view.png" alt="doc_order_summary에서 Ctrl+Q: CREATE OR REPLACE VIEW 정의 팝업" width="900" height="380">
   <figcaption>그림 5-11. 뷰에서 <kbd>Ctrl+Q</kbd>. DB에서 읽은 뷰 정의를 보여 줍니다.</figcaption>
+</figure>
+
+<figure id="vid-03-definition" class="video">
+  <video src="video/definition.mp4" poster="video/definition.png" width="1440" height="860" controls muted playsinline preload="none" aria-label="별칭의 정의로 이동하고 테이블 정의를 보는 과정"></video>
+  <figcaption>영상 5-2. 별칭 이동과 정의 보기 (11초, 소리 없음). 별칭 <code>s</code>에 마우스를 올려 인라인 뷰를 보고, <kbd>Ctrl</kbd>+클릭으로 그 위치로 옮긴 뒤, <code>orders</code>에서 <kbd>Ctrl+Q</kbd>로 테이블 정의를 봅니다.</figcaption>
 </figure>
 
 <h3 id="table-definition">테이블 정의 탭<a class="since" href="#v0.2.0-rc.7" title="v0.2.0-rc.7에서 바뀐 내용 (버전 기록)">v0.2.0-rc.7</a></h3>
@@ -911,6 +921,11 @@ ORDER BY id;</code></pre>
   <figcaption>그림 5-17. 쿼리 비교. 주석만 다른 첫 줄은 회색, 조건이 바뀐 넷째 줄은 파란색입니다.</figcaption>
 </figure>
 
+<figure id="vid-04-query-compare" class="video">
+  <video src="video/query-compare.mp4" poster="video/query-compare.png" width="1440" height="860" controls muted playsinline preload="none" aria-label="두 쿼리를 비교해 조건 하나를 에디터에 적용하는 과정"></video>
+  <figcaption>영상 5-3. 쿼리 비교 (10초, 소리 없음). 클립보드에 다른 쿼리를 복사해 둔 상태에서 <kbd>Ctrl+Alt+D</kbd>로 열고, <kbd>F7</kbd>로 둘째 차이로 옮겨 <kbd>Alt+←</kbd>로 조건을 가져온 뒤 <b>에디터에 적용</b>을 누릅니다.</figcaption>
+</figure>
+
 <!-- ============================================================ 6 -->
 <h2 id="grid">6. 결과 그리드</h2>
 <p id="grid-overview"><b>개요</b>: 결과 그리드는 쿼리 결과를 행과 컬럼으로 보여 주는 하단 패널의 탭입니다. 정렬·필터·복사·내보내기를 하고, 단일 테이블 결과는 셀을 편집해 DB에 적용할 수 있습니다.</p>
@@ -931,6 +946,11 @@ ORDER BY id;</code></pre>
 <figure id="fig-35-multi-results">
   <img src="img/35-multi-results.png" alt="하단 패널에 Result 1, Result 2, Result 3 탭. Result 2가 선택되어 있고 각 탭에 테이블 이름과 행 수가 보인다" width="1440" height="860">
   <figcaption>그림 6-1. 여러 결과 그리드. 세 문장을 차례로 <kbd>Ctrl+\</kbd>로 실행한 뒤 Result 2를 보고 있습니다.</figcaption>
+</figure>
+
+<figure id="vid-05-multi-results" class="video">
+  <video src="video/multi-results.mp4" poster="video/multi-results.png" width="1440" height="860" controls muted playsinline preload="none" aria-label="세 문장의 결과를 각각 다른 결과 그리드에 여는 과정"></video>
+  <figcaption>영상 6-1. 여러 결과 그리드 (12초, 소리 없음). 첫 문장은 <kbd>Ctrl+Enter</kbd>로, 다음 두 문장은 <kbd>Ctrl+\</kbd>로 실행한 뒤 Result 1과 Result 2를 눌러 앞의 결과를 다시 봅니다.</figcaption>
 </figure>
 <ul>
   <li>탭을 클릭하면 그 결과로 바뀝니다. 셀 편집, 추가·삭제한 행, 선택 셀, 스크롤 위치는 결과마다 따로 남습니다. 적용하지 않은 변경이 있는 결과 탭에는 <code>*</code>가 표시됩니다.</li>
@@ -981,7 +1001,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 
 <figure id="vid-01-grid-edit" class="video">
   <video src="video/grid-edit.mp4" poster="video/grid-edit.png" width="1440" height="860" controls muted playsinline preload="none" aria-label="셀 두 개를 고쳐 DB에 적용하는 과정"></video>
-  <figcaption>영상 6-1. 셀 수정부터 적용까지 (14초, 소리 없음). 2번 행의 <code>status</code>와 4번 행의 <code>amount</code>를 고치고, Apply SQL의 문장을 본 뒤 <b>Apply (2)</b>를 눌러 확인 창에서 적용합니다.</figcaption>
+  <figcaption>영상 6-2. 셀 수정부터 적용까지 (14초, 소리 없음). 2번 행의 <code>status</code>와 4번 행의 <code>amount</code>를 고치고, Apply SQL의 문장을 본 뒤 <b>Apply (2)</b>를 눌러 확인 창에서 적용합니다.</figcaption>
 </figure>
 
 <h3 id="grid-edit-add">행 추가하기</h3>
@@ -1147,6 +1167,11 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <figure id="fig-25-settings-templates">
   <img src="img/25-settings-templates.png" alt="설정: Live Templates 탭" width="1440" height="860">
   <figcaption>그림 11-2. Live Templates</figcaption>
+</figure>
+
+<figure id="vid-06-live-template" class="video">
+  <video src="video/live-template.mp4" poster="video/live-template.png" width="1440" height="860" controls muted playsinline preload="none" aria-label="ij 약어를 INNER JOIN 문장으로 펼쳐 채우는 과정"></video>
+  <figcaption>영상 11-1. Live Templates (12초, 소리 없음). <code>ij</code>를 입력하고 <kbd>Tab</kbd>으로 펼친 뒤, 자리마다 입력하고 <kbd>Tab</kbd>으로 옮깁니다. 별칭은 두 곳이 함께 바뀝니다.</figcaption>
 </figure>
 <p>에디터에서 약어를 입력하고 <kbd>Tab</kbd>을 누르면 펼쳐지는 템플릿을 관리합니다. 왼쪽 목록에서 고르고 오른쪽에서 <b>약어</b>, <b>설명</b>, <b>템플릿 텍스트</b>, <b>사용</b> 여부를 고칩니다. <b>템플릿 추가</b>, <b>삭제</b>, <b>기본값으로 복원</b> 버튼이 있습니다.</p>
 <ul>
