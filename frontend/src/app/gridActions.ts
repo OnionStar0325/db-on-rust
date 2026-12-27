@@ -11,7 +11,7 @@ import type { TxActions } from './txActions';
 export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx' | 'dropSessionCursor'> & Pick<QueryActions, 'runResolved'>) {
   const {
     t, message, tabs, activeTabId, currentConnection, queryResult, gridContext, dirtyCells, setDirtyCells, newRows, setNewRows,
-    deletedRows, setDeletedRows, setSelectedCellData, setApplySql, setApplyStatements, setApplyStep, setApplyError, pendingCount, editable, handleRevert, settings,
+    deletedRows, setDeletedRows, setSelectedCellData, setApplySql, setApplyStatements, setApplyStep, setApplyError, setApplyPreviewing, applyPreviewSeq, pendingCount, editable, handleRevert, settings,
     applying, setApplying, applyIdRef, setApplyModalOpen, lastRun, log, setTabTx, runResolved, pushGridUndo, dropSessionCursor,
   } = s;
 
@@ -136,6 +136,8 @@ export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx' | 'dr
 
   // Apply SQL 역생성 (미리보기)
   const triggerApplySqlGeneration = async () => {
+    const seq = ++applyPreviewSeq.current;
+    setApplyPreviewing(false);
     if (!queryResult || !currentConnection) return;
     setApplyStep(null);
     if (pendingCount === 0) {
@@ -152,13 +154,17 @@ export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx' | 'dr
       return;
     }
 
+    setApplyPreviewing(true);
     try {
       const data = await callGridApply(diffs, true);
+      if (seq !== applyPreviewSeq.current) return; // 그사이 변경이 또 바뀌었다
       setApplyStatements(data.error ? [] : data.statements.map((s) => s.sql));
       setApplySql(data.error ? null : data.statements.map((s) => s.sql).join('\n'));
       setApplyError(data.error);
     } catch (err) {
-      setApplyError(String(err));
+      if (seq === applyPreviewSeq.current) setApplyError(String(err));
+    } finally {
+      if (seq === applyPreviewSeq.current) setApplyPreviewing(false);
     }
   };
 

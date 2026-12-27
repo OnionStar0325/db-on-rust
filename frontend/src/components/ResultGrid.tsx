@@ -17,7 +17,7 @@ import { ColumnMenu } from './grid/ColumnMenu';
 import { GridRow, RowHandlers } from './grid/GridRow';
 import {
   Cell, DEFAULT_ROW_HEIGHT, DEFAULT_WIDTH, FilterSpec, MAX_COMPARE, MIN_WIDTH, NULL_VALUE, OVERSCAN, PAGE_STEP, ROWNUM_WIDTH,
-  SortDir, SortSpec, compareCells, matchesFilter, typeHint,
+  SortDir, SortSpec, compareCells, isApplyKey, matchesFilter, typeHint,
 } from './grid/model';
 export type { Cell } from './grid/model';
 
@@ -69,6 +69,8 @@ interface ResultGridProps {
   onAddRows?: (rows: DataValue[][]) => void;
   onDeleteRow?: (rows: number[]) => void;
   onRevert?: () => void;
+  /** Ctrl+Enter: 적용 확인 창 열기 (툴바의 Apply 버튼과 같은 동작) */
+  onApply?: () => void;
   /** 그리드 변경 되돌리기: 셀 값을 바꾸기 직전에 한 번 부른다 (붙여넣기 등 여러 셀을 바꾸는 동작도 한 번) */
   onBeforeEdit?: () => void;
   /** Ctrl+Z / Ctrl+Shift+Z */
@@ -95,7 +97,7 @@ let selectionOwner: string | null = null;
 export const ResultGrid = React.memo(function ResultGrid({
   data, dirtyCells, onCellChange, onSelectCell, filterText, newRows, deletedRows, onNewRowChange, onSelectedRowsChange,
   editable, primaryKeys, notice, hasMore, fetching, fetchSize, onFetchMore, onFetchAll, exportRef, duplicateRef,
-  stateKey, initialActive, onActiveCellChange, onAddRow, onAddRows, onDeleteRow, onRevert, pendingCount = 0, dbKind = 'custom', tableName = null, tableSchema = null,
+  stateKey, initialActive, onActiveCellChange, onAddRow, onAddRows, onDeleteRow, onRevert, onApply, pendingCount = 0, dbKind = 'custom', tableName = null, tableSchema = null,
   onBeforeEdit, onUndo, onRedo, canUndo = false, canRedo = false,
 }: ResultGridProps) {
   const { t } = useI18n();
@@ -788,6 +790,13 @@ export const ResultGrid = React.memo(function ResultGrid({
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (editing) return;
 
+    // Ctrl+Enter: 적용 확인 창 열기. 변경이 없으면 아무것도 하지 않는다 (셀 편집은 Enter)
+    if (isApplyKey(e)) {
+      e.preventDefault();
+      onApply?.();
+      return;
+    }
+
     // Ctrl+Z: 그리드 변경 되돌리기, Ctrl+Shift+Z: 다시 실행
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'KeyZ') {
       e.preventDefault();
@@ -1158,6 +1167,11 @@ export const ResultGrid = React.memo(function ResultGrid({
     openCellMenu,
     setEditValue,
     commitEdit,
+    // 확정한 값이 변경 목록에 들어간 뒤에 연다 (그 셀이 유일한 변경일 수 있다)
+    commitAndApply: () => {
+      flushSync(commitEdit);
+      onApply?.();
+    },
     cancelEdit,
   };
   const pickHint = t('grid.pickHint');
@@ -1216,7 +1230,7 @@ export const ResultGrid = React.memo(function ResultGrid({
         aria-multiselectable
         aria-activedescendant={active && view.includes(active.row) ? `${gridId}-${active.row}-${active.col}` : undefined}
         // 전역 단축키보다 그리드 동작이 우선하는 키 (app/hooks.ts useGlobalShortcuts)
-        data-local-keys="Ctrl+Alt+N Ctrl+Z Ctrl+Shift+Z Ctrl+Shift+I Shift+Space Ctrl+Y Ctrl+D Ctrl+Shift+D Ctrl+A Ctrl+C Ctrl+O"
+        data-local-keys="Ctrl+Alt+N Ctrl+Z Ctrl+Shift+Z Ctrl+Shift+I Shift+Space Ctrl+Y Ctrl+D Ctrl+Shift+D Ctrl+A Ctrl+C Ctrl+O Ctrl+Enter"
         onKeyDown={onKeyDown}
         onPaste={(e) => {
           if (editing) return; // 편집 입력창의 붙여넣기는 그대로

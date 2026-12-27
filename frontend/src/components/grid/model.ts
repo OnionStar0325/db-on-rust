@@ -83,3 +83,7 @@ export const typeHint = (dataType: string | Record<string, unknown>): DataValue 
 };
 
 export const NULL_VALUE: DataValue = { type: 'Null' };
+
+/** 변경 적용 키: Ctrl+Enter (macOS 는 ⌘↩). Shift/Alt 를 함께 누르면 아니다 */
+export const isApplyKey = (e: { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }): boolean =>
+  e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey;

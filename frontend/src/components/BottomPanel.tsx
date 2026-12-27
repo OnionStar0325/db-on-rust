@@ -551,6 +551,7 @@ export const BottomPanel = React.memo(function BottomPanel({
           {/* Apply 버튼 */}
           <button
             onClick={onApplyClick}
+            title={t('bottom.applyHint')}
             disabled={dirtyCount === 0}
             className={`flex items-center space-x-1 px-2.5 py-0.5 rounded text-[11px] font-bold transition ${
               dirtyCount > 0
@@ -690,6 +691,7 @@ export const BottomPanel = React.memo(function BottomPanel({
             onAddRows={onAddRows}
             onDeleteRow={onDeleteRow}
             onRevert={onRevert}
+            onApply={onApplyClick}
             pendingCount={pendingCount}
             onBeforeEdit={onBeforeGridEdit}
             onUndo={onUndo}

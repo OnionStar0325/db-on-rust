@@ -107,6 +107,10 @@ export interface AppState {
   setApplyStep: Setter<ApplyStep | null>;
   applyError: string | null;
   setApplyError: Setter<string | null>;
+  /** 미리보기 SQL 을 만드는 중 (적용 창의 SQL 이 지금 변경과 다를 수 있어 확정을 막는다) */
+  setApplyPreviewing: Setter<boolean>;
+  /** 마지막 미리보기 요청 번호 (늦게 온 이전 응답을 버린다) */
+  applyPreviewSeq: MutableRefObject<number>;
   /** 진행 중인 Apply (DB 반영 요청을 보내고 응답을 기다리는 중). 취소를 누르면 cancelling */
   applying: 'idle' | 'running' | 'cancelling';
   setApplying: Setter<'idle' | 'running' | 'cancelling'>;

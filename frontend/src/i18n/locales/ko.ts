@@ -76,6 +76,7 @@ export const ko = {
   'ctx.duplicateRows': '{n}개 행 복제',
   'bottom.revert': '변경 사항 취소 (Revert)',
   'bottom.apply': 'Apply ({n})',
+  'bottom.applyHint': '변경을 확인하고 DB에 적용 (그리드에서 Ctrl+Enter)',
   'bottom.filterPlaceholder': '클라이언트 필터 (컬럼 또는 값)...',
   'bottom.export': '데이터 내보내기',
   'bottom.empty': '실행된 쿼리 결과가 없습니다. 에디터에서 쿼리를 실행하세요.',
