@@ -193,7 +193,7 @@
 <div class="layout">
 <nav class="toc" id="toc" aria-label="Contents">
   <div class="brand">db-on-rust</div>
-  <div class="ver">User manual · 2026-12-13 · <a href="#versions">Version history</a></div>
+  <div class="ver">User manual · 2026-12-27 · <a href="#versions">Version history</a></div>
   <div class="lang"><a href="index.html" hreflang="ko" lang="ko">한국어</a> · <b>English</b></div>
   <ol>
     <li><a href="#intro">1. Introduction and screen layout</a>
@@ -285,7 +285,7 @@
   <h1>db-on-rust User Manual</h1>
   <button class="print-btn" type="button" onclick="savePdf()" title="In the print dialog, choose 'Save as PDF' as the destination">Save as PDF</button>
 </div>
-<p class="print-only">Edition of 2026-12-13</p>
+<p class="print-only">Edition of 2026-12-27</p>
 <p class="lead">A SQL client for multiple database systems, written in Rust. It connects to Oracle, SQL Server, MySQL/MariaDB, PostgreSQL and SQLite, runs SQL, and lets you edit results in a grid and apply the changes back to the database.</p>
 <div class="note"><p>The screenshots in this manual show the Korean UI. You can switch the UI to English from the language menu in the status bar.</p></div>
 
@@ -371,7 +371,7 @@
     <tr><td>Saves connections</td><td>Only with <code>--persist</code></td><td>Always</td></tr>
   </tbody>
 </table></div>
-<p id="app-version">The title bar shows the app version (for example <code>db-on-rust 0.2.0-rc.24</code>): the window title in the desktop app and the browser tab title in the web build.<a class="since" href="#v0.2.0-rc.4" title="Changed in v0.2.0-rc.4 (version history)">v0.2.0-rc.4</a></p>
+<p id="app-version">The title bar shows the app version (for example <code>db-on-rust 0.2.0-rc.25</code>): the window title in the desktop app and the browser tab title in the web build.<a class="since" href="#v0.2.0-rc.4" title="Changed in v0.2.0-rc.4 (version history)">v0.2.0-rc.4</a></p>
 
 <h3 id="download">Download<a class="since" href="#v0.2.0-rc.1" title="Changed in v0.2.0-rc.1 (version history)">v0.2.0-rc.1</a></h3>
 <p>Download the built executables from the <a id="releases-link" href="https://github.com/OnionStar0325/db-on-rust/releases/latest">Releases page of the GitHub repository</a>. For Windows and Linux, one archive contains both the web server (<code>db-server</code>) and the desktop app (<code>db-on-rust</code>). For macOS, the desktop app is published as a <code>.dmg</code> and the web server as a separate <code>.tar.gz</code>. Open the <code>.dmg</code> and drag <code>db-on-rust.app</code> into the Applications folder; it then starts without a Terminal window.</p>
@@ -1031,7 +1031,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <h3 id="grid-edit-apply">Applying to the database</h3>
 <ul>
   <li><b>Apply (n)</b> on the result toolbar shows the SQL in a confirmation dialog and, once confirmed, applies it in a single transaction. If any statement affects 0 rows, everything is rolled back. You can <b>Cancel (roll back)</b> while it is being applied.</li>
-  <li id="grid-edit-apply-key"><kbd>Ctrl+Enter</kbd>: when the grid has focus, opens the same confirmation dialog as <b>Apply (n)</b>. If you are editing a cell, the value is committed first. With no changes, nothing happens. When the editor has focus, it runs the query.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
+  <li id="grid-edit-apply-key"><kbd>Ctrl+Enter</kbd>: when the grid has focus, opens the same confirmation dialog as <b>Apply (n)</b>. If you are editing a cell, the value is committed first. With no changes, nothing happens. When the editor has focus, it runs the query.<a class="since" href="#v0.2.0-rc.25" title="Changed in v0.2.0-rc.25 (version history)">v0.2.0-rc.25</a></li>
   <li><b>Apply to DB (Execute)</b> in the right panel applies right away without the confirmation dialog.</li>
   <li>The confirmation dialog shows a progress mark to the left of each statement (the same marks as in the editor): spinning for the running statement, green for applied statements, a red circle for a failed one.</li>
   <li><b>Reuse statements (bind variables)</b>: when turned on in the confirmation dialog (the choice is saved in Settings), UPDATE runs as <code>SET column = :1 ... WHERE PK = :n</code>, with only the changed values and the primary key condition as bind variables. Changes of the same shape use the same statement, so each statement is parsed (prepared) only once per connection, and later runs only change the bound values (PostgreSQL, MySQL, Oracle and SQLite use the driver's statement cache; SQL Server uses the sp_executesql plan cache). The bound values are shown in a comment after each statement (<code>-- :1 = 'a', :2 = 10</code>). INSERT uses <code>VALUES (:1, :2, ...)</code> and DELETE uses <code>WHERE PK = :1</code> in the same way. UPDATE and DELETE without a primary key, and INSERT without values, run as statements with the values written in.</li>
@@ -1089,7 +1089,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 </ol>
 <p>If any target is in an environment that requires confirmation (production), you are asked before the query runs. In manual-commit mode, each target gets its own session, and they are committed or rolled back together.</p>
 
-<h3 id="multi-diff">Showing only the differences<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></h3>
+<h3 id="multi-diff">Showing only the differences<a class="since" href="#v0.2.0-rc.25" title="Changed in v0.2.0-rc.25 (version history)">v0.2.0-rc.25</a></h3>
 <p>After running a SELECT in a multi-DB tab, click <b>Differences</b> on the result toolbar. Rows with the same key are matched between one baseline DB and each of the others, and only what differs is listed. The comparison uses the results already fetched; the query is not run again.</p>
 <ol>
   <li>Choose the baseline DB under <b>Baseline</b>. It starts as the first target DB.</li>
@@ -1340,7 +1340,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. Version history</h2>
 <p>What changed in each version. Each link in an entry jumps to the paragraph that describes the feature and highlights it. In the other direction, the version tag next to a feature (for example <a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a>) links here. Versions with <code>-rc</code> in the name are pre-releases.</p>
-<h3 id="next" class="ver-entry">Next version<span class="meta">In development</span></h3>
+<h3 id="v0.2.0-rc.25" class="ver-entry">v0.2.0-rc.25<span class="meta">2026-12-27</span></h3>
 <ul>
   <li>Multi-DB tabs can <a href="#multi-diff">show only the differences</a>. Rows are matched by key with a baseline DB and listed as different, missing or added. Big integers in multi-DB results are no longer rounded.</li>
   <li><a href="#grid-edit-apply-key">Apply changes with <kbd>Ctrl+Enter</kbd></a> in the grid: it opens the confirmation dialog.</li>
