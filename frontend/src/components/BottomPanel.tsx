@@ -14,6 +14,7 @@ import {
   ListEnd,
   Rows3,
   PanelTop,
+  GitCompareArrows,
   History,
   SquareTerminal,
   ListTree,
@@ -27,9 +28,11 @@ import { useMessage } from './MessageDialog';
 import { ExportFormat, ExportTable, saveExport, saveTextFile } from '../utils/exportResult';
 import { DmlKind, DmlTarget, dmlUnavailable, generateDml, keyColumnsOf } from '../utils/sqlGenerate';
 import { mergeMultiRun } from '../utils/multiMerge';
+import { DEFAULT_DIFF_OPTIONS, MultiDiffOptions } from '../utils/multiDiff';
 import { dbKindFromUrl } from '../utils/dbKind';
 import { isDml } from '../utils/sqlStatements';
 import { TerminalPanel } from './TerminalPanel';
+import { MultiDiffView } from './MultiDiffView';
 import { PlanTreeView } from './PlanTreeView';
 import { buildPlanTree } from '../utils/planTree';
 import type { ShellInfo } from '../terminal/terminalStore';
@@ -97,9 +100,12 @@ interface BottomPanelProps {
   dbKind?: DatabaseKind;
   /** 멀티 DB 실행 결과 (있으면 결과 탭이 생긴다) */
   multiRun: MultiDbRun | null;
-  /** 멀티 DB 결과 보기: 한 그리드(merged) / DB 별 탭(split) */
+  /** 멀티 DB 결과 보기: 한 그리드(merged) / DB 별 탭(split) / 기준 DB 와의 차이(diff) */
   multiView?: MultiView;
   onMultiViewChange?: (view: MultiView) => void;
+  /** 차이 보기 설정 */
+  multiDiff?: MultiDiffOptions;
+  onMultiDiffChange?: (patch: Partial<MultiDiffOptions>) => void;
   /** 실행으로 새 조회 결과를 받을 때마다 바뀌는 값. 바뀌면 결과 그리드 탭으로 전환한다 */
   resultSeq?: number;
   /** 탭의 결과 그리드 목록 (번호 순, 보고 있는 결과 포함). 없으면 결과 탭 하나 */
@@ -182,6 +188,8 @@ export const BottomPanel = React.memo(function BottomPanel({
   multiRun,
   multiView = 'merged',
   onMultiViewChange = noop,
+  multiDiff = DEFAULT_DIFF_OPTIONS,
+  onMultiDiffChange = noop,
   resultSeq = 0,
   results,
   activeResultId,
@@ -262,7 +270,7 @@ export const BottomPanel = React.memo(function BottomPanel({
   const multiOk = multiRun?.results.filter((r) => r.success).length ?? 0;
   const merged = multiView === 'merged';
   const connColumn = t('bottom.multiConnColumn');
-  const mergedData = useMemo(() => (multiRun ? mergeMultiRun(multiRun, connColumn) : null), [multiRun, connColumn]);
+  const mergedData = useMemo(() => (multiRun && merged ? mergeMultiRun(multiRun, connColumn) : null), [multiRun, merged, connColumn]);
   // 멀티 DB 결과의 DB 종류 (값 복사·SQL 문 생성의 리터럴 형식). 합친 결과는 모든 대상이 같은 종류일 때만
   const kindOfConn = (id: string | undefined): DatabaseKind => {
     const c = id ? connections.find((x) => x.id === id) : undefined;
@@ -276,7 +284,7 @@ export const BottomPanel = React.memo(function BottomPanel({
 
   // 헤더 통계/내보내기에 쓰는 "지금 보이는 결과"
   const shownData =
-    activeTab === 'multi' ? (merged ? mergedData : multiSel?.data ?? null) : activeTab === 'result' ? data : null;
+    activeTab === 'multi' ? (merged ? mergedData : multiView === 'diff' ? null : multiSel?.data ?? null) : activeTab === 'result' ? data : null;
   const shownHasMore = activeTab === 'result' && hasMore;
 
   // ---- 내보내기 (현재 보이는 그리드가 등록한 함수로 데이터를 받는다)
@@ -481,20 +489,20 @@ export const BottomPanel = React.memo(function BottomPanel({
       <div className="h-7 bg-jb-panel border-b border-jb-border flex items-center justify-between px-2 text-[11px]">
         {activeTab === 'multi' && multiRun ? (
           <div className="flex items-center space-x-2 min-w-0 text-jb-muted font-mono" title={multiRun.sql}>
-            {/* 보기 방식: 한 그리드 / DB 별 탭 */}
+            {/* 보기 방식: 한 그리드 / DB 별 탭 / 차이 */}
             <div className="flex items-center shrink-0 border border-jb-border rounded overflow-hidden font-sans" role="group">
-              {(['merged', 'split'] as const).map((v) => (
+              {(['merged', 'split', 'diff'] as const).map((v) => (
                 <button
                   key={v}
                   onClick={() => onMultiViewChange(v)}
                   aria-pressed={multiView === v}
-                  title={t(v === 'merged' ? 'bottom.multiMergedTitle' : 'bottom.multiSplitTitle')}
+                  title={t(v === 'merged' ? 'bottom.multiMergedTitle' : v === 'split' ? 'bottom.multiSplitTitle' : 'bottom.multiDiffTitle')}
                   className={`flex items-center space-x-1 px-1.5 py-0.5 ${
                     multiView === v ? 'bg-jb-hover text-jb-accent' : 'text-jb-muted hover:text-jb-text hover:bg-jb-hover'
                   }`}
                 >
-                  {v === 'merged' ? <Rows3 className="w-3 h-3" /> : <PanelTop className="w-3 h-3" />}
-                  <span>{t(v === 'merged' ? 'bottom.multiMerged' : 'bottom.multiSplit')}</span>
+                  {v === 'merged' ? <Rows3 className="w-3 h-3" /> : v === 'split' ? <PanelTop className="w-3 h-3" /> : <GitCompareArrows className="w-3 h-3" />}
+                  <span>{t(v === 'merged' ? 'bottom.multiMerged' : v === 'split' ? 'bottom.multiSplit' : 'bottom.multiDiff')}</span>
                 </button>
               ))}
             </div>
@@ -750,6 +758,15 @@ export const BottomPanel = React.memo(function BottomPanel({
             )}
           </div>
         </div>
+      ) : activeTab === 'multi' && multiRun && multiView === 'diff' ? (
+        <MultiDiffView
+          key={multiSeq}
+          run={multiRun}
+          connections={connections}
+          options={multiDiff}
+          onOptionsChange={onMultiDiffChange}
+          filterText={filterText}
+        />
       ) : activeTab === 'multi' && multiRun ? (
         <div className="flex-1 min-h-0 flex flex-col bg-jb-bg">
           {/* DB 별 결과 선택 */}

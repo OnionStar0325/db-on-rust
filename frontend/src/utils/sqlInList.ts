@@ -107,7 +107,7 @@ export const sqlLiteral = (value: DataValue, kind: DatabaseKind, rawType = ''): 
   switch (value.type) {
     case 'Int':
     case 'Float':
-      return String(value.value);
+      return value.exact ?? String(value.value);
     case 'Bool':
       if (kind === 'oracle' || kind === 'mssql') return value.value ? '1' : '0';
       return value.value ? 'TRUE' : 'FALSE';

@@ -1,4 +1,5 @@
 import { DataValue, GridContext, MultiDbRun, MultiView, QueryResult, RecordField, SelectedCell, TxMode } from '../types';
+import { DEFAULT_DIFF_OPTIONS, MultiDiffOptions } from '../utils/multiDiff';
 import { LEGACY_TABS_KEY, TABS_KEY, reportSave, setStoredItem, storedTabs } from '../utils/clientState';
 import { PaneLayout, parseLayout } from '../app/paneLayout';
 import { newSlotId } from './resultSlots';
@@ -44,8 +45,10 @@ export interface TabState {
   multiTargets: string[];
   /** 멀티 DB 탭의 마지막 실행 결과 */
   multiRun: MultiDbRun | null;
-  /** 멀티 DB 결과 보기: 한 그리드로 합쳐 보기 / DB 별 탭 */
+  /** 멀티 DB 결과 보기: 한 그리드로 합쳐 보기 / DB 별 탭 / 기준 DB 와의 차이 */
   multiView: MultiView;
+  /** 차이 보기 설정 (기준 DB, 키, 제외 컬럼, 비교 옵션). 저장하지 않는다 */
+  multiDiff: MultiDiffOptions;
   /** 멀티 DB 탭 수동 커밋: 대상 접속 ID 별 커밋하지 않은 변경 여부 (서버가 알려 준 값). txPending 은 이 중 하나라도 true */
   multiTxPending: Record<string, boolean>;
   /** 마지막 실행의 오류 (에디터 아래에 표시, 다음 실행이나 X 버튼으로 지운다). 저장하지 않는다 */
@@ -130,6 +133,7 @@ export const createTab = (name: string, sql: string, connectionId: string | null
   multiTargets: [],
   multiRun: null,
   multiView: 'merged',
+  multiDiff: DEFAULT_DIFF_OPTIONS,
   multiTxPending: {},
   runError: null,
   runMarks: null,
@@ -172,7 +176,7 @@ export const loadInitialTabs = (
           lastUsed: p.lastUsed ?? 0,
           txMode: p.txMode ?? null,
           multiTargets: Array.isArray(p.multiTargets) ? p.multiTargets : [],
-          multiView: p.multiView === 'split' ? ('split' as const) : ('merged' as const),
+          multiView: p.multiView === 'split' || p.multiView === 'diff' ? p.multiView : ('merged' as const),
           ...(Array.isArray(p.cursor) && p.cursor.length === 3 && p.cursor.every((n) => Number.isInteger(n) && n >= 0 && n <= p.sql.length)
             ? { selection: { offset: p.cursor[0], start: p.cursor[1], end: p.cursor[2], selectedText: p.sql.slice(p.cursor[1], p.cursor[2]) } }
             : {}),

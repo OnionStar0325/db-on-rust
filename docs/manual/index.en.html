@@ -1084,9 +1084,35 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <ol>
   <li>Click the arrow next to <b>+</b> in the tab bar &gt; <b>Multi tab (run on several databases)</b>.</li>
   <li>Choose the target databases. The target list appears above the editor; change it at any time with <b>Change targets</b>.</li>
-  <li>When you run a query, it runs on every target at the same time. View the results in <b>one grid</b> (combined) or in <b>a tab per database</b>. Targets that failed are listed at the top.</li>
+  <li>When you run a query, it runs on every target at the same time. View the results in <b>one grid</b> (combined), in <b>a tab per database</b>, or as <a href="#multi-diff"><b>differences</b></a>. Targets that failed are listed at the top.</li>
 </ol>
 <p>If any target is in an environment that requires confirmation (production), you are asked before the query runs. In manual-commit mode, each target gets its own session, and they are committed or rolled back together.</p>
+
+<h3 id="multi-diff">Showing only the differences<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></h3>
+<p>After running a SELECT in a multi-DB tab, click <b>Differences</b> on the result toolbar. Rows with the same key are matched between one baseline DB and each of the others, and only what differs is listed. The comparison uses the results already fetched; the query is not run again.</p>
+<ol>
+  <li>Choose the baseline DB under <b>Baseline</b>. It starts as the first target DB.</li>
+  <li>The key is set to the primary key of the baseline DB. Click <b>Key</b> to change it; pick several columns for a composite key. If the primary key is unknown or not in the results, pick the columns yourself with <b>Choose key</b>.</li>
+  <li>The list has one line per differing column. Click a line to see every column of that row side by side. With the keyboard, move with <kbd>↑</kbd> <kbd>↓</kbd>, open with <kbd>Enter</kbd> and close with <kbd>Esc</kbd>.</li>
+  <li>Filter by status, DB or column, or with the client filter. <b>Copy list</b> copies the listed lines in a form you can paste into Excel.</li>
+</ol>
+<table>
+  <thead><tr><th>Status</th><th>Meaning</th></tr></thead>
+  <tbody>
+    <tr><td>Different</td><td>The row exists on both sides and at least one column differs.</td></tr>
+    <tr><td>Missing</td><td>The row exists only in the baseline DB.</td></tr>
+    <tr><td>Added</td><td>The row is not in the baseline DB.</td></tr>
+    <tr><td>Unconfirmed</td><td>A result was cut off, so it is not known whether a matching row exists.</td></tr>
+    <tr><td>Same</td><td>All compared values are equal. Hidden at first; click to show.</td></tr>
+  </tbody>
+</table>
+<ul>
+  <li id="multi-diff-rules"><b>Comparison rules</b>: numbers are compared by value (1 equals 1.0), and big integers and long decimals are never rounded. NULL and an empty string, trailing spaces, and fractions of a second all count as differences. Each can be ignored under <b>Compare options</b>. Between different database systems, the same time may be listed as different because fractions of a second are written differently.</li>
+  <li>Under <b>Excluded columns</b>, pick columns to leave out, such as update times. Column names are matched without regard to case. Columns found only in some DBs are not compared and are listed separately above the list.</li>
+  <li>If the key has duplicates or NULLs, the comparison stops and those keys are shown for each DB.</li>
+  <li>A DB whose query failed is marked <b>not compared</b>, and its rows are not counted as missing.</li>
+  <li id="multi-diff-limit">Up to 50,000 rows per DB are compared. Beyond that, the comparison is reported as incomplete; narrow the query with WHERE and run it again.</li>
+</ul>
 
 <!-- ============================================================ 8 -->
 <h2 id="safety">8. Safeguards</h2>
@@ -1312,6 +1338,10 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. Version history</h2>
 <p>What changed in each version. Each link in an entry jumps to the paragraph that describes the feature and highlights it. In the other direction, the version tag next to a feature (for example <a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a>) links here. Versions with <code>-rc</code> in the name are pre-releases.</p>
+<h3 id="next" class="ver-entry">Next version<span class="meta">In development</span></h3>
+<ul>
+  <li>Multi-DB tabs can <a href="#multi-diff">show only the differences</a>. Rows are matched by key with a baseline DB and listed as different, missing or added. Big integers in multi-DB results are no longer rounded.</li>
+</ul>
 <h3 id="v0.2.0-rc.24" class="ver-entry">v0.2.0-rc.24<span class="meta">2026-12-24</span></h3>
 <ul>
   <li>The SQL of a large tab no longer disappears when the app reopens. Each tab is <a href="#tab-files">saved to its own file</a>, and a message appears if saving fails. Tabs saved by an earlier version are moved on first start.</li>

@@ -4,6 +4,7 @@ import type { ConnectionProfile, MultiDbResult, QueryResult } from '../types';
 import { dbTimeOf } from '../types';
 import { postJson } from '../utils/api';
 import { dbKindFromUrl } from '../utils/dbKind';
+import { parseExecuteResponse } from '../utils/losslessJson';
 import { classifyWrites, isUnboundedWrite, splitOptionsFor, splitStatements, statementAtOffset } from '../utils/sqlStatements';
 import { preview, txModeOf, envBadgeOf } from './helpers';
 import type { RunMode } from './helpers';
@@ -84,7 +85,10 @@ export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPend
       error?: string | null;
       executed_sql?: string;
       tx_pending?: boolean | null;
+      has_more?: boolean;
     };
+    // 큰 정수를 반올림하지 않고 읽는다 (차이 보기에서 다른 값이 같아 보이지 않도록)
+    const outcomesOf = async <T extends Outcome>(res: Response): Promise<T[]> => parseExecuteResponse<{ outcomes?: T[] }>(await res.text()).outcomes ?? [];
     // 요청마다 실행 ID 를 붙인다 (취소하면 서버가 DB 쪽에서 문장을 멈춘다). 취소된 실행은 결과를 보여 주지 않는다
     const post = async (body: Record<string, unknown>) => {
       const timeout_secs = settings.exec.queryTimeoutSec > 0 ? settings.exec.queryTimeoutSec : undefined;
@@ -106,7 +110,7 @@ export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPend
         await Promise.all(
           batch.map(async ({ c, sql }) => {
             const res = await post({ targets: [targetDto(c, sql)], tx_session: multiSessionId(tabId, c.id) });
-            const o: (Outcome & { tx_reset?: boolean }) | undefined = res.ok ? (await res.json()).outcomes?.[0] : undefined;
+            const o = res.ok ? (await outcomesOf<Outcome & { tx_reset?: boolean }>(res))[0] : undefined;
             // 수동 커밋 세션의 연결 상태를 알 수 없어 서버가 세션을 닫았다 (커밋하지 않은 변경은 롤백됨)
             if (o?.tx_reset) message.warning(t('tx.sessionResetTarget', { name: c.name }));
             out.set(c.id, o ? { ...o, target_id: c.id } : fail(c.id, res.ok ? t('ds.errUnknown') : `HTTP ${res.status}`));
@@ -119,14 +123,14 @@ export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPend
         return out;
       }
       const res = await post({ targets: batch.map(({ c, sql }) => targetDto(c, sql)) });
-      const outcomes: Outcome[] = res.ok ? (await res.json()).outcomes ?? [] : [];
+      const outcomes: Outcome[] = res.ok ? await outcomesOf(res) : [];
       for (const { c } of batch) {
         out.set(c.id, outcomes.find((x) => x.target_id === c.id) ?? fail(c.id, res.ok ? t('ds.errUnknown') : `HTTP ${res.status}`));
       }
       return out;
     };
     // 대상별 마지막 결과 (실행하지 못한 대상은 실패)
-    const final = new Map<string, { data: QueryResult | null; error: string | null }>();
+    const final = new Map<string, { data: QueryResult | null; error: string | null; sql: string; truncated: boolean }>();
     const ddlDone = new Set<string>();
     try {
       const rounds = Math.max(...plans.map((p) => p.statements.length));
@@ -140,12 +144,12 @@ export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPend
           const ok = !!o?.success && !!o.data;
           const executed = `-- [${p.c.name}]\n${o?.executed_sql ?? p.statements[i]}`;
           if (ok) {
-            final.set(p.c.id, { data: o!.data!, error: null });
+            final.set(p.c.id, { data: o!.data!, error: null, sql: p.statements[i], truncated: !!o!.has_more });
             log({ kind: 'query', sql: executed, ms: dbTimeOf(o!.data!), rows: o!.data!.total_rows, affected: o!.data!.affected_rows });
             if (/^\s*(create|alter|drop|truncate|rename|comment)\b/i.test(p.statements[i])) ddlDone.add(p.c.id);
           } else {
             const error = o?.error ?? t('ds.errUnknown');
-            final.set(p.c.id, { data: null, error });
+            final.set(p.c.id, { data: null, error, sql: p.statements[i], truncated: false });
             log({ kind: 'error', sql: executed, error });
             if (mode !== 'script' || settings.exec.scriptStopOnError) stopped.add(p.c.id);
           }
@@ -162,6 +166,8 @@ export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPend
           success: !!r?.data,
           data: r?.data ?? null,
           error: r?.data ? null : r?.error ?? t('ds.errUnknown'),
+          sql: r?.sql,
+          truncated: r?.truncated ?? false,
         };
       });
       const run = { sql: text, time: new Date().toLocaleTimeString(), results };

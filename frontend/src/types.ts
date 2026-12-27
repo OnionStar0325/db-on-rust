@@ -51,6 +51,8 @@ export interface ColumnMeta {
 export interface DataValue {
   type: 'Null' | 'Bool' | 'Int' | 'Float' | 'Text' | 'Json' | 'DateTime' | 'Bytes';
   value?: any;
+  /** JS 숫자로 옮기면 값이 바뀌는 큰 정수의 원래 표기 (JSON 이면 전체 본문). 멀티 DB 결과에만 있다 */
+  exact?: string;
 }
 
 export interface RowData {
@@ -128,10 +130,14 @@ export interface MultiDbResult {
   success: boolean;
   data: QueryResult | null;
   error: string | null;
+  /** 이 결과를 낸 문장 (스크립트면 마지막으로 실행한 문장) */
+  sql?: string;
+  /** 서버에 더 가져올 행이 남아 있다 */
+  truncated?: boolean;
 }
 
-/** 멀티 DB 결과 보기: 한 그리드로 합쳐 보기(merged) / DB 별 탭(split) */
-export type MultiView = 'merged' | 'split';
+/** 멀티 DB 결과 보기: 한 그리드로 합쳐 보기(merged) / DB 별 탭(split) / 기준 DB 와의 차이(diff) */
+export type MultiView = 'merged' | 'split' | 'diff';
 
 /** 멀티 DB 실행 한 번의 결과 묶음 */
 export interface MultiDbRun {

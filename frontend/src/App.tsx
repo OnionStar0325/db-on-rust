@@ -37,6 +37,7 @@ import { useBlockBrowserContextMenu } from './components/ContextMenu';
 import { blockBrowserKeys } from './utils/browserKeys';
 import { postJson } from './utils/api';
 import { dbKindFromUrl } from './utils/dbKind';
+import type { MultiDiffOptions } from './utils/multiDiff';
 import { DEFAULT_SQL, NO_KEYS, RunMode, firstLine, txModeOf } from './app/helpers';
 import type { AppState, FetchChunk } from './app/state';
 import { NARROW_RIGHT, NARROW_SIDEBAR, useCurrentSchema, useEditorSql, useGlobalShortcuts, useInitialConnections, useLeaveGuard, useTxHeartbeat, useViewportWidth } from './app/hooks';
@@ -566,6 +567,11 @@ export default function App() {
     (view: MultiView) => setTabs((prev) => prev.map((x) => (x.id === activeTabIdForView.current ? { ...x, multiView: view } : x))),
     [],
   );
+  const handleMultiDiffChange = useCallback(
+    (patch: Partial<MultiDiffOptions>) =>
+      setTabs((prev) => prev.map((x) => (x.id === activeTabIdForView.current ? { ...x, multiDiff: { ...x.multiDiff, ...patch } } : x))),
+    [],
+  );
 
   // 그리드 셀 변경 핸들러
   const handleCellChange = useStableCallback(gridActions.handleCellChange);
@@ -861,6 +867,8 @@ export default function App() {
               multiRun={multiRun}
               multiView={activeTab?.multiView ?? 'merged'}
               onMultiViewChange={handleMultiViewChange}
+              multiDiff={activeTab?.multiDiff}
+              onMultiDiffChange={handleMultiDiffChange}
               resultSeq={resultSeq}
               results={resultTabs}
               activeResultId={activeTab?.resultId}

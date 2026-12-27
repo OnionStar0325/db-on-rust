@@ -6,6 +6,7 @@ export const rawOf = (c: DataValue): string | number | boolean | object | null =
 export const textOf = (c: DataValue): string => {
   const v = rawOf(c);
   if (v === null) return '';
+  if (c.exact !== undefined) return c.exact;
   return typeof v === 'object' ? JSON.stringify(v) : String(v);
 };
 
