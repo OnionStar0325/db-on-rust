@@ -22,6 +22,8 @@ interface ApplyModalProps {
   error?: string | null;
   isProduction?: boolean;
   onConfirm: () => void;
+  /** 미리보기 SQL 을 다시 만드는 중: 끝날 때까지 확정할 수 없다 */
+  previewing?: boolean;
   /** DB 반영 진행 상태: 진행 중에는 닫기 대신 취소(롤백)만 할 수 있다 */
   applying?: 'idle' | 'running' | 'cancelling';
   /** 진행 중인 반영 취소 (커밋 전이면 트랜잭션 롤백) */
@@ -39,6 +41,7 @@ export const ApplyModal: React.FC<ApplyModalProps> = ({
   error,
   isProduction = false,
   onConfirm,
+  previewing = false,
   applying = 'idle',
   onCancelApply,
 }) => {
@@ -50,6 +53,14 @@ export const ApplyModal: React.FC<ApplyModalProps> = ({
     if (current == null) return;
     listRef.current?.querySelector(`[data-stmt="${current}"]`)?.scrollIntoView({ block: 'nearest' });
   }, [current]);
+  // 열리면 포커스를 창으로 옮기고(뒤쪽 그리드에 키가 들어가지 않게), 닫히면 원래 자리로 돌려준다
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!isOpen) return;
+    const before = document.activeElement as HTMLElement | null;
+    dialogRef.current?.focus();
+    return () => before?.focus({ preventScroll: true });
+  }, [isOpen]);
   if (!isOpen) return null;
   const busy = applying !== 'idle';
   // 문장 목록이 미리보기 SQL 과 같을 때만 문장별로 보여 준다 (아니면 SQL 전체)
@@ -64,7 +75,14 @@ export const ApplyModal: React.FC<ApplyModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-      <div className="bg-jb-panel border border-jb-border rounded-lg w-full max-w-2xl shadow-2xl overflow-hidden text-jb-text">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('apply.title')}
+        tabIndex={-1}
+        className="bg-jb-panel border border-jb-border rounded-lg w-full max-w-2xl shadow-2xl overflow-hidden text-jb-text outline-none"
+      >
         <div className="flex items-center justify-between px-4 py-3 border-b border-jb-border bg-jb-header">
           <div className="flex items-center space-x-2">
             <CheckCircle className="w-4 h-4 text-jb-success" />
@@ -163,7 +181,7 @@ export const ApplyModal: React.FC<ApplyModalProps> = ({
           )}
           <button
             onClick={onConfirm}
-            disabled={!sql || !!error || busy}
+            disabled={!sql || !!error || busy || previewing}
             className={`flex items-center space-x-1.5 px-4 py-1.5 text-xs rounded text-jb-bg font-bold transition hover:brightness-110 ${
               isProduction ? 'bg-jb-error' : 'bg-jb-success'
             } disabled:opacity-50 disabled:cursor-not-allowed`}

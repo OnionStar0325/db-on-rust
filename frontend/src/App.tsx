@@ -172,6 +172,8 @@ export default function App() {
   const [applyError, setApplyError] = useState<string | null>(null);
   const [applying, setApplying] = useState<'idle' | 'running' | 'cancelling'>('idle');
   const applyIdRef = useRef<string | null>(null);
+  const [applyPreviewing, setApplyPreviewing] = useState(false);
+  const applyPreviewSeq = useRef(0);
 
   // 모달 상태들
   const [variableModal, setVariableModal] = useState<{ isOpen: boolean; variables: string[] }>({
@@ -289,7 +291,7 @@ export default function App() {
     pendingRun, lastRun, isRunning, startRun, endRun, abortOf, setResultSeq, multiRun, setMultiRun, log,
     queryResult, setQueryResult, gridContext, setGridContext, fetchInfo, setFetchInfo, cursorChain, prefetched,
     dirtyCells, setDirtyCells, newRows, setNewRows, deletedRows, setDeletedRows, selectedCellData, setSelectedCellData,
-    applySql, setApplySql, applyStatements, setApplyStatements, applyStep, setApplyStep, applyError, setApplyError, applying, setApplying, applyIdRef, pendingCount, editable, handleRevert,
+    applySql, setApplySql, applyStatements, setApplyStatements, applyStep, setApplyStep, applyError, setApplyError, setApplyPreviewing, applyPreviewSeq, applying, setApplying, applyIdRef, pendingCount, editable, handleRevert,
     pushGridUndo: gridUndo.push, resetGridUndo: gridUndo.reset,
     isRightPanelOpen, setIsRightPanelOpen, setVariableModal, setApplyModalOpen, setTargetPickerOpen, setCacheVersion, setPoolTick,
   };
@@ -942,6 +944,7 @@ export default function App() {
         error={applyError}
         isProduction={isProduction}
         onConfirm={handleConfirmApply}
+        previewing={applyPreviewing}
         applying={applying}
         onCancelApply={handleCancelApply}
       />

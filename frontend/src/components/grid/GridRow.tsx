@@ -2,7 +2,7 @@
 import React from 'react';
 import type { DataValue, QueryResult } from '../../types';
 import { textOf } from '../../utils/dataValue';
-import { NULL_VALUE } from './model';
+import { NULL_VALUE, isApplyKey } from './model';
 /** 행이 부르는 그리드 동작. 매 렌더 최신 함수로 바꿔 끼우는 ref 로 넘겨서 행의 props 를 안정적으로 유지한다 */
 export interface RowHandlers {
   pickByClick: (row: number, e: React.MouseEvent, fromRowNumber: boolean) => void;
@@ -13,6 +13,8 @@ export interface RowHandlers {
   openCellMenu: (e: React.MouseEvent, row: number, col: number) => void;
   setEditValue: (v: string) => void;
   commitEdit: () => void;
+  /** 편집을 확정하고 적용 확인 창을 연다 */
+  commitAndApply: () => void;
   cancelEdit: () => void;
 }
 
@@ -124,6 +126,11 @@ export const GridRow = React.memo(function GridRow({
                 onBlur={() => h.current.commitEdit()}
                 onKeyDown={(e) => {
                   e.stopPropagation();
+                  if (isApplyKey(e)) {
+                    e.preventDefault();
+                    h.current.commitAndApply();
+                    return;
+                  }
                   if (e.key === 'Enter') h.current.commitEdit();
                   if (e.key === 'Escape') h.current.cancelEdit();
                 }}

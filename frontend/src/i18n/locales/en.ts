@@ -69,6 +69,7 @@ export const en: Record<MessageKey, string> = {
   'ctx.duplicateRows': 'Duplicate {n} rows',
   'bottom.revert': 'Revert changes',
   'bottom.apply': 'Apply ({n})',
+  'bottom.applyHint': 'Review the changes and apply them to the database (Ctrl+Enter in the grid)',
   'bottom.filterPlaceholder': 'Client filter (column or value)...',
   'bottom.export': 'Export data',
   'bottom.empty': 'No query result yet. Run a query in the editor.',
