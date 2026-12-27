@@ -1,24 +1,34 @@
 import { ColumnMeta, DataValue, MultiDbRun, QueryResult, dbTimeOf } from '../types';
+import { columnIdsOf } from './multiDiff';
+
+/** 대소문자를 구분해야 하는 이름(소문자): 어느 한 결과 안에 id 와 ID 처럼 대소문자만 다른 컬럼이 함께 있다 */
+const caseSensitiveNames = (results: { columns: ColumnMeta[] }[]): Set<string> => {
+  const names = new Set<string>();
+  for (const { columns } of results) {
+    const spelling = new Map<string, string>();
+    for (const { name } of columns) {
+      const lower = name.toLowerCase();
+      const first = spelling.get(lower);
+      if (first === undefined) spelling.set(lower, name);
+      else if (first !== name) names.add(lower);
+    }
+  }
+  return names;
+};
 
 /**
  * 멀티 DB 결과를 한 그리드로 합친다: 맨 앞에 커넥션 이름 컬럼, 그 뒤로 대상들의 컬럼을 이름으로 맞춘다
- * (한 결과에 같은 이름이 여러 번 나오면 순서대로 따로 둔다). 없는 컬럼은 NULL. 실패한 대상은 빠진다.
+ * (대소문자는 caseSensitiveNames 의 이름만 구분한다. 한 결과에 같은 이름이 여러 번 나오면 순서대로 따로 둔다).
+ * 없는 컬럼은 NULL. 실패한 대상은 빠진다.
  */
 export const mergeMultiRun = (run: MultiDbRun, connColumn: string): QueryResult | null => {
   const ok = run.results.filter((r) => r.success && r.data);
   if (ok.length === 0) return null;
   const columns: ColumnMeta[] = [];
   const index = new Map<string, number>();
-  const keysOf = (cols: ColumnMeta[]) => {
-    const seen = new Map<string, number>();
-    return cols.map((c) => {
-      const k = seen.get(c.name) ?? 0;
-      seen.set(c.name, k + 1);
-      return `${k}:${c.name}`;
-    });
-  };
+  const caseSensitive = caseSensitiveNames(ok.map((r) => r.data!));
   const perResult = ok.map((r) => {
-    const keys = keysOf(r.data!.columns);
+    const keys = columnIdsOf(r.data!.columns, caseSensitive);
     keys.forEach((key, i) => {
       if (!index.has(key)) {
         index.set(key, columns.length);

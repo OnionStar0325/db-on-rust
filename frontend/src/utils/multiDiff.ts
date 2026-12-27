@@ -80,11 +80,15 @@ export interface DiffInput {
   columns: DiffColumn[];
 }
 
-/** 컬럼 ID: 대소문자를 무시한 이름. 한 결과에 같은 이름이 여러 번 나오면 나온 순서로 구분한다 */
-export const columnIdsOf = (columns: { name: string }[]): string[] => {
+/**
+ * 컬럼 ID: 대소문자를 무시한 이름. 한 결과에 같은 이름이 여러 번 나오면 나온 순서로 구분한다.
+ * caseSensitive 에 든 이름(소문자)은 대소문자를 구분한다
+ */
+export const columnIdsOf = (columns: { name: string }[], caseSensitive?: ReadonlySet<string>): string[] => {
   const seen = new Map<string, number>();
   return columns.map((c) => {
-    const name = c.name.toLowerCase();
+    const lower = c.name.toLowerCase();
+    const name = caseSensitive?.has(lower) ? c.name : lower;
     const n = seen.get(name) ?? 0;
     seen.set(name, n + 1);
     return `${n}:${name}`;

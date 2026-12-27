@@ -1088,6 +1088,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
   <li>When you run a query, it runs on every target at the same time. View the results in <b>one grid</b> (combined), in <b>a tab per database</b>, or as <a href="#multi-diff"><b>differences</b></a>. Targets that failed are listed at the top.</li>
 </ol>
 <p>If any target is in an environment that requires confirmation (production), you are asked before the query runs. In manual-commit mode, each target gets its own session, and they are committed or rolled back together.</p>
+<p id="multi-columns"><b>One grid</b> matches the columns of the targets by name. Case is ignored, so <code>id</code> from PostgreSQL and <code>ID</code> from Oracle become one column, named as in the first target that has it. If the result of a single target contains both <code>id</code> and <code>ID</code>, that name alone is matched case-sensitively in every target. A column that a target does not have shows NULL in the rows of that target. <a class="since" href="#next" title="Changed in the next version (version history)">Next</a></p>
 
 <h3 id="multi-diff">Showing only the differences<a class="since" href="#v0.2.0-rc.25" title="Changed in v0.2.0-rc.25 (version history)">v0.2.0-rc.25</a></h3>
 <p>After running a SELECT in a multi-DB tab, click <b>Differences</b> on the result toolbar. Rows with the same key are matched between one baseline DB and each of the others, and only what differs is listed. The comparison uses the results already fetched; the query is not run again.</p>
@@ -1340,6 +1341,10 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. Version history</h2>
 <p>What changed in each version. Each link in an entry jumps to the paragraph that describes the feature and highlights it. In the other direction, the version tag next to a feature (for example <a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a>) links here. Versions with <code>-rc</code> in the name are pre-releases.</p>
+<h3 id="next" class="ver-entry">Next version<span class="meta">In development</span></h3>
+<ul>
+  <li><b>One grid</b> in multi-DB tabs now <a href="#multi-columns">combines columns whose names differ only in case</a>. Before, <code>id</code> from PostgreSQL and <code>ID</code> from Oracle became two columns, each filled with NULL for the other database.</li>
+</ul>
 <h3 id="v0.2.0-rc.25" class="ver-entry">v0.2.0-rc.25<span class="meta">2026-12-27</span></h3>
 <ul>
   <li>Multi-DB tabs can <a href="#multi-diff">show only the differences</a>. Rows are matched by key with a baseline DB and listed as different, missing or added. Big integers in multi-DB results are no longer rounded.</li>
