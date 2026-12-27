@@ -94,4 +94,4 @@ WHERE "timestamp" = '2026-11-10 12:00:00' AND "level" = 'INFO' AND "message" = '
 * `ParallelQueryExecutor`를 통해 여러 커넥션 탭에 각각 쿼리를 분배하고 병렬 실행.
 * 각 쿼리는 독립된 `Tokio Worker` 및 `CancellationToken`을 보유하여, 하나의 쿼리가 느리거나 멈춰도 다른 DB의 쿼리 수행에 영향을 주지 않으며 개별 중단 가능.
 * **한 그리드**: 대상들의 컬럼을 이름으로 맞춤. 대소문자는 구분하지 않고, 한 결과에 대소문자만 다른 이름이 함께 있으면 그 이름만 구분 (`frontend/src/utils/multiMerge.ts`).
-* **차이 보기**: 받은 결과를 기준 DB와 키로 맞춰 값 다름·누락·추가만 표시 (`frontend/src/utils/multiDiff.ts`). DB당 50,000행까지 비교.
+* **차이 보기**: 받은 결과를 기준 DB와 키로 맞춰 값 다름·누락·추가만 표시 (`frontend/src/utils/multiDiff.ts`). DB당 50,000행까지 비교. 컬럼 이름은 한 그리드와 같은 규칙으로 맞춤.

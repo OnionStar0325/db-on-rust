@@ -7,7 +7,7 @@ import { rawOf, textOf } from '../utils/dataValue';
 import { dbKindFromUrl } from '../utils/dbKind';
 import {
   BadKeys, CellState, CompareOptions, DIFF_LINE_LIMIT, DIFF_ROW_LIMIT, DiffInput, DiffLine, DiffRow, DiffStatus, MultiDiffOptions,
-  autoKeys, buildLines, compareSources, countRows, keyText, lineCell, linesToTsv, prepareDiff, usableKeys,
+  autoKeys, buildLines, compareSources, countRows, keyText, lineCell, linesToTsv, nameOfId, prepareDiff, usableKeys,
 } from '../utils/multiDiff';
 
 const ROW_H = 24;
@@ -193,7 +193,7 @@ export const MultiDiffView: React.FC<MultiDiffViewProps> = ({ run, connections, 
   const auto = useMemo(() => (pkNames ? autoKeys(input, pkNames) : null), [input, pkNames]);
   const keys = chosen ?? auto;
   const keyColumns = columns.filter((c) => c.inSources.length === sources.length);
-  const nameOf = (id: string) => columns.find((c) => c.id === id)?.name ?? id.slice(id.indexOf(':') + 1);
+  const nameOf = (id: string) => columns.find((c) => c.id === id)?.name ?? nameOfId(id);
 
   // ---- 비교
   const { excluded, emptyAsNull, trimTrailing, ignoreFraction } = options;

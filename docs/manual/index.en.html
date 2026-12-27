@@ -1110,7 +1110,8 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 </table>
 <ul>
   <li id="multi-diff-rules"><b>Comparison rules</b>: numbers are compared by value (1 equals 1.0), and big integers and long decimals are never rounded. NULL and an empty string, trailing spaces, and fractions of a second all count as differences. Each can be ignored under <b>Compare options</b>. Between different database systems, the same time may be listed as different because fractions of a second are written differently.</li>
-  <li>Under <b>Excluded columns</b>, pick columns to leave out, such as update times. Column names are matched without regard to case. Columns found only in some DBs are not compared and are listed separately above the list.</li>
+  <li>Under <b>Excluded columns</b>, pick columns to leave out, such as update times. Columns found only in some DBs are not compared and are listed separately above the list.</li>
+  <li id="multi-diff-columns">Column names are matched without regard to case. If the result of one DB contains both <code>id</code> and <code>ID</code>, that name alone is matched case-sensitively in every DB, and the two columns are compared separately. The primary key is then set automatically only from a column with exactly the same spelling; if a DB does not have that column, pick the key yourself with <b>Choose key</b>. <a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
   <li>If the key has duplicates or NULLs, the comparison stops and those keys are shown for each DB.</li>
   <li>A DB whose query failed is marked <b>not compared</b>, and its rows are not counted as missing.</li>
   <li id="multi-diff-limit">Up to 50,000 rows per DB are compared. Beyond that, the comparison is reported as incomplete; narrow the query with WHERE and run it again.</li>
@@ -1344,6 +1345,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <h3 id="next" class="ver-entry">Next version<span class="meta">In development</span></h3>
 <ul>
   <li><b>One grid</b> in multi-DB tabs now <a href="#multi-columns">combines columns whose names differ only in case</a>. Before, <code>id</code> from PostgreSQL and <code>ID</code> from Oracle became two columns, each filled with NULL for the other database.</li>
+  <li><b>Differences</b> in multi-DB tabs now <a href="#multi-diff-columns">compares <code>id</code> and <code>ID</code> separately</a> when one result contains both. Before, they were paired by position, so the same row could be listed as both missing and added.</li>
 </ul>
 <h3 id="v0.2.0-rc.25" class="ver-entry">v0.2.0-rc.25<span class="meta">2026-12-27</span></h3>
 <ul>

@@ -5,7 +5,7 @@ import { textOf } from './dataValue';
 import { parseExecuteResponse } from './losslessJson';
 import { mergeMultiRun } from './multiMerge';
 import {
-  CompareOptions, DiffStatus, autoKeys, buildLines, columnIdsOf, compareSources, countRows, lineCell, linesToTsv, prepareDiff,
+  CompareOptions, DiffStatus, autoKeys, buildLines, columnIdsOf, compareSources, countRows, lineCell, linesToTsv, prepareDiff, usableKeys,
 } from './multiDiff';
 
 const NULL: DataValue = { type: 'Null' };
@@ -203,6 +203,93 @@ describe('values', () => {
 
   it('tells repeated column names apart', () => {
     expect(columnIdsOf([{ name: 'ID' }, { name: 'id' }, { name: 'V' }])).toEqual(['0:id', '1:id', '0:v']);
+  });
+});
+
+describe('columns that differ only in case', () => {
+  // 재현: PG 에 id 와 ID 가 함께 있고 Oracle 에는 ID 만 있다
+  const pg = db('PG', ['id', 'ID', 'name'], [['1', 'P1', 'a'], ['2', 'P2', 'b']]);
+  const pgSwapped = db('PG', ['ID', 'name', 'id'], [['P1', 'a', '1'], ['P2', 'b', '2']]);
+  const ora = db('ORA', ['ID', 'NAME'], [['P1', 'a'], ['P2', 'B']]);
+  const summary = (run: MultiDbRun, baseId: string | null, keys: string[]) => {
+    const input = prepareDiff(run, baseId);
+    const result = compareSources(input, keys, [], STRICT);
+    if (!result.ok) throw new Error('bad keys');
+    return {
+      rows: result.rows.map((r) => [r.key[0], r.status[1], (r.diffs[1] ?? []).map((c) => input.columns[c].id)]),
+      partial: input.columns.filter((c) => c.inSources.length < 2).map((c) => [c.id, c.name]),
+    };
+  };
+
+  it('matches that name exactly, whatever the column order, DB order or baseline', () => {
+    for (const run of [runOf(pg, ora), runOf(ora, pg), runOf(pgSwapped, ora), runOf(ora, pgSwapped)]) {
+      for (const baseId of ['PG', 'ORA', null]) {
+        expect(summary(run, baseId, ['0=ID'])).toEqual({
+          rows: [['P1', 'same', []], ['P2', 'diff', ['0:name']]],
+          partial: [['0=id', 'id']],
+        });
+      }
+    }
+  });
+
+  it('applies to every DB, also between DBs that do not have both', () => {
+    const input = prepareDiff(runOf(db('A', ['id', 'k'], []), db('B', ['ID', 'K'], []), db('C', ['ID', 'id', 'k'], [])), null);
+    expect(input.columns).toEqual([
+      { id: '0=id', name: 'id', inSources: [0, 2] },
+      { id: '0:k', name: 'k', inSources: [0, 1, 2] },
+      { id: '0=ID', name: 'ID', inSources: [1, 2] },
+    ]);
+  });
+
+  it('ignores DBs that are not compared', () => {
+    const lost = { ...failed('X'), data: pg.data };
+    expect(prepareDiff(runOf(lost, db('A', ['id'], []), db('B', ['ID'], [])), null).columns.map((c) => c.id)).toEqual(['0:id']);
+  });
+
+  it('picks the primary key by exact spelling only', () => {
+    const input = prepareDiff(runOf(db('A', ['id', 'ID', 'v'], []), db('B', ['ID', 'id', 'V'], [])), null);
+    expect(autoKeys(input, ['ID'])).toEqual(['0=ID']);
+    expect(autoKeys(input, ['id'])).toEqual(['0=id']);
+    expect(autoKeys(input, ['ID', 'V'])).toEqual(['0=ID', '0:v']);
+    expect(autoKeys(input, ['Id'])).toBeNull();
+    // 정확히 같은 컬럼이 한 DB 에 없으면 다른 철자로 대신하지 않는다
+    expect(autoKeys(prepareDiff(runOf(pg, ora), null), ['id'])).toBeNull();
+    expect(autoKeys(prepareDiff(runOf(pg, ora), null), ['ID'])).toEqual(['0=ID']);
+  });
+
+  it('does not carry a key chosen in another result over to one of the spellings', () => {
+    const plain = prepareDiff(runOf(db('A', ['id'], []), db('B', ['ID'], [])), null);
+    const both = prepareDiff(runOf(db('A', ['id', 'ID'], []), db('B', ['id', 'ID'], [])), null);
+    expect([usableKeys(plain, ['0:id']), usableKeys(both, ['0:id'])]).toEqual([true, false]);
+    expect([usableKeys(plain, ['0=id']), usableKeys(both, ['0=id'])]).toEqual([false, true]);
+  });
+
+  it('excludes, filters and copies the two columns separately', () => {
+    const run = runOf(db('A', ['k', 'id', 'ID'], [['1', 'x', 'y']]), db('B', ['K', 'ID', 'id'], [['1', 'Y', 'X']]));
+    const input = prepareDiff(run, null);
+    const linesOf = (excluded: string[], columnId: string | null = null) => {
+      const result = compareSources(input, ['0:k'], excluded, STRICT);
+      if (!result.ok) throw new Error('bad keys');
+      const column = columnId === null ? null : input.columns.findIndex((c) => c.id === columnId);
+      return buildLines(input, result.rows, { statuses: ALL, targets: [1], column }).lines;
+    };
+    const names = (lines: ReturnType<typeof linesOf>) => lines.map((l) => input.columns[l.col].name);
+    expect(names(linesOf([]))).toEqual(['id', 'ID']);
+    expect(names(linesOf(['0=id']))).toEqual(['ID']);
+    expect(names(linesOf(['0=ID']))).toEqual(['id']);
+    expect(names(linesOf([], '0=ID'))).toEqual(['ID']);
+    const tsv = linesToTsv(input, linesOf([]), [1], {
+      status: 'Status', key: 'Key', column: 'Column',
+      statuses: { diff: 'D', missing: 'M', extra: 'E', unknown: 'U', same: 'S' },
+      states: { present: 'yes', absent: 'no', unknown: '?', noColumn: '-' },
+    });
+    expect(tsv.split('\r\n').slice(1)).toEqual(['D\t1\tid\tx\tX', 'D\t1\tID\ty\tY']);
+  });
+
+  it('exact duplicates alone keep the order rule', () => {
+    const input = prepareDiff(runOf(db('A', ['id', 'id'], []), db('B', ['ID', 'ID'], [])), null);
+    expect(input.columns.map((c) => [c.id, c.name])).toEqual([['0:id', 'id'], ['1:id', 'id (2)']]);
+    expect(autoKeys(input, ['ID'])).toEqual(['0:id']);
   });
 });
 

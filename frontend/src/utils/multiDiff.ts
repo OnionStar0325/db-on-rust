@@ -78,26 +78,51 @@ export interface DiffInput {
   sources: DiffSource[];
   excluded: DiffExcludedSource[];
   columns: DiffColumn[];
+  /** 대소문자를 구분하는 이름 (caseSensitiveNames) */
+  caseSensitive: ReadonlySet<string>;
 }
 
+/** 대소문자를 구분해야 하는 이름(소문자): 어느 한 결과 안에 id 와 ID 처럼 대소문자만 다른 컬럼이 함께 있다 */
+export const caseSensitiveNames = (results: { columns: ColumnMeta[] }[]): Set<string> => {
+  const names = new Set<string>();
+  for (const { columns } of results) {
+    const spelling = new Map<string, string>();
+    for (const { name } of columns) {
+      const lower = name.toLowerCase();
+      const first = spelling.get(lower);
+      if (first === undefined) spelling.set(lower, name);
+      else if (first !== name) names.add(lower);
+    }
+  }
+  return names;
+};
+
 /**
- * 컬럼 ID: 대소문자를 무시한 이름. 한 결과에 같은 이름이 여러 번 나오면 나온 순서로 구분한다.
- * caseSensitive 에 든 이름(소문자)은 대소문자를 구분한다
+ * 컬럼 ID: '나온 순서:소문자 이름'. 한 결과에 같은 이름이 여러 번 나오면 나온 순서로 구분한다.
+ * caseSensitive 에 든 이름은 '나온 순서=원래 이름' 이다. 구분 기호가 달라, 대소문자를 구분하지 않는 결과에서
+ * 고른 id 가 id 와 ID 가 함께 있는 결과의 어느 한쪽으로 잘못 이어지지 않는다
  */
 export const columnIdsOf = (columns: { name: string }[], caseSensitive?: ReadonlySet<string>): string[] => {
   const seen = new Map<string, number>();
   return columns.map((c) => {
     const lower = c.name.toLowerCase();
-    const name = caseSensitive?.has(lower) ? c.name : lower;
+    const exact = !!caseSensitive?.has(lower);
+    const name = exact ? c.name : lower;
     const n = seen.get(name) ?? 0;
     seen.set(name, n + 1);
-    return `${n}:${name}`;
+    return `${n}${exact ? '=' : ':'}${name}`;
   });
 };
 
-/** PK 이름 목록을 컬럼 ID 로 바꾼다. 비교하는 모든 DB 의 결과에 있지 않으면 null (직접 골라야 한다) */
+/** 컬럼 ID 의 이름 부분 */
+export const nameOfId = (id: string): string => id.replace(/^\d+[:=]/, '');
+
+/**
+ * PK 이름 목록을 컬럼 ID 로 바꾼다. 비교하는 모든 DB 의 결과에 있지 않으면 null (직접 골라야 한다).
+ * 대소문자를 구분하는 이름은 철자가 정확히 같은 컬럼만 고른다 (대소문자를 무시하면 어느 것인지 정할 수 없다)
+ */
 export const autoKeys = (input: DiffInput, primaryKeys: string[]): string[] | null => {
-  const ids = columnIdsOf(primaryKeys.map((name) => ({ name })));
+  const ids = columnIdsOf(primaryKeys.map((name) => ({ name })), input.caseSensitive);
   return ids.length > 0 && usableKeys(input, ids) ? ids : null;
 };
 
@@ -108,6 +133,7 @@ export const usableKeys = (input: DiffInput, ids: string[]): boolean =>
 export const prepareDiff = (run: MultiDbRun, baseId: string | null, limit = DIFF_ROW_LIMIT): DiffInput => {
   const sources: DiffSource[] = [];
   const excluded: DiffExcludedSource[] = [];
+  const caseSensitive = caseSensitiveNames(run.results.flatMap((r) => (r.success && r.data ? [r.data] : [])));
   for (const r of run.results) {
     if (!r.success || !r.data || r.data.columns.length === 0) {
       excluded.push({ id: r.connectionId, name: r.connectionName, color: r.color, error: r.error });
@@ -121,7 +147,7 @@ export const prepareDiff = (run: MultiDbRun, baseId: string | null, limit = DIFF
       color: r.color,
       columns,
       rows: over ? rows.slice(0, limit) : rows,
-      index: new Map(columnIdsOf(columns).map((id, i) => [id, i])),
+      index: new Map(columnIdsOf(columns, caseSensitive).map((id, i) => [id, i])),
       received: rows.length,
       truncated: over || !!r.truncated,
     });
@@ -135,13 +161,13 @@ export const prepareDiff = (run: MultiDbRun, baseId: string | null, limit = DIFF
       const known = columns.get(id);
       if (known) known.inSources.push(si);
       else {
-        const occurrence = Number(id.slice(0, id.indexOf(':')));
+        const occurrence = parseInt(id, 10);
         const name = s.columns[i].name;
         columns.set(id, { id, name: occurrence > 0 ? `${name} (${occurrence + 1})` : name, inSources: [si] });
       }
     }
   });
-  return { sources, excluded, columns: [...columns.values()] };
+  return { sources, excluded, columns: [...columns.values()], caseSensitive };
 };
 
 /* ------------------------------------------------------------------ 값 비교 */

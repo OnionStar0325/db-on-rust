@@ -1110,7 +1110,8 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 </table>
 <ul>
   <li id="multi-diff-rules"><b>비교 규칙</b>: 숫자는 값으로 비교합니다 (1과 1.0은 같음). 큰 정수와 긴 소수도 반올림하지 않습니다. NULL과 빈 문자열, 문자열 끝 공백, 날짜의 초 아래 자릿수는 다르면 다른 값입니다. <b>비교 옵션</b>에서 각각 무시할 수 있습니다. DB 종류가 다르면 같은 시각도 초 아래 자릿수 표기가 달라 값 다름으로 나올 수 있습니다.</li>
-  <li><b>제외 컬럼</b>에서 수정 시각처럼 비교하지 않을 컬럼을 고릅니다. 컬럼 이름의 대소문자는 구분하지 않습니다. 일부 DB에만 있는 컬럼은 비교하지 않고 목록 위에 따로 표시합니다.</li>
+  <li><b>제외 컬럼</b>에서 수정 시각처럼 비교하지 않을 컬럼을 고릅니다. 일부 DB에만 있는 컬럼은 비교하지 않고 목록 위에 따로 표시합니다.</li>
+  <li id="multi-diff-columns">컬럼 이름의 대소문자는 구분하지 않습니다. 한 DB의 결과에 <code>id</code>와 <code>ID</code>가 함께 있으면 그 이름만 모든 DB에서 대소문자를 구분해 따로 비교합니다. 이때 기본 키는 철자가 정확히 같은 컬럼만 자동 선택합니다. 그 컬럼이 없는 DB가 있으면 <b>키 선택</b>에서 직접 고릅니다. <a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></li>
   <li>키가 중복되거나 NULL이면 비교를 멈추고 그 키를 DB별로 보여 줍니다.</li>
   <li>실행에 실패한 DB는 <b>비교 못 함</b>으로 표시하고 누락으로 세지 않습니다.</li>
   <li id="multi-diff-limit">DB마다 50,000행까지 비교합니다. 넘으면 불완전한 비교라고 알립니다. WHERE로 범위를 줄여 다시 실행하세요.</li>
@@ -1344,6 +1345,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <h3 id="next" class="ver-entry">다음 버전<span class="meta">개발 중</span></h3>
 <ul>
   <li>멀티 DB 탭의 <b>한 그리드</b>에서 <a href="#multi-columns">대소문자만 다른 컬럼을 하나로 합칩니다</a>. 전에는 PostgreSQL의 <code>id</code>와 Oracle의 <code>ID</code>가 두 컬럼으로 나뉘고 서로의 칸이 NULL로 채워졌습니다.</li>
+  <li>멀티 DB 탭의 <b>차이</b>에서 한 결과에 <code>id</code>와 <code>ID</code>가 함께 있으면 <a href="#multi-diff-columns">두 컬럼을 구분해 비교합니다</a>. 전에는 나온 순서로 짝을 지어 같은 행이 누락과 추가로 나올 수 있었습니다.</li>
 </ul>
 <h3 id="v0.2.0-rc.25" class="ver-entry">v0.2.0-rc.25<span class="meta">2026-12-27</span></h3>
 <ul>
