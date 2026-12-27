@@ -31,6 +31,7 @@ import { mergeMultiRun } from '../utils/multiMerge';
 import { DEFAULT_DIFF_OPTIONS, MultiDiffOptions } from '../utils/multiDiff';
 import { dbKindFromUrl } from '../utils/dbKind';
 import { isDml } from '../utils/sqlStatements';
+import { FitRow } from './FitRow';
 import { TerminalPanel } from './TerminalPanel';
 import { MultiDiffView } from './MultiDiffView';
 import { PlanTreeView } from './PlanTreeView';
@@ -45,6 +46,12 @@ const NO_KEYS: string[] = [];
 const noop = () => undefined;
 const NO_CONNECTIONS: ConnectionProfile[] = [];
 const NO_SHELLS: ShellInfo[] = [];
+
+// 좁을 때 줄이는 순서 (FitRow). 덜 중요한 것이 먼저다
+/** 탭 줄: DB 시간 → 전체 시간 → 결과 탭의 테이블 이름 → 탭 글자(아이콘만) → 결과 탭의 행 수 → Rows 글자(숫자만) → 가로 스크롤 */
+const HEAD_STEPS = ['db', 'time', 'names', 'labels', 'counts', 'rows', 'scroll'] as const;
+/** 도구 줄: 필터 칸 너비 → 멀티 실행 정보와 SQL → 보기 버튼 글자(아이콘만) → 두 줄로 */
+const TOOL_STEPS = ['filter', 'info', 'labels', 'wrap'] as const;
 
 interface BottomPanelProps {
   data: QueryResult | null;
@@ -209,9 +216,18 @@ export const BottomPanel = React.memo(function BottomPanel({
   const [activeTab, setActiveTab] = useState<'result' | 'console' | 'multi' | 'history' | 'terminal'>('result');
   // 보고 있는 결과 그리드 탭이 보이게 스크롤 (새 결과 그리드를 열거나 전환했을 때)
   const resultTabsRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
+  const showActiveResultTab = () =>
     resultTabsRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  useEffect(() => {
+    showActiveResultTab();
   }, [activeResultId, results, activeTab]);
+  // 창이나 사이드바 크기가 바뀌어 탭 자리가 좁아져도 보이게 한다
+  useEffect(() => {
+    if (!resultTabsRef.current) return;
+    const ro = new ResizeObserver(showActiveResultTab);
+    ro.observe(resultTabsRef.current);
+    return () => ro.disconnect();
+  }, []);
   const [filterText, setFilterText] = useState<string>('');
   // 실행 계획(Explain) 결과: 정제한 트리로도 본다 (알아보지 못한 출력이면 null: 원본 그리드만)
   const planTree = useMemo(() => (data?.explain ? buildPlanTree(data, dbKind) : null), [data, dbKind]);
@@ -282,10 +298,17 @@ export const BottomPanel = React.memo(function BottomPanel({
   })();
   const multiFailed = multiRun?.results.filter((r) => !r.success) ?? [];
 
+  const terminalLabel = terminalCount > 0 ? t('bottom.terminalN', { n: terminalCount }) : t('bottom.terminal');
+  const multiInfo = multiRun ? t('bottom.multiInfo', { time: multiRun.time, ok: multiOk, fail: multiRun.results.length - multiOk }) : '';
+
   // 헤더 통계/내보내기에 쓰는 "지금 보이는 결과"
   const shownData =
     activeTab === 'multi' ? (merged ? mergedData : multiView === 'diff' ? null : multiSel?.data ?? null) : activeTab === 'result' ? data : null;
   const shownHasMore = activeTab === 'result' && hasMore;
+  const rowsText = shownData ? `${shownData.total_rows}${shownHasMore ? '+' : ''}` : '';
+  const timeTitle = shownData
+    ? t('bottom.timeTitle', { total: shownData.execution_time_ms, db: dbTimeOf(shownData), connect: shownData.connect_time_ms ?? 0 })
+    : '';
 
   // ---- 내보내기 (현재 보이는 그리드가 등록한 함수로 데이터를 받는다)
   const exportRef = useRef<(() => ExportTable) | null>(null);
@@ -354,8 +377,8 @@ export const BottomPanel = React.memo(function BottomPanel({
   return (
     <div data-find-scope className="h-full bg-jb-bg border-t border-jb-border flex flex-col select-none text-xs">
       {/* 1. DataGrip 탭 헤더 */}
-      <div className="h-8 bg-jb-header border-b border-jb-border flex items-center justify-between px-2 gap-2 whitespace-nowrap">
-        <div className="flex items-center space-x-1 h-full min-w-0">
+      <FitRow steps={HEAD_STEPS} className="h-8 shrink-0 bg-jb-header border-b border-jb-border flex items-center justify-between px-2 gap-2 whitespace-nowrap">
+        <div className="flex items-center space-x-1 h-full min-w-0 group-data-[compact~=scroll]/fit:overflow-x-auto group-data-[compact~=scroll]/fit:overflow-y-hidden">
           {/* 결과 그리드 탭은 따로 가로 스크롤한다 (많아져도 Console/History 탭은 보인다) */}
           <div
             ref={resultTabsRef}
@@ -363,7 +386,10 @@ export const BottomPanel = React.memo(function BottomPanel({
             onWheel={(e) => {
               if (e.deltaY !== 0 && e.currentTarget.scrollWidth > e.currentTarget.clientWidth) e.currentTarget.scrollLeft += e.deltaY;
             }}
-            className="flex items-center h-full min-w-0 overflow-x-auto overflow-y-hidden"
+            className={`transition-none flex items-center h-full overflow-x-auto overflow-y-hidden ${
+              // 탭이 하나면 줄이지 않고, 여럿이면 한 탭이 보일 만큼은 남긴다
+              (results?.length ?? 1) > 1 ? 'min-w-[11rem] group-data-[compact~=names]/fit:min-w-[6rem]' : 'shrink-0'
+            }`}
           >
           {(results ?? [{ id: '', no: 1, table: tableName, rows: data ? data.total_rows : null, more: hasMore, dirty: false }]).map((r, _i, list) => {
             const isActive = activeTab === 'result' && (!results || r.id === activeResultId);
@@ -391,10 +417,10 @@ export const BottomPanel = React.memo(function BottomPanel({
                 } ${!isShown && resultLocked ? 'opacity-60' : ''}`}
               >
                 <Table2 className="w-3.5 h-3.5" />
-                <span className="max-w-[160px] truncate" title={r.table || undefined}>
+                <span className="transition-none max-w-[160px] group-data-[compact~=names]/fit:max-w-[4rem] truncate" title={[r.table, r.rows !== null && `(${r.rows}${r.more ? '+' : ''})`].filter(Boolean).join(' ') || undefined}>
                   {r.table ? t('bottom.result', { n: r.no, table: r.table }) : t('bottom.resultNoTable', { n: r.no })}
                 </span>
-                {r.rows !== null && <span className="text-[10px] text-jb-muted font-mono">({r.rows}{r.more ? '+' : ''})</span>}
+                {r.rows !== null && <span className="text-[10px] text-jb-muted font-mono group-data-[compact~=counts]/fit:hidden">({r.rows}{r.more ? '+' : ''})</span>}
                 {r.dirty && <span aria-label={t('result.dirty')} title={t('result.dirty')} className="text-jb-grid-edited">*</span>}
                 {closable && (
                   <button
@@ -418,22 +444,26 @@ export const BottomPanel = React.memo(function BottomPanel({
 
           <button
             onClick={() => setActiveTab('console')}
+            title={t('bottom.console')}
+            aria-label={t('bottom.console')}
             className={`shrink-0 flex items-center space-x-1.5 px-3 h-full font-medium text-xs border-r border-jb-border transition ${
               activeTab === 'console' ? 'bg-jb-bg text-jb-accent border-b-2 border-b-jb-accent' : 'text-jb-muted hover:text-jb-text'
             }`}
           >
             <Terminal className="w-3.5 h-3.5" />
-            <span>{t('bottom.console')}</span>
+            <span className="group-data-[compact~=labels]/fit:hidden">{t('bottom.console')}</span>
           </button>
 
           <button
             onClick={() => setActiveTab('history')}
+            title={t('bottom.history')}
+            aria-label={t('bottom.history')}
             className={`shrink-0 flex items-center space-x-1.5 px-3 h-full font-medium text-xs border-r border-jb-border transition ${
               activeTab === 'history' ? 'bg-jb-bg text-jb-accent border-b-2 border-b-jb-accent' : 'text-jb-muted hover:text-jb-text'
             }`}
           >
             <History className="w-3.5 h-3.5" />
-            <span>{t('bottom.history')}</span>
+            <span className="group-data-[compact~=labels]/fit:hidden">{t('bottom.history')}</span>
           </button>
 
           {terminalEnabled && (
@@ -443,52 +473,63 @@ export const BottomPanel = React.memo(function BottomPanel({
                 if (terminalCount === 0) onNewTerminal();
                 else setActiveTab('terminal');
               }}
+              title={terminalLabel}
+              aria-label={terminalLabel}
               className={`shrink-0 flex items-center space-x-1.5 px-3 h-full font-medium text-xs border-r border-jb-border transition ${
                 activeTab === 'terminal' ? 'bg-jb-bg text-jb-accent border-b-2 border-b-jb-accent' : 'text-jb-muted hover:text-jb-text'
               }`}
             >
               <SquareTerminal className="w-3.5 h-3.5" />
-              <span>{terminalCount > 0 ? t('bottom.terminalN', { n: terminalCount }) : t('bottom.terminal')}</span>
+              <span className="group-data-[compact~=labels]/fit:hidden">{terminalLabel}</span>
             </button>
           )}
 
           {multiRun && (
             <button
               onClick={() => setActiveTab('multi')}
+              title={`${t('bottom.multi', { n: multiRun.results.length })}\n${multiInfo}\n${multiRun.sql}`}
+              aria-label={t('bottom.multi', { n: multiRun.results.length })}
               className={`shrink-0 flex items-center space-x-1.5 px-3 h-full font-medium text-xs border-r border-jb-border transition ${
                 activeTab === 'multi' ? 'bg-jb-bg text-jb-accent border-b-2 border-b-jb-accent' : 'text-jb-muted hover:text-jb-text'
               }`}
             >
               <Layers className="w-3.5 h-3.5" />
-              <span>{t('bottom.multi', { n: multiRun.results.length })}</span>
+              <span className="group-data-[compact~=labels]/fit:hidden">{t('bottom.multi', { n: multiRun.results.length })}</span>
             </button>
           )}
         </div>
 
         {/* 우측 결과 통계 */}
         {shownData && (
-          <div className="flex items-center space-x-3 text-[11px] text-jb-muted font-mono">
-            <span>{t('bottom.rows')}: <strong className="text-jb-text">{shownData.total_rows}{shownHasMore ? '+' : ''}</strong></span>
-            <span>|</span>
-            <span title={t('bottom.timeTitle', { total: shownData.execution_time_ms, db: dbTimeOf(shownData), connect: shownData.connect_time_ms ?? 0 })}>
+          <div className="shrink-0 flex items-center space-x-3 text-[11px] text-jb-muted font-mono">
+            {/* 좁아서 시간을 숨겨도 Rows 의 툴팁에서 볼 수 있다 */}
+            <span title={`${t('bottom.rows')}: ${rowsText}\n${timeTitle}`}>
+              <span className="group-data-[compact~=rows]/fit:hidden">{t('bottom.rows')}: </span>
+              <strong className="text-jb-text">{rowsText}</strong>
+            </span>
+            <span className="group-data-[compact~=time]/fit:hidden">|</span>
+            <span className="group-data-[compact~=time]/fit:hidden" title={timeTitle}>
               {t('bottom.time')}: <strong className="text-jb-success">{shownData.execution_time_ms}ms</strong>
             </span>
-            <span>|</span>
-            <span title={t('bottom.dbTimeTitle')}>
+            <span className="group-data-[compact~=db]/fit:hidden">|</span>
+            <span className="group-data-[compact~=db]/fit:hidden" title={t('bottom.dbTimeTitle')}>
               {t('bottom.dbTime')}: <strong className="text-jb-accent">{dbTimeOf(shownData)}ms</strong>
             </span>
           </div>
         )}
-      </div>
+      </FitRow>
 
       {activeTab === 'terminal' ? (
         <TerminalPanel shells={shells} defaultShellId={defaultShellId} onNew={onNewTerminal} newKey={newTerminalKey} />
       ) : (
       <>
       {/* 2. DataGrip 액션 툴바 */}
-      <div className="h-7 bg-jb-panel border-b border-jb-border flex items-center justify-between px-2 text-[11px]">
+      <FitRow
+        steps={TOOL_STEPS}
+        className="h-7 shrink-0 bg-jb-panel border-b border-jb-border flex items-center justify-between px-2 gap-x-2 text-[11px] whitespace-nowrap data-[compact~=wrap]:h-auto data-[compact~=wrap]:flex-wrap data-[compact~=wrap]:py-0.5"
+      >
         {activeTab === 'multi' && multiRun ? (
-          <div className="flex items-center space-x-2 min-w-0 text-jb-muted font-mono" title={multiRun.sql}>
+          <div className="flex items-center space-x-2 min-w-0 text-jb-muted font-mono" title={`${multiInfo}\n${multiRun.sql}`}>
             {/* 보기 방식: 한 그리드 / DB 별 탭 / 차이 */}
             <div className="flex items-center shrink-0 border border-jb-border rounded overflow-hidden font-sans" role="group">
               {(['merged', 'split', 'diff'] as const).map((v) => (
@@ -496,23 +537,23 @@ export const BottomPanel = React.memo(function BottomPanel({
                   key={v}
                   onClick={() => onMultiViewChange(v)}
                   aria-pressed={multiView === v}
+                  aria-label={t(v === 'merged' ? 'bottom.multiMerged' : v === 'split' ? 'bottom.multiSplit' : 'bottom.multiDiff')}
                   title={t(v === 'merged' ? 'bottom.multiMergedTitle' : v === 'split' ? 'bottom.multiSplitTitle' : 'bottom.multiDiffTitle')}
                   className={`flex items-center space-x-1 px-1.5 py-0.5 ${
                     multiView === v ? 'bg-jb-hover text-jb-accent' : 'text-jb-muted hover:text-jb-text hover:bg-jb-hover'
                   }`}
                 >
                   {v === 'merged' ? <Rows3 className="w-3 h-3" /> : v === 'split' ? <PanelTop className="w-3 h-3" /> : <GitCompareArrows className="w-3 h-3" />}
-                  <span>{t(v === 'merged' ? 'bottom.multiMerged' : v === 'split' ? 'bottom.multiSplit' : 'bottom.multiDiff')}</span>
+                  <span className="group-data-[compact~=labels]/fit:hidden">{t(v === 'merged' ? 'bottom.multiMerged' : v === 'split' ? 'bottom.multiSplit' : 'bottom.multiDiff')}</span>
                 </button>
               ))}
             </div>
-            <span className="shrink-0">
-              {t('bottom.multiInfo', { time: multiRun.time, ok: multiOk, fail: multiRun.results.length - multiOk })}
-            </span>
-            <span className="truncate text-jb-text/70">{multiRun.sql.replace(/\s+/g, ' ').trim()}</span>
+            {/* SQL 이 먼저 줄고, 그다음 실행 정보가 줄어든다 */}
+            <span className="min-w-[5rem] truncate group-data-[compact~=info]/fit:hidden">{multiInfo}</span>
+            <span className="shrink-[9999] truncate text-jb-text/70 group-data-[compact~=info]/fit:hidden">{multiRun.sql.replace(/\s+/g, ' ').trim()}</span>
           </div>
         ) : (
-        <div className="flex items-center space-x-1">
+        <div className="shrink-0 flex items-center space-x-1">
           <button
             title={editable ? t('bottom.addRow') : t('app.notEditable')}
             onClick={onAddRow}
@@ -566,7 +607,7 @@ export const BottomPanel = React.memo(function BottomPanel({
         )}
 
         {/* 필터 및 Export */}
-        <div className="flex items-center space-x-2">
+        <div className="shrink-0 ml-auto flex items-center space-x-2">
           {activeTab === 'console' && (
             <button
               title={t(followTail ? 'console.followOnTitle' : 'console.followOffTitle')}
@@ -587,9 +628,10 @@ export const BottomPanel = React.memo(function BottomPanel({
               data-find-input
               type="text"
               placeholder={t('bottom.filterPlaceholder')}
+              title={t('bottom.filterPlaceholder')}
               value={filterText}
               onChange={(e) => setFilterText(e.target.value)}
-              className="bg-transparent text-[10px] text-jb-text font-mono focus:outline-none w-36"
+              className="bg-transparent text-[10px] text-jb-text font-mono focus:outline-none transition-none w-36 group-data-[compact~=filter]/fit:w-20"
             />
           </div>
           <div ref={exportMenuRef} className="relative">
@@ -602,7 +644,7 @@ export const BottomPanel = React.memo(function BottomPanel({
               <Download className="w-3.5 h-3.5" />
             </button>
             {exportMenu && (
-              <div className="absolute right-0 top-full mt-1 z-30 w-44 bg-jb-panel border border-jb-border rounded shadow-2xl py-1 text-xs text-jb-text">
+              <div className="absolute right-0 top-full mt-1 z-30 w-44 whitespace-normal bg-jb-panel border border-jb-border rounded shadow-2xl py-1 text-xs text-jb-text">
                 {(['csv', 'tsv', 'json', 'md', 'xlsx'] as const).map((f) => (
                   <button key={f} onClick={() => doExport(f)} className="w-full text-left px-3 py-1.5 hover:bg-jb-hover">
                     {t(`export.${f}`)}
@@ -629,7 +671,7 @@ export const BottomPanel = React.memo(function BottomPanel({
             )}
           </div>
         </div>
-      </div>
+      </FitRow>
 
       {/* 3. 테이블 그리드 또는 콘솔 본문 */}
       {activeTab === 'history' ? (

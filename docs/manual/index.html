@@ -1318,6 +1318,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
   <figcaption>그림 13-1. 너비 420px. 사이드바와 오른쪽 패널은 접힌 막대가 됩니다.</figcaption>
 </figure>
 <p>창 너비가 900px보다 좁으면 오른쪽 패널이 접히고 열면 에디터 위에 겹쳐 뜹니다. 640px보다 좁으면 사이드바가 왼쪽 막대를 눌러 여는 서랍이 됩니다. 패널 경계선은 끌어서 크기를 바꿀 수 있습니다.</p>
+<p id="layout-result-bar">하단 패널이 좁으면 머리줄과 도구 모음을 글자가 겹치지 않게 줄입니다. 창 너비가 아니라 패널 너비로 정하므로 사이드바나 오른쪽 패널을 넓혔을 때도 줄어듭니다. 머리줄은 DB 시간, 전체 시간, 테이블 이름, 탭 글자 순서로 줄입니다. 숨긴 시간은 <b>Rows</b>에, 숨긴 탭 이름은 탭 아이콘에 마우스를 올리면 나옵니다. 더 좁아지면 머리줄은 가로로 스크롤되고 도구 모음은 두 줄이 됩니다. <a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></p>
 
 <!-- ============================================================ 14 -->
 <h2 id="trouble">14. 문제 해결</h2>
@@ -1346,6 +1347,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <ul>
   <li>멀티 DB 탭의 <b>한 그리드</b>에서 <a href="#multi-columns">대소문자만 다른 컬럼을 하나로 합칩니다</a>. 전에는 PostgreSQL의 <code>id</code>와 Oracle의 <code>ID</code>가 두 컬럼으로 나뉘고 서로의 칸이 NULL로 채워졌습니다.</li>
   <li>멀티 DB 탭의 <b>차이</b>에서 한 결과에 <code>id</code>와 <code>ID</code>가 함께 있으면 <a href="#multi-diff-columns">두 컬럼을 구분해 비교합니다</a>. 전에는 나온 순서로 짝을 지어 같은 행이 누락과 추가로 나올 수 있었습니다.</li>
+  <li>창이 작을 때 <a href="#layout-result-bar">하단 패널의 머리줄</a>에서 행 수·시간이 탭과 겹치고 버튼 글자가 꺾이거나 잘리던 문제를 고쳤습니다.</li>
 </ul>
 <h3 id="v0.2.0-rc.25" class="ver-entry">v0.2.0-rc.25<span class="meta">2026-12-27</span></h3>
 <ul>

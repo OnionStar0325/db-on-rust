@@ -1318,6 +1318,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
   <figcaption>Figure 13-1. A 420px-wide window. The sidebar and the right panel become collapsed bars.</figcaption>
 </figure>
 <p>When the window is narrower than 900px, the right panel collapses and, when opened, appears over the editor. Narrower than 640px, the sidebar becomes a drawer that you open with the bar on the left. You can drag the panel borders to resize the panels.</p>
+<p id="layout-result-bar">When the bottom panel is narrow, its header and toolbar shrink so that nothing overlaps. This depends on the width of the panel, not the window, so it also happens when you widen the sidebar or the right panel. The header drops the DB time first, then the total time, then shortens the table name, then hides the tab labels. Hover over <b>Rows</b> to see the hidden times, or over a tab icon to see its name. If the panel gets narrower still, the header scrolls sideways and the toolbar takes two lines. <a class="since" href="#next" title="Changed in the next version (version history)">Next</a></p>
 
 <!-- ============================================================ 14 -->
 <h2 id="trouble">14. Troubleshooting</h2>
@@ -1346,6 +1347,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <ul>
   <li><b>One grid</b> in multi-DB tabs now <a href="#multi-columns">combines columns whose names differ only in case</a>. Before, <code>id</code> from PostgreSQL and <code>ID</code> from Oracle became two columns, each filled with NULL for the other database.</li>
   <li><b>Differences</b> in multi-DB tabs now <a href="#multi-diff-columns">compares <code>id</code> and <code>ID</code> separately</a> when one result contains both. Before, they were paired by position, so the same row could be listed as both missing and added.</li>
+  <li>In a small window, the row count and times in the <a href="#layout-result-bar">header of the bottom panel</a> no longer overlap the tabs, and button labels no longer wrap or get cut off.</li>
 </ul>
 <h3 id="v0.2.0-rc.25" class="ver-entry">v0.2.0-rc.25<span class="meta">2026-12-27</span></h3>
 <ul>
