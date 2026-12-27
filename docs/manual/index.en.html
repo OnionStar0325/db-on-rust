@@ -193,7 +193,7 @@
 <div class="layout">
 <nav class="toc" id="toc" aria-label="Contents">
   <div class="brand">db-on-rust</div>
-  <div class="ver">User manual · 2026-12-27 · <a href="#versions">Version history</a></div>
+  <div class="ver">User manual · 2026-12-28 · <a href="#versions">Version history</a></div>
   <div class="lang"><a href="index.html" hreflang="ko" lang="ko">한국어</a> · <b>English</b></div>
   <ol>
     <li><a href="#intro">1. Introduction and screen layout</a>
@@ -285,7 +285,7 @@
   <h1>db-on-rust User Manual</h1>
   <button class="print-btn" type="button" onclick="savePdf()" title="In the print dialog, choose 'Save as PDF' as the destination">Save as PDF</button>
 </div>
-<p class="print-only">Edition of 2026-12-27</p>
+<p class="print-only">Edition of 2026-12-28</p>
 <p class="lead">A SQL client for multiple database systems, written in Rust. It connects to Oracle, SQL Server, MySQL/MariaDB, PostgreSQL and SQLite, runs SQL, and lets you edit results in a grid and apply the changes back to the database.</p>
 <div class="note"><p>The screenshots in this manual show the Korean UI. You can switch the UI to English from the language menu in the status bar.</p></div>
 
@@ -371,7 +371,7 @@
     <tr><td>Saves connections</td><td>Only with <code>--persist</code></td><td>Always</td></tr>
   </tbody>
 </table></div>
-<p id="app-version">The title bar shows the app version (for example <code>db-on-rust 0.2.0-rc.25</code>): the window title in the desktop app and the browser tab title in the web build.<a class="since" href="#v0.2.0-rc.4" title="Changed in v0.2.0-rc.4 (version history)">v0.2.0-rc.4</a></p>
+<p id="app-version">The title bar shows the app version (for example <code>db-on-rust 0.2.0-rc.26</code>): the window title in the desktop app and the browser tab title in the web build.<a class="since" href="#v0.2.0-rc.4" title="Changed in v0.2.0-rc.4 (version history)">v0.2.0-rc.4</a></p>
 
 <h3 id="download">Download<a class="since" href="#v0.2.0-rc.1" title="Changed in v0.2.0-rc.1 (version history)">v0.2.0-rc.1</a></h3>
 <p>Download the built executables from the <a id="releases-link" href="https://github.com/OnionStar0325/db-on-rust/releases/latest">Releases page of the GitHub repository</a>. For Windows and Linux, one archive contains both the web server (<code>db-server</code>) and the desktop app (<code>db-on-rust</code>). For macOS, the desktop app is published as a <code>.dmg</code> and the web server as a separate <code>.tar.gz</code>. Open the <code>.dmg</code> and drag <code>db-on-rust.app</code> into the Applications folder; it then starts without a Terminal window.</p>
@@ -1088,7 +1088,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
   <li>When you run a query, it runs on every target at the same time. View the results in <b>one grid</b> (combined), in <b>a tab per database</b>, or as <a href="#multi-diff"><b>differences</b></a>. Targets that failed are listed at the top.</li>
 </ol>
 <p>If any target is in an environment that requires confirmation (production), you are asked before the query runs. In manual-commit mode, each target gets its own session, and they are committed or rolled back together.</p>
-<p id="multi-columns"><b>One grid</b> matches the columns of the targets by name. Case is ignored, so <code>id</code> from PostgreSQL and <code>ID</code> from Oracle become one column, named as in the first target that has it. If the result of a single target contains both <code>id</code> and <code>ID</code>, that name alone is matched case-sensitively in every target. A column that a target does not have shows NULL in the rows of that target. <a class="since" href="#next" title="Changed in the next version (version history)">Next</a></p>
+<p id="multi-columns"><b>One grid</b> matches the columns of the targets by name. Case is ignored, so <code>id</code> from PostgreSQL and <code>ID</code> from Oracle become one column, named as in the first target that has it. If the result of a single target contains both <code>id</code> and <code>ID</code>, that name alone is matched case-sensitively in every target. A column that a target does not have shows NULL in the rows of that target. <a class="since" href="#v0.2.0-rc.26" title="Changed in v0.2.0-rc.26 (version history)">v0.2.0-rc.26</a></p>
 
 <h3 id="multi-diff">Showing only the differences<a class="since" href="#v0.2.0-rc.25" title="Changed in v0.2.0-rc.25 (version history)">v0.2.0-rc.25</a></h3>
 <p>After running a SELECT in a multi-DB tab, click <b>Differences</b> on the result toolbar. Rows with the same key are matched between one baseline DB and each of the others, and only what differs is listed. The comparison uses the results already fetched; the query is not run again.</p>
@@ -1111,7 +1111,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <ul>
   <li id="multi-diff-rules"><b>Comparison rules</b>: numbers are compared by value (1 equals 1.0), and big integers and long decimals are never rounded. NULL and an empty string, trailing spaces, and fractions of a second all count as differences. Each can be ignored under <b>Compare options</b>. Between different database systems, the same time may be listed as different because fractions of a second are written differently.</li>
   <li>Under <b>Excluded columns</b>, pick columns to leave out, such as update times. Columns found only in some DBs are not compared and are listed separately above the list.</li>
-  <li id="multi-diff-columns">Column names are matched without regard to case. If the result of one DB contains both <code>id</code> and <code>ID</code>, that name alone is matched case-sensitively in every DB, and the two columns are compared separately. The primary key is then set automatically only from a column with exactly the same spelling; if a DB does not have that column, pick the key yourself with <b>Choose key</b>. <a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
+  <li id="multi-diff-columns">Column names are matched without regard to case. If the result of one DB contains both <code>id</code> and <code>ID</code>, that name alone is matched case-sensitively in every DB, and the two columns are compared separately. The primary key is then set automatically only from a column with exactly the same spelling; if a DB does not have that column, pick the key yourself with <b>Choose key</b>. <a class="since" href="#v0.2.0-rc.26" title="Changed in v0.2.0-rc.26 (version history)">v0.2.0-rc.26</a></li>
   <li>If the key has duplicates or NULLs, the comparison stops and those keys are shown for each DB.</li>
   <li>A DB whose query failed is marked <b>not compared</b>, and its rows are not counted as missing.</li>
   <li id="multi-diff-limit">Up to 50,000 rows per DB are compared. Beyond that, the comparison is reported as incomplete; narrow the query with WHERE and run it again.</li>
@@ -1318,7 +1318,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
   <figcaption>Figure 13-1. A 420px-wide window. The sidebar and the right panel become collapsed bars.</figcaption>
 </figure>
 <p>When the window is narrower than 900px, the right panel collapses and, when opened, appears over the editor. Narrower than 640px, the sidebar becomes a drawer that you open with the bar on the left. You can drag the panel borders to resize the panels.</p>
-<p id="layout-result-bar">When the bottom panel is narrow, its header and toolbar shrink so that nothing overlaps. This depends on the width of the panel, not the window, so it also happens when you widen the sidebar or the right panel. The header drops the DB time first, then the total time, then shortens the table name, then hides the tab labels. Hover over <b>Rows</b> to see the hidden times, or over a tab icon to see its name. If the panel gets narrower still, the header scrolls sideways and the toolbar takes two lines. <a class="since" href="#next" title="Changed in the next version (version history)">Next</a></p>
+<p id="layout-result-bar">When the bottom panel is narrow, its header and toolbar shrink so that nothing overlaps. This depends on the width of the panel, not the window, so it also happens when you widen the sidebar or the right panel. The header drops the DB time first, then the total time, then shortens the table name, then hides the tab labels. Hover over <b>Rows</b> to see the hidden times, or over a tab icon to see its name. If the panel gets narrower still, the header scrolls sideways and the toolbar takes two lines. <a class="since" href="#v0.2.0-rc.26" title="Changed in v0.2.0-rc.26 (version history)">v0.2.0-rc.26</a></p>
 
 <!-- ============================================================ 14 -->
 <h2 id="trouble">14. Troubleshooting</h2>
@@ -1343,7 +1343,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. Version history</h2>
 <p>What changed in each version. Each link in an entry jumps to the paragraph that describes the feature and highlights it. In the other direction, the version tag next to a feature (for example <a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a>) links here. Versions with <code>-rc</code> in the name are pre-releases.</p>
-<h3 id="next" class="ver-entry">Next version<span class="meta">In development</span></h3>
+<h3 id="v0.2.0-rc.26" class="ver-entry">v0.2.0-rc.26<span class="meta">2026-12-28</span></h3>
 <ul>
   <li><b>One grid</b> in multi-DB tabs now <a href="#multi-columns">combines columns whose names differ only in case</a>. Before, <code>id</code> from PostgreSQL and <code>ID</code> from Oracle became two columns, each filled with NULL for the other database.</li>
   <li><b>Differences</b> in multi-DB tabs now <a href="#multi-diff-columns">compares <code>id</code> and <code>ID</code> separately</a> when one result contains both. Before, they were paired by position, so the same row could be listed as both missing and added.</li>
