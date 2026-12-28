@@ -88,6 +88,7 @@ db-on-rust/
 │   ├── db-formatter/             # SQL formatter
 │   ├── db-server/                # HTTP API server with the UI built in (web build)
 │   ├── db-desktop/               # Desktop app (native window around the same server)
+│   ├── os-verify/                # OS account confirmation (Windows Hello, Touch ID, polkit)
 │   └── db-cli/                   # CLI for demos and for testing the core engine
 ```
 
@@ -177,6 +178,11 @@ The desktop app always saves them to files in the data folder. The web build doe
 
 - **Passwords** are not written to these files. They are kept in the OS credential store (Windows Credential Manager, macOS Keychain or the Linux Secret Service), keyed by the connection id. If a password cannot be found there, the connection is loaded without it and marked with ⚠; enter the password again in the connection settings.
 - If **Save password** is not checked for a connection (the default for new connections), the password is not stored anywhere. You enter it when you connect, and it is kept in memory only until the app closes.
+- **Show a saved password** (desktop app): the eye button in the password field of the connection settings shows the password after the OS confirms your account. Windows uses Windows Hello (or your account password if Hello is not set up), macOS uses Touch ID or your login password, and Linux asks for the current user's password through polkit. After you confirm once, you are not asked again until you close the connection settings. The web build cannot show saved passwords.
+- **Set up Linux to show passwords**: polkit confirms your account only when an administrator has installed a policy file. Install the one from the downloaded archive (or `release/desktop` if you built the app) once. Without it, only showing passwords and exporting with passwords are refused; everything else works.
+  ```bash
+  sudo install -m 644 io.github.onionstar0325.db-on-rust.policy /usr/share/polkit-1/actions/
+  ```
 - The **schema cache** is restored from these files at startup, so the object tree and auto-completion work right away. It is not refreshed automatically. Refresh it in the schema cache window; running DDL statements also refreshes it. Changing only the password keeps the cache, because the database is the same.
-- **Settings > Storage** shows where data is stored and can open the folder (desktop app). It can also export and import connections (including passwords is optional, and they are written as plain text) and list or delete the saved cache files.
+- **Settings > Storage** shows where data is stored and can open the folder (desktop app). It can also export and import connections (including passwords is optional and works only in the desktop app: they are written as plain text, and your account is confirmed for each export) and list or delete the saved cache files.
 - If the connections file is damaged, it is kept as `connections.json.bad` and the app starts with an empty connection list. Files are written to a temporary file first and then swapped in, so an existing file is not corrupted if the app stops halfway.

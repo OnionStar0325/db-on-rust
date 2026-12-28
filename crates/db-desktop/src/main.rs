@@ -13,8 +13,11 @@
 //! - macOS: 메뉴 막대(앱·편집·윈도우)를 건다 (`mac_menu`). ⌘Q 는 창 닫기와 같은 흐름으로 저장 후 종료한다.
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
+use db_server::account::{AccountVerifier, Denied};
 use db_server::{build_app, prepend_instantclient_to_path, serve, ServerConfig};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, StartCause, WindowEvent};
@@ -74,6 +77,20 @@ fn forward_reserved_keys(webview: &wry::WebView, proxy: tao::event_loop::EventLo
     }
 }
 
+/// 저장된 비밀번호를 보거나 내보내기 전에 OS 의 확인 창으로 현재 사용자를 확인한다
+#[derive(Debug, Default)]
+struct OsAccountVerifier {
+    /// 확인 창을 얹을 앱 창의 핸들 (Windows). 0 이면 없음
+    window: AtomicIsize,
+}
+
+impl AccountVerifier for OsAccountVerifier {
+    fn verify(&self, message: &str, timeout: Duration) -> Result<(), Denied> {
+        let window = Some(self.window.load(Ordering::Relaxed)).filter(|h| *h != 0);
+        os_verify::verify_current_user(window, message, timeout).map_err(|d| Denied { code: d.code, detail: d.detail })
+    }
+}
+
 /// 사용자별 데이터 폴더
 fn data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("DBTOOL_DATA_DIR").filter(|v| !v.is_empty()) {
@@ -124,6 +141,8 @@ fn main() {
     // 데스크톱 앱은 접속 정보와 스키마 캐시를 파일에 저장한다 (비밀번호는 OS 자격 증명 저장소)
     cfg.persist = true;
     cfg.desktop = true;
+    let verifier = Arc::new(OsAccountVerifier::default());
+    cfg.account_verifier = Some(verifier.clone());
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -149,6 +168,11 @@ fn main() {
         .with_min_inner_size(LogicalSize::new(960.0, 600.0))
         .build(&event_loop)
         .expect("cannot create the window");
+    #[cfg(windows)]
+    {
+        use tao::platform::windows::WindowExtWindows;
+        verifier.window.store(window.hwnd() as isize, Ordering::Relaxed);
+    }
 
     // WebView2 사용자 데이터 폴더를 쓰기 가능한 위치로 (설치 폴더가 읽기 전용이어도 동작)
     let mut web_context = WebContext::new(Some(data.join("webview")));

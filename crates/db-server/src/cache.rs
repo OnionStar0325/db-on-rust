@@ -1495,6 +1495,7 @@ mod tests {
             warn_nolock: false,
             save_password: true,
             login_required: false,
+            has_password: false,
         }
     }
 
@@ -1600,6 +1601,7 @@ mod tests {
             last_export: Arc::new(Mutex::new(None)),
             data_dir: dir.to_path_buf(),
             desktop: false,
+            account: Arc::new(crate::account::AccountGate::new(None)),
         }
     }
 

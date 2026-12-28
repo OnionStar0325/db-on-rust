@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 db-server = { path = "../db-server" }
+os-verify = { workspace = true }
 tokio = { workspace = true }
 tao = "0.37"
 wry = "0.57"

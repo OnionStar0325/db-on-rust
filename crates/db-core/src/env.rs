@@ -108,6 +108,9 @@ pub struct ConnectionProfile {
     /// (런타임 표시) 비밀번호를 저장하지 않는 접속인데 이번 실행에서 아직 입력받지 않았다: 접속 전에 입력 창을 띄운다
     #[serde(default)]
     pub login_required: bool,
+    /// (런타임 표시) 저장된 비밀번호(키)가 있다: 접속 편집 창에서 계정 확인 뒤 볼 수 있다
+    #[serde(default)]
+    pub has_password: bool,
 }
 
 fn default_true() -> bool {

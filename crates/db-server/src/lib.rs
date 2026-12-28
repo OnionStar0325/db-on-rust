@@ -1,3 +1,4 @@
+pub mod account;
 pub mod cache;
 pub mod complete;
 pub mod describe;
@@ -81,6 +82,8 @@ pub struct AppState {
     pub last_export: Arc<Mutex<Option<PathBuf>>>,
     pub data_dir: PathBuf,
     pub desktop: bool,
+    /// 저장된 비밀번호를 내주기 전의 OS 계정 확인 (account.rs)
+    pub account: Arc<account::AccountGate>,
 }
 
 /// 서버 설정 (웹 빌드/데스크톱 빌드가 공유)
@@ -100,6 +103,8 @@ pub struct ServerConfig {
     pub desktop: bool,
     /// 원격 허용 모드의 접근 토큰. 있으면 모든 요청에 이 토큰(쿠키 또는 헤더)이 필요하다 (access_guard)
     pub access_token: Option<String>,
+    /// 저장된 비밀번호를 보거나 내보내기 전에 OS 계정을 확인하는 부품. 데스크톱 앱만 넣는다. 없으면 모두 거절한다
+    pub account_verifier: Option<Arc<dyn account::AccountVerifier>>,
 }
 
 /// 원격 접속 토큰을 담는 쿠키 이름 / 헤더 이름
@@ -169,6 +174,7 @@ impl ServerConfig {
             persist: false,
             desktop: false,
             access_token: None,
+            account_verifier: None,
         }
     }
 }
@@ -260,6 +266,7 @@ fn sample_profile(id: &str, name: &str, level: EnvironmentLevel, url: &str) -> C
         warn_nolock: false,
         save_password: true,
         login_required: false,
+        has_password: false,
         secret_missing: false,
         group: None,
     }
@@ -373,6 +380,10 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
         last_export: Arc::new(Mutex::new(None)),
         data_dir: cfg.data_dir.clone(),
         desktop: cfg.desktop,
+        // 웹판은 확인기가 들어와도 쓰지 않는다
+        account: Arc::new(account::AccountGate::new(
+            cfg.account_verifier.clone().filter(|_| cfg.desktop && cfg.access_token.is_none()),
+        )),
     };
     if store.is_some() {
         persist_profiles(&state).await;
@@ -456,6 +467,10 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
         .route("/api/connection-groups", get(get_groups))
         .route("/api/connections/:id", put(update_connection).delete(delete_connection))
         .route("/api/connections/:id/login", post(login_connection))
+        .route("/api/connections/:id/reveal-password", post(account::reveal_password))
+        .route("/api/connections/unlock", get(account::unlock_info).post(account::unlock))
+        .route("/api/connections/unlock/keep", post(account::keep))
+        .route("/api/connections/lock", post(account::lock))
         .route("/api/connections/export", post(storage::export_connections))
         .route("/api/connections/export-file", post(storage::export_connections_file))
         // 결과 내보내기(CSV/JSON)는 수백 MB 가 될 수 있으므로 이 경로만 요청 본문 한도를 늘린다
@@ -607,6 +622,7 @@ pub(crate) fn build_profile(id: String, input: ProfileInput) -> Result<Connectio
         warn_nolock: input.warn_nolock,
         save_password: input.save_password,
         login_required: false,
+        has_password: false,
         cache_schemas: {
             // 공백 제거, 빈 값/대소문자 무시 중복 제거 (입력 순서 유지)
             let mut seen = std::collections::HashSet::new();

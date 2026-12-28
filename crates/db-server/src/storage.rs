@@ -2,10 +2,12 @@
 
 use axum::extract::{Json, Path as UrlPath, State};
 use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use db_core::ConnectionProfile;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+use crate::account::{no_store, Denied, Purpose};
 use crate::cache::ukey;
 use crate::store::{level_name, split_secret, CacheFileInfo};
 use crate::{persist_profiles, AppState, ProfileInput};
@@ -26,6 +28,8 @@ pub struct StorageInfo {
     /// 파일 저장이 켜져 있는지 (데스크톱은 기본 켜짐, 웹 빌드는 `--persist`)
     persist: bool,
     desktop: bool,
+    /// 비밀번호를 포함해 내보낼 수 있는지 (계정을 확인할 수 있는 데스크톱 앱만)
+    password_export: bool,
     data_dir: String,
     connections_file: Option<String>,
     cache_dir: Option<String>,
@@ -118,6 +122,7 @@ pub async fn storage_info(State(state): State<AppState>) -> Json<StorageInfo> {
     Json(StorageInfo {
         persist: state.store.is_some(),
         desktop: state.desktop,
+        password_export: state.account.available(),
         data_dir: state.data_dir.to_string_lossy().to_string(),
         connections_file,
         cache_dir,
@@ -214,6 +219,17 @@ pub struct ExportRequest {
     /// true 면 URL 에 비밀번호를 포함한다 (평문)
     #[serde(default)]
     include_passwords: bool,
+    /// 계정 확인 창 설명의 언어 (ko | en)
+    #[serde(default)]
+    lang: String,
+}
+
+/// 비밀번호를 포함하면 내보낼 때마다 OS 계정을 확인한다. 확인할 수 없는 웹판에서는 거절한다
+async fn check_export(state: &AppState, req: &ExportRequest) -> Result<(), Denied> {
+    if req.include_passwords {
+        state.account.verify(Purpose::Export, &req.lang).await?;
+    }
+    Ok(())
 }
 
 fn build_export(state: &AppState, include_passwords: bool) -> serde_json::Value {
@@ -247,8 +263,9 @@ fn build_export(state: &AppState, include_passwords: bool) -> serde_json::Value 
     })
 }
 
-pub async fn export_connections(State(state): State<AppState>, Json(req): Json<ExportRequest>) -> Json<serde_json::Value> {
-    Json(build_export(&state, req.include_passwords))
+pub async fn export_connections(State(state): State<AppState>, Json(req): Json<ExportRequest>) -> Result<Response, Denied> {
+    check_export(&state, &req).await?;
+    Ok(no_store(build_export(&state, req.include_passwords)))
 }
 
 #[derive(Serialize)]
@@ -265,15 +282,20 @@ fn downloads_dir(state: &AppState) -> PathBuf {
 pub async fn export_connections_file(
     State(state): State<AppState>,
     Json(req): Json<ExportRequest>,
-) -> Result<Json<ExportFileResponse>, ApiError> {
+) -> Result<Json<ExportFileResponse>, Response> {
     if !state.desktop {
-        return Err((StatusCode::FORBIDDEN, "only available in the desktop app".into()));
+        return Err((StatusCode::FORBIDDEN, "only available in the desktop app").into_response());
     }
-    let dir = downloads_dir(&state);
+    check_export(&state, &req).await.map_err(IntoResponse::into_response)?;
+    write_export_file(&state, req.include_passwords).map_err(IntoResponse::into_response)
+}
+
+fn write_export_file(state: &AppState, include_passwords: bool) -> Result<Json<ExportFileResponse>, ApiError> {
+    let dir = downloads_dir(state);
     std::fs::create_dir_all(&dir).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let path = dir.join(format!("dbtool-connections-{stamp}.json"));
-    let json = serde_json::to_vec_pretty(&build_export(&state, req.include_passwords))
+    let json = serde_json::to_vec_pretty(&build_export(state, include_passwords))
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     std::fs::write(&path, json).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     *state.last_export.lock().unwrap() = Some(path.clone());

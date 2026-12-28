@@ -10,4 +10,6 @@ cargo build --release -p db-desktop
 
 mkdir -p release/desktop
 cp target/release/db-on-rust release/desktop/
+# Linux: 저장된 비밀번호를 볼 때 쓰는 polkit 정책 파일 (설치 방법은 README)
+if [ "$(uname)" = "Linux" ]; then cp crates/os-verify/linux/*.policy release/desktop/; fi
 echo "OK -> release/desktop/db-on-rust"

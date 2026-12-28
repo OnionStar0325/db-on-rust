@@ -26,6 +26,7 @@ pub fn public_profile(p: &ConnectionProfile) -> ConnectionProfile {
     let (stripped, secret) = split_secret(&p.connection_url);
     out.connection_url = stripped;
     // 비밀번호를 저장하지 않는 접속인데 이번 실행에서 아직 입력받지 않았으면 접속 전에 입력 창을 띄운다
+    out.has_password = p.save_password && secret.as_deref().is_some_and(|s| !s.is_empty());
     out.login_required = !p.save_password && secret.is_none() && crate::store::needs_secret(&p.connection_url);
     out
 }
@@ -122,9 +123,13 @@ mod tests {
             warn_nolock: false,
             save_password: true,
             login_required: false,
+            has_password: false,
         };
         let out = public_profile(&p);
         assert_eq!(out.connection_url, "postgres://u@h:5432/db");
+        assert!(out.has_password);
+        // 입력받아 메모리에만 있는 비밀번호는 저장된 것이 아니다
+        assert!(!public_profile(&ConnectionProfile { save_password: false, ..p }).has_password);
         assert!(!serde_json::to_string(&out).unwrap().contains("s%40cret"));
     }
 }

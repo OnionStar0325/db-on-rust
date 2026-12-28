@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useMessage } from './MessageDialog';
 import { FolderOpen, Download, Upload, Trash2, AlertCircle, CheckCircle2, ShieldCheck } from 'lucide-react';
-import { useI18n } from '../i18n';
+import { useI18n, TFunction } from '../i18n';
+import { postJson } from '../utils/api';
+import { deniedText, readDenied } from '../utils/passwordAccess';
 
 interface CacheFileView {
   connection_id: string;
@@ -16,6 +18,8 @@ interface CacheFileView {
 interface StorageInfo {
   persist: boolean;
   desktop: boolean;
+  /** 비밀번호를 포함해 내보낼 수 있는지 (계정을 확인할 수 있는 데스크톱 앱만) */
+  password_export: boolean;
   data_dir: string;
   connections_file: string | null;
   cache_dir: string | null;
@@ -48,8 +52,15 @@ async function api<T>(path: string, body?: unknown, method?: string): Promise<T>
   return (text ? JSON.parse(text) : null) as T;
 }
 
+/** 내보내기 요청. 비밀번호를 포함하면 서버가 OS 확인 창을 띄우고, 거절하면 이유를 안내 문구로 던진다 */
+async function exportApi<T>(path: string, body: { include_passwords: boolean; lang: string }, t: TFunction): Promise<T> {
+  const res = await postJson(path, body);
+  if (!res.ok) throw new Error(deniedText(t, await readDenied(res)));
+  return (await res.json()) as T;
+}
+
 export const StorageTab: React.FC<Props> = ({ onConnectionsChanged, onCacheChanged }) => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const confirmDialog = useMessage();
   const [info, setInfo] = useState<StorageInfo | null>(null);
   const [includePasswords, setIncludePasswords] = useState(false);
@@ -83,11 +94,11 @@ export const StorageTab: React.FC<Props> = ({ onConnectionsChanged, onCacheChang
       if (includePasswords && !(await confirmDialog.confirm({ message: t('storage.confirmPasswords') }))) return;
       if (info?.desktop) {
         // 데스크톱: 다운로드 폴더에 직접 저장
-        const r = await api<{ path: string }>('/api/connections/export-file', { include_passwords: includePasswords });
+        const r = await exportApi<{ path: string }>('/api/connections/export-file', { include_passwords: includePasswords, lang }, t);
         setExportedPath(r.path);
         setMessage({ ok: true, text: t('storage.exported', { path: r.path }) });
       } else {
-        const data = await api<unknown>('/api/connections/export', { include_passwords: includePasswords });
+        const data = await exportApi<unknown>('/api/connections/export', { include_passwords: includePasswords, lang }, t);
         const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -176,11 +187,11 @@ export const StorageTab: React.FC<Props> = ({ onConnectionsChanged, onCacheChang
       {/* 내보내기 / 가져오기 */}
       <div>
         <div className={sectionTitle}>{t('storage.transfer')}</div>
-        <label className="flex items-start space-x-2 cursor-pointer mb-2">
-          <input type="checkbox" className="mt-0.5" checked={includePasswords} onChange={(e) => setIncludePasswords(e.target.checked)} />
+        <label className={`flex items-start space-x-2 mb-2 ${info.password_export ? 'cursor-pointer' : ''}`}>
+          <input type="checkbox" className="mt-0.5" disabled={!info.password_export} checked={includePasswords} onChange={(e) => setIncludePasswords(e.target.checked)} />
           <span>
             <span className="block">{t('storage.includePasswords')}</span>
-            <span className="block text-[11px] text-jb-muted">{t('storage.includePasswordsHint')}</span>
+            <span className="block text-[11px] text-jb-muted">{info.password_export ? t('storage.includePasswordsHint') : t('account.web')}</span>
           </span>
         </label>
         <div className="flex items-center space-x-2">

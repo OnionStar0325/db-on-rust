@@ -309,3 +309,200 @@ async fn tab_bodies_are_refused_without_persistence() {
     assert_eq!(res.status(), StatusCode::CONFLICT);
     assert!(!dir.join("tabs").exists());
 }
+
+// ---------------------------------------------------------------- 저장된 비밀번호 보기 / 비밀번호 포함 내보내기
+
+const ACCOUNT_SECRET: &str = "p@ss:w/%+한";
+
+/// 가짜 계정 확인기: 정해 둔 답을 차례로 돌려주고(없으면 거절) 확인 창을 띄운 횟수를 센다
+#[derive(Debug, Default)]
+struct FakeVerifier {
+    answers: std::sync::Mutex<std::collections::VecDeque<Result<(), &'static str>>>,
+    asked: std::sync::Mutex<Vec<String>>,
+    delay: Duration,
+}
+
+impl db_server::account::AccountVerifier for FakeVerifier {
+    fn verify(&self, message: &str, _timeout: Duration) -> Result<(), db_server::account::Denied> {
+        self.asked.lock().unwrap().push(message.to_string());
+        std::thread::sleep(self.delay);
+        self.answers.lock().unwrap().pop_front().unwrap_or(Err("canceled")).map_err(db_server::account::Denied::new)
+    }
+}
+
+impl FakeVerifier {
+    fn asked(&self) -> usize {
+        self.asked.lock().unwrap().len()
+    }
+}
+
+/// 가짜 확인기를 넣은 서버와 비밀번호가 있는 접속 둘. 저장(persist)은 꺼서 OS 자격 증명 저장소를 건드리지 않는다
+async fn account_app(
+    tag: &str,
+    delay: Duration,
+    answers: &[Result<(), &'static str>],
+    change: impl FnOnce(&mut ServerConfig),
+) -> (axum::Router, std::sync::Arc<FakeVerifier>, String, String) {
+    let verifier = std::sync::Arc::new(FakeVerifier { answers: std::sync::Mutex::new(answers.iter().copied().collect()), delay, ..Default::default() });
+    let mut cfg = ServerConfig::loopback(PORT, data_dir(tag));
+    cfg.desktop = true;
+    cfg.account_verifier = Some(verifier.clone());
+    change(&mut cfg);
+    let app = build_app(cfg).await;
+    let mut ids = Vec::new();
+    for url in ["postgres://u:p%40ss%3Aw%2F%25%2B%ED%95%9C@db.example:5432/app", "mysql://u:second@db.example/app"] {
+        let (_, c) = call(&app, "POST", "/api/connections", Some(json!({ "name": "c", "level": "local", "connection_url": url }))).await;
+        ids.push(c["id"].as_str().unwrap_or_default().to_string());
+    }
+    let second = ids.pop().unwrap();
+    (app, verifier, ids.pop().unwrap(), second)
+}
+
+async fn unlock(app: &axum::Router) -> (StatusCode, Value) {
+    call(app, "POST", "/api/connections/unlock", Some(json!({ "lang": "ko" }))).await
+}
+
+async fn reveal(app: &axum::Router, id: &str, token: &str) -> (StatusCode, Value) {
+    call(app, "POST", &format!("/api/connections/{id}/reveal-password"), Some(json!({ "token": token }))).await
+}
+
+#[tokio::test]
+async fn saved_passwords_are_shown_only_after_the_account_is_confirmed() {
+    let (app, verifier, a, b) = account_app("reveal", Duration::ZERO, &[Ok(()), Ok(())], |_| {}).await;
+    let (_, info) = call(&app, "GET", "/api/connections/unlock", None).await;
+    assert_eq!(info["available"], json!(true));
+    let (_, list) = call(&app, "GET", "/api/connections", None).await;
+    assert!(list.as_array().unwrap().iter().any(|c| c["id"] == json!(a) && c["has_password"] == json!(true)));
+
+    // 토큰이 없거나 지어낸 토큰이면 확인 창도 띄우지 않고 거절
+    for token in ["", "0123456789abcdef0123456789abcdef"] {
+        assert_eq!(reveal(&app, &a, token).await, (StatusCode::UNAUTHORIZED, json!({ "code": "locked", "detail": "" })));
+    }
+    assert_eq!(verifier.asked(), 0);
+
+    // 한 번 확인하면 다른 접속도 다시 묻지 않는다. 비밀번호는 디코딩한 원래 값
+    let (_, unlocked) = unlock(&app).await;
+    let token = unlocked["token"].as_str().unwrap().to_string();
+    assert_eq!(reveal(&app, &a, &token).await.1["password"], json!(ACCOUNT_SECRET));
+    assert_eq!(reveal(&app, &b, &token).await.1["password"], json!("second"));
+    assert_eq!(verifier.asked(), 1);
+    assert_eq!(call(&app, "POST", "/api/connections/unlock/keep", Some(json!({ "token": token }))).await.0, StatusCode::NO_CONTENT);
+
+    // 보기만 하고 저장하면 (화면은 비밀번호 없는 URL 을 보낸다) 비밀번호가 그대로다
+    let edited = json!({ "name": "renamed", "level": "local", "connection_url": "postgres://u@db.example:5432/app" });
+    assert_eq!(call(&app, "PUT", &format!("/api/connections/{a}"), Some(edited)).await.1["has_password"], json!(true));
+    assert_eq!(reveal(&app, &a, &token).await.1["password"], json!(ACCOUNT_SECRET));
+
+    // 저장하지 않는 접속과 없는 접속
+    let url = "postgres://u:memory@h/d";
+    let (_, c) = call(&app, "POST", "/api/connections", Some(json!({ "name": "m", "level": "local", "connection_url": url, "save_password": false }))).await;
+    assert_eq!(c["has_password"], json!(false));
+    for id in [c["id"].as_str().unwrap(), "missing"] {
+        assert_eq!(reveal(&app, id, &token).await, (StatusCode::NOT_FOUND, json!({ "code": "no_password", "detail": "" })));
+    }
+
+    // 창을 닫으면 토큰이 끝나고, 다시 보려면 다시 확인한다
+    call(&app, "POST", "/api/connections/lock", Some(json!({ "token": token }))).await;
+    assert_eq!(reveal(&app, &a, &token).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(call(&app, "POST", "/api/connections/unlock/keep", Some(json!({ "token": token }))).await.0, StatusCode::UNAUTHORIZED);
+    let (_, again) = unlock(&app).await;
+    assert_ne!(again["token"], json!(token));
+    assert_eq!(verifier.asked(), 2);
+}
+
+#[tokio::test]
+async fn secret_responses_are_not_cached() {
+    let (app, _, a, _) = account_app("reveal-cache", Duration::ZERO, &[Ok(())], |_| {}).await;
+    let token = unlock(&app).await.1["token"].clone();
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/connections/{a}/reveal-password"))
+        .header("host", format!("127.0.0.1:{PORT}"))
+        .header("content-type", "application/json")
+        .body(Body::from(json!({ "token": token }).to_string()))
+        .unwrap();
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!((res.status(), res.headers()["cache-control"].to_str().unwrap()), (StatusCode::OK, "no-store"));
+}
+
+#[tokio::test]
+async fn every_refusal_of_the_account_prompt_is_a_refusal() {
+    let codes = ["canceled", "failed", "timeout", "unavailable", "no_policy", "no_agent", "no_account_password"];
+    let answers: Vec<_> = codes.iter().map(|c| Err(*c)).collect();
+    let (app, _, _, _) = account_app("reveal-refuse", Duration::ZERO, &answers, |_| {}).await;
+    for code in codes {
+        assert_eq!(unlock(&app).await, (StatusCode::FORBIDDEN, json!({ "code": code, "detail": "" })));
+    }
+}
+
+#[tokio::test]
+async fn only_one_account_prompt_at_a_time() {
+    let (app, verifier, _, _) = account_app("reveal-busy", Duration::from_millis(400), &[Ok(()), Ok(())], |_| {}).await;
+    let (a, b) = tokio::join!(unlock(&app), async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        unlock(&app).await
+    });
+    assert_eq!(a.0, StatusCode::OK);
+    assert_eq!((b.0, b.1["code"].clone()), (StatusCode::CONFLICT, json!("busy")));
+    assert_eq!(verifier.asked(), 1);
+}
+
+#[tokio::test]
+async fn exports_with_passwords_confirm_the_account_every_time() {
+    let ok = Ok(());
+    let (app, verifier, _, _) = account_app("export", Duration::ZERO, &[ok, Err("canceled"), Err("failed")], |_| {}).await;
+    let with = || Some(json!({ "include_passwords": true, "lang": "en" }));
+
+    // 비밀번호를 뺀 내보내기는 묻지 않는다
+    let (status, plain) = call(&app, "POST", "/api/connections/export", Some(json!({ "include_passwords": false }))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!plain.to_string().contains("second"));
+    assert_eq!(verifier.asked(), 0);
+
+    let (status, full) = call(&app, "POST", "/api/connections/export", with()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(full.to_string().contains("u:second@"));
+    // 방금 확인했어도 다음 내보내기는 다시 묻고, 거절되면 두 경로 모두 내주지 않는다
+    let (status, body) = call(&app, "POST", "/api/connections/export", with()).await;
+    assert_eq!((status, body), (StatusCode::FORBIDDEN, json!({ "code": "canceled", "detail": "" })));
+    let (status, body) = call(&app, "POST", "/api/connections/export-file", with()).await;
+    assert_eq!((status, body), (StatusCode::FORBIDDEN, json!({ "code": "failed", "detail": "" })));
+    assert_eq!(verifier.asked(), 3);
+    // 보기용 토큰이 있어도 내보내기는 따로 확인한다 (답이 떨어진 가짜 확인기는 취소로 답한다)
+    assert_eq!(call(&app, "POST", "/api/connections/export", with()).await.0, StatusCode::FORBIDDEN);
+}
+
+/// 웹판(로컬, 원격)은 확인기가 있어도 쓰지 않고 모두 거절한다
+#[tokio::test]
+async fn web_builds_refuse_passwords_without_asking() {
+    for (tag, token) in [("web-local", None), ("web-remote", Some("tok"))] {
+        let verifier = std::sync::Arc::new(FakeVerifier { answers: std::sync::Mutex::new([Ok(()); 9].into()), ..Default::default() });
+        let mut cfg = ServerConfig::loopback(PORT, data_dir(tag));
+        cfg.account_verifier = Some(verifier.clone());
+        cfg.access_token = token.map(String::from);
+        let app = build_app(cfg).await;
+        let post = |path: &'static str, body: Value| {
+            let app = app.clone();
+            async move {
+                let req = Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header("host", format!("127.0.0.1:{PORT}"))
+                    .header("x-dbtool-token", "tok")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap();
+                let res = app.oneshot(req).await.unwrap();
+                let status = res.status();
+                (status, String::from_utf8_lossy(&res.into_body().collect().await.unwrap().to_bytes()).to_string())
+            }
+        };
+        let web = |r: &(StatusCode, String)| r.0 == StatusCode::FORBIDDEN && r.1.contains("\"web\"");
+        assert!(web(&post("/api/connections/unlock", json!({})).await), "{tag}");
+        assert!(web(&post("/api/connections/x/reveal-password", json!({ "token": "x" })).await), "{tag}");
+        assert!(web(&post("/api/connections/export", json!({ "include_passwords": true })).await), "{tag}");
+        assert_eq!(post("/api/connections/export-file", json!({ "include_passwords": true })).await.0, StatusCode::FORBIDDEN, "{tag}");
+        assert_eq!(post("/api/connections/export", json!({ "include_passwords": false })).await.0, StatusCode::OK, "{tag}");
+        assert_eq!(verifier.asked(), 0, "{tag}");
+    }
+}

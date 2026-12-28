@@ -121,6 +121,37 @@ pub fn join_secret(url: &str, password: &str) -> String {
     url.to_string()
 }
 
+/// 접속 URL 에 든 비밀번호를 사람이 읽는 원래 값으로. URL 형식은 퍼센트 인코딩을 풀고 ADO 형식은 적힌 그대로다. 없으면 None
+pub fn plain_secret(url: &str) -> Option<String> {
+    let secret = split_secret(url).1.filter(|s| !s.is_empty())?;
+    if sqlite_cipher_query(url).is_some() {
+        // SQLite 드라이버와 같이 쿼리의 '+' 는 공백이다
+        Some(percent_decode(&secret.replace('+', " ")))
+    } else if url.contains("://") {
+        Some(percent_decode(&secret))
+    } else {
+        Some(secret)
+    }
+}
+
+/// 퍼센트 인코딩을 푼다. 잘못된 `%` 는 그대로 둔다 (드라이버와 같은 규칙)
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let hex = |i: usize| bytes.get(i).and_then(|b| (*b as char).to_digit(16));
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if let (b'%', Some(hi), Some(lo)) = (bytes[i], hex(i + 1), hex(i + 2)) {
+            out.push((hi * 16 + lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 // ---------------------------------------------------------------- 비밀번호 저장소
 
 pub trait SecretStore: Send + Sync {
@@ -522,6 +553,7 @@ impl Store {
                     warn_nolock: p.warn_nolock,
                     save_password: p.save_password,
                     login_required: false,
+                    has_password: false,
                 }
             })
             .collect())
@@ -752,6 +784,18 @@ mod tests {
     }
 
     #[test]
+    fn plain_secret_decodes_special_characters() {
+        let plain = |u: &str| plain_secret(u);
+        // 화면의 encodeURIComponent 가 만드는 값
+        assert_eq!(plain("postgres://u:p%40s%3As%2F%25%20%2B%ED%95%9C%26@h/d").as_deref(), Some("p@s:s/% +한&"));
+        assert_eq!(plain("mysql://u:a+b%zz%4@h/d").as_deref(), Some("a+b%zz%4"));
+        assert_eq!(plain("oracle://scott:ti@ger@MY_TNS?tns_admin=C%3A%5Cadmin").as_deref(), Some("ti@ger"));
+        assert_eq!(plain("sqlite://a.db?cipher=chacha20&key=k%2B1+2%26").as_deref(), Some("k+1 2&"));
+        assert_eq!(plain("Server=db;User Id=sa;Password=a%40b+c").as_deref(), Some("a%40b+c"));
+        assert_eq!((plain("postgres://u@h/d"), plain("postgres://u:@h/d"), plain("sqlite://a.db")), (None, None, None));
+    }
+
+    #[test]
     fn urls_without_password_are_untouched() {
         for url in ["sqlite://data/demo.db", "mysql://root@localhost/db", "oracle://localhost:1521/xe", "mssql://sa@host"] {
             assert_eq!(split_secret(url), (url.to_string(), None), "{url}");
@@ -784,6 +828,7 @@ mod tests {
             warn_nolock: false,
             save_password: true,
             login_required: false,
+            has_password: false,
             secret_missing: false,
             group: Some("Prod".into()),
         }

@@ -1,13 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useMessage } from './MessageDialog';
 import { FileBrowser } from './FileBrowser';
-import { X, Plus, Trash2, Copy, Link2, PlugZap, CheckCircle2, AlertCircle, Eye, EyeOff, Database, Folder, FolderPlus, FolderOpen, ChevronDown, ChevronRight, Pencil, Search, MoreHorizontal } from 'lucide-react';
+import { X, Plus, Trash2, Copy, Link2, PlugZap, CheckCircle2, AlertCircle, Eye, EyeOff, Database, Folder, FolderPlus, FolderOpen, ChevronDown, ChevronRight, Loader2, Pencil, Search, MoreHorizontal } from 'lucide-react';
 import { SchemaPicker } from './SchemaPicker';
 import { ConnectionProfile } from '../types';
 import {
   Section, addGroup, buildSections, deleteGroup, moveConnection, moveGroup, renameGroup, toLayout, LayoutItem,
 } from '../utils/groups';
 import { useI18n, MessageKey } from '../i18n';
+import { PasswordAccess, deniedText } from '../utils/passwordAccess';
 
 /**
  * Beekeeper Studio 스타일 접속 관리자:
@@ -308,7 +309,7 @@ const SQLITE_EXTS = ['db', 'sqlite', 'sqlite3', 'db3', 's3db', 'sl3'];
 export const DataSourceModal: React.FC<Props> = ({
   isOpen, connections, groups, onLayoutChange, initial, onClose, onSave, onDelete, onTest, onConnect,
 }) => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const confirmDialog = useMessage();
   const sections = React.useMemo(() => buildSections(connections, groups), [connections, groups]);
   // 저장된 접속 검색: 이름·DB 종류·접속 URL(비밀번호 제외)·환경·그룹 이름에서 찾는다 (공백으로 나눈 단어가 모두 들어 있어야 일치)
@@ -377,7 +378,17 @@ export const DataSourceModal: React.FC<Props> = ({
   /** 스키마 고르기 창에서 쓸 접속 URL (null 이면 닫힘) */
   const [pickUrl, setPickUrl] = useState<string | null>(null);
 
+  // 저장된 비밀번호 보기: 데스크톱 앱에서만. 서버가 OS 계정을 확인한 뒤 준다 (창이 열려 있는 동안 한 번만 확인)
+  const [access] = useState(() => new PasswordAccess());
+  const [canUnlock, setCanUnlock] = useState(false);
+  /** 화면에 보이는 저장된 비밀번호. 폼 값과 따로 두어, 보기만 하고 저장하면 접속이 바뀌지 않는다 */
+  const [revealed, setRevealed] = useState<string | null>(null);
+  const [revealing, setRevealing] = useState(false);
+  const selectedRef = useRef<string | null>(null);
+  selectedRef.current = selectedId;
+
   const select = (p: ConnectionProfile | null) => {
+    setRevealed(null);
     setSelectedId(p?.id ?? null);
     setForm(p ? formFromProfile(p) : emptyForm());
     setMsg(null);
@@ -388,6 +399,23 @@ export const DataSourceModal: React.FC<Props> = ({
     if (isOpen) select(initial);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, initial]);
+
+  // 창을 닫으면(어느 경로든) 토큰과 화면에 남은 비밀번호를 모두 지운다. 다시 열면 다시 확인한다
+  useEffect(() => {
+    if (!isOpen) return;
+    let open = true;
+    fetch('/api/connections/unlock')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { available?: boolean } | null) => open && setCanUnlock(!!d?.available))
+      .catch(() => undefined);
+    return () => {
+      open = false;
+      access.close();
+      setRevealed(null);
+      setRevealing(false);
+      setForm(emptyForm());
+    };
+  }, [isOpen, access]);
 
   if (!isOpen) return null;
 
@@ -400,6 +428,56 @@ export const DataSourceModal: React.FC<Props> = ({
   const typeInfo = DB_TYPES.find((t) => t.kind === form.type)!;
   /** URL 로 입력하면 URL 의 DB 종류 */
   const effectiveType = form.mode === 'url' ? detectType(url) : form.type;
+
+  const saved = connections.find((c) => c.id === selectedId);
+  /** 비밀번호를 새로 입력하지 않았고 저장된 비밀번호가 있음 (DB 종류를 바꾸면 다른 접속이 되므로 제외) */
+  const usesSaved = !!saved?.has_password && !form.password && detectType(saved.connection_url) === effectiveType;
+  const canReveal = usesSaved && canUnlock;
+  const shownSaved = canReveal ? revealed : null;
+
+  const reveal = async () => {
+    const id = selectedId;
+    if (!id || revealing) return;
+    setRevealing(true);
+    setMsg(null);
+    const r = await access.reveal(id, lang);
+    if (r.kind === 'closed') return;
+    setRevealing(false);
+    // 확인하는 동안 다른 접속을 골랐으면 보여주지 않는다 (확인은 유효하므로 다시 누르면 바로 보인다)
+    if (selectedRef.current !== id) return;
+    if (r.kind === 'password') setRevealed(r.password);
+    else setMsg({ ok: false, text: deniedText(t, r.denied) });
+  };
+
+  /** 비밀번호(키) 입력란의 값. 보이는 저장된 비밀번호를 고치면 그때부터 새로 입력한 값이 된다 */
+  const passwordProps = {
+    type: showPw || shownSaved !== null ? 'text' : 'password',
+    value: shownSaved ?? form.password,
+    onChange: (e: React.ChangeEvent<HTMLInputElement>) => {
+      if (shownSaved !== null) setShowPw(true);
+      setRevealed(null);
+      set('password', e.target.value);
+    },
+  };
+  const eyeCls = 'absolute right-1.5 top-1.5 text-jb-muted hover:text-jb-text disabled:opacity-50';
+  /** 저장된 비밀번호는 계정 확인 뒤 보여주고, 새로 입력한 비밀번호는 바로 보이거나 숨긴다. 웹판은 저장된 비밀번호를 볼 수 없어 버튼이 없다 */
+  const eyeButton = () => {
+    if (usesSaved && !canUnlock) return null;
+    if (canReveal) {
+      const label = shownSaved !== null ? t('ds.hidePassword') : t('ds.revealPassword');
+      return (
+        <button type="button" title={label} aria-label={label} disabled={revealing} onClick={() => (shownSaved !== null ? setRevealed(null) : void reveal())} className={eyeCls} data-testid="reveal-password">
+          {revealing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : shownSaved !== null ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+        </button>
+      );
+    }
+    const label = showPw ? t('ds.hidePassword') : t('ds.showPassword');
+    return (
+      <button type="button" title={label} aria-label={label} onClick={() => setShowPw(!showPw)} className={eyeCls}>
+        {showPw ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+      </button>
+    );
+  };
 
   const oracleTns = form.mode === 'fields' && form.type === 'oracle' && form.oracleMethod === 'tns';
 
@@ -769,6 +847,16 @@ export const DataSourceModal: React.FC<Props> = ({
                     className={inputCls}
                     placeholder="postgres://user:pass@host:5432/db"
                   />
+                  {/* URL 로 편집하는 접속에는 비밀번호 칸이 없으므로 저장된 비밀번호만 따로 보여준다 */}
+                  {canReveal && (
+                    <div className="mt-3">
+                      <label className={labelCls}>{t('ds.savedPassword')}</label>
+                      <div className="relative">
+                        <input readOnly type={shownSaved !== null ? 'text' : 'password'} value={shownSaved ?? ''} aria-label={t('ds.savedPassword')} className={`${inputCls} pr-7`} />
+                        {eyeButton()}
+                      </div>
+                    </div>
+                  )}
                 </div>
               ) : form.type === 'sqlite' ? (
                 <div>
@@ -798,17 +886,13 @@ export const DataSourceModal: React.FC<Props> = ({
                         <label className={labelCls}>{t('ds.cipherKey')}</label>
                         <div className="relative">
                           <input
-                            type={showPw ? 'text' : 'password'}
-                            value={form.password}
-                            onChange={(e) => set('password', e.target.value)}
+                            {...passwordProps}
                             // 저장된 키는 화면으로 받지 않는다: 비워 두면 저장된 키를 그대로 쓴다
                             placeholder={form.savePassword ? (selectedId ? t('ds.cipherKeyKeep') : t('ds.cipherKeyHint')) : t('ds.cipherKeyAsk')}
                             className={`${inputCls} pr-7`}
                             autoComplete="new-password"
                           />
-                          <button type="button" title={showPw ? t('ds.hidePassword') : t('ds.showPassword')} onClick={() => setShowPw(!showPw)} className="absolute right-1.5 top-1.5 text-jb-muted hover:text-jb-text">
-                            {showPw ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                          </button>
+                          {eyeButton()}
                         </div>
                         <label className="mt-1.5 flex items-center space-x-1.5 cursor-pointer w-fit" title={t('ds.saveKeyTitle')}>
                           <input type="checkbox" checked={form.savePassword} onChange={(e) => set('savePassword', e.target.checked)} data-testid="save-key" />
@@ -931,17 +1015,13 @@ export const DataSourceModal: React.FC<Props> = ({
                       <label className={labelCls}>{t('ds.password')}</label>
                       <div className="relative">
                         <input
-                          type={showPw ? 'text' : 'password'}
-                          value={form.password}
-                          onChange={(e) => set('password', e.target.value)}
+                          {...passwordProps}
                           // 저장된 접속의 비밀번호는 화면으로 받지 않는다: 비워 두면 저장된 비밀번호를 그대로 쓴다
                           placeholder={form.savePassword ? (selectedId ? t('ds.passwordKeep') : undefined) : t('ds.passwordAsk')}
                           className={`${inputCls} pr-7`}
                           autoComplete="new-password"
                         />
-                        <button type="button" title={showPw ? t('ds.hidePassword') : t('ds.showPassword')} onClick={() => setShowPw(!showPw)} className="absolute right-1.5 top-1.5 text-jb-muted hover:text-jb-text">
-                          {showPw ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                        </button>
+                        {eyeButton()}
                       </div>
                       <label className="mt-1.5 flex items-center space-x-1.5 cursor-pointer w-fit" title={t('ds.savePasswordTitle')}>
                         <input type="checkbox" checked={form.savePassword} onChange={(e) => set('savePassword', e.target.checked)} data-testid="save-password" />

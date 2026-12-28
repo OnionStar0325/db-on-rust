@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>db-on-rust</vendor>
+  <vendor_url>https://github.com/OnionStar0325/db-on-rust</vendor_url>
+  <action id="io.github.onionstar0325.db-on-rust.show-passwords">
+    <description>Show or export saved database passwords</description>
+    <description xml:lang="ko">저장된 데이터베이스 비밀번호 표시 또는 내보내기</description>
+    <message>Enter your account password to show or export saved database passwords in db-on-rust</message>
+    <message xml:lang="ko">db-on-rust 에서 저장된 데이터베이스 비밀번호를 표시하거나 내보내려면 계정 암호를 입력하세요</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+</policyconfig>
