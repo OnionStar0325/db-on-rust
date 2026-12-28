@@ -22,7 +22,7 @@ fn table_name() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    format!("T_DBTOOL_TX_{}_{}", nanos % 1_000_000_000, SEQ.fetch_add(1, Ordering::Relaxed))
+    format!("ORCATEST_TX_{}_{}", nanos % 1_000_000_000, SEQ.fetch_add(1, Ordering::Relaxed))
 }
 
 fn target(url: &str, sql: &str) -> QueryTarget {
@@ -71,6 +71,93 @@ impl Fixture {
     async fn drop_table(mut self) {
         let _ = self.other.execute_statement(&format!("DROP TABLE {} PURGE", self.table), &[], tok()).await;
     }
+}
+
+/// 다른 세션이 모든 행을 바로 잠글 수 있는지 (행은 바꾸지 않고 롤백한다)
+async fn unlocked(other: &mut Box<dyn DbConnection>, table: &str) -> bool {
+    let free = format!("BEGIN FOR r IN (SELECT id FROM {table} FOR UPDATE NOWAIT) LOOP NULL; END LOOP; ROLLBACK; END;");
+    match other.execute_statement(&free, &[], tok()).await {
+        Ok(_) => true,
+        Err(e) if e.to_string().contains("ORA-00054") => false,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+#[tokio::test]
+async fn oracle_auto_commit_for_update_returns_rows_and_releases_the_locks() {
+    let Some(mut fx) = Fixture::new().await else { return };
+    let t = fx.table.clone();
+    fx.other.execute_statement(&format!("INSERT INTO {t} SELECT LEVEL, 'n' || LEVEL FROM dual CONNECT BY LEVEL <= 1200"), &[], tok()).await.unwrap();
+    let mut conn = OracleDriver.connect(&fx.url).await.unwrap();
+    for tail in ["", " WAIT 3", " NOWAIT", " SKIP LOCKED", " OF name"] {
+        let sql = format!("SELECT * FROM {t} ORDER BY id FOR UPDATE{tail}");
+        assert_eq!(conn.execute_query(&sql, &[], tok()).await.expect(&sql).rows.len(), 1200);
+        assert!(unlocked(&mut fx.other, &t).await, "{sql}");
+        // 나눠 읽기: 첫 페이지만 읽은 동안에도, 다음 페이지를 읽은 뒤에도 잠금이 없다
+        let mut cursor = conn.open_cursor(&sql, &[], tok()).await.unwrap();
+        let (rows, done) = cursor.fetch(700).await.unwrap();
+        assert_eq!((rows.len(), done), (700, false));
+        assert!(unlocked(&mut fx.other, &t).await, "{sql} first page");
+        let (rows, done) = cursor.fetch(700).await.unwrap();
+        assert_eq!((rows.len(), done, format!("{:?}", rows[0].values[0])), (500, true, "Int(701)".into()));
+    }
+    // 읽다가 난 오류: 롤백하고, 연결은 자동 커밋으로 계속 쓴다
+    let failing = format!("SELECT 1 / (id - 900) FROM {t} ORDER BY id FOR UPDATE");
+    assert!(conn.execute_query(&failing, &[], tok()).await.unwrap_err().to_string().contains("ORA-01476"));
+    assert!(unlocked(&mut fx.other, &t).await);
+    conn.execute_statement(&format!("DELETE FROM {t} WHERE id = 1"), &[], tok()).await.unwrap();
+    assert_eq!(committed_count(&mut fx.other, &t).await, 1199);
+
+    // 취소: 다른 세션의 잠금을 기다리다 멈춘다
+    let mut holder = OracleDriver.connect(&fx.url).await.unwrap();
+    holder.begin_transaction().await.unwrap();
+    holder.execute_statement(&format!("UPDATE {t} SET name = 'h' WHERE id = 1200"), &[], tok()).await.unwrap();
+    let sql = format!("SELECT * FROM {t} ORDER BY id FOR UPDATE");
+    for tail in ["", " WAIT 60"] {
+        let (handle, token) = (conn.cancel_handle(), tok());
+        let stop = token.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+            stop.cancel();
+        });
+        let sql = format!("{sql}{tail}");
+        let r = db_drivers::cancel::run_cancellable(handle, &token, conn.execute_query(&sql, &[], tok())).await;
+        assert!(r.clean && r.result.is_err(), "{sql}");
+        // 다른 세션이 아직 잠그고 있는 행 말고는 풀려 있다
+        let rest = format!("(SELECT * FROM {t} WHERE id < 1200)");
+        assert!(unlocked(&mut fx.other, &rest).await, "after a cancel: {sql}");
+    }
+    // 나눠 기다리는 시간보다 늦게 풀려도 이어서 읽는다
+    let (r, _) = tokio::join!(conn.execute_query(&sql, &[], tok()), async {
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        holder.rollback().await.unwrap();
+    });
+    assert_eq!(r.unwrap().rows.len(), 1199);
+    holder.begin_transaction().await.unwrap();
+    holder.execute_statement(&format!("UPDATE {t} SET name = 'h' WHERE id = 1200"), &[], tok()).await.unwrap();
+    // 사용자가 정한 시간은 나눠 기다려도 그대로다
+    let start = std::time::Instant::now();
+    let e = conn.execute_query(&format!("{sql} WAIT 5"), &[], tok()).await.unwrap_err();
+    assert!(["ORA-30006", "ORA-00054"].iter().any(|c| e.to_string().contains(c)) && (4..9).contains(&start.elapsed().as_secs()), "{e}");
+    holder.rollback().await.unwrap();
+    assert!(unlocked(&mut fx.other, &t).await, "after a cancel");
+    assert_eq!(conn.execute_query(&sql, &[], tok()).await.unwrap().rows.len(), 1199);
+
+    // 수동 커밋: 커밋이나 롤백할 때까지 잠금을 쥔다
+    let sessions = TxSessions::new();
+    let s = sessions.open(&DriverFactory::new(), "lock", DatabaseKind::Oracle, &fx.url).await.unwrap();
+    let mut g = s.lock().await;
+    for commit in [true, false] {
+        let (r, cursor) = g.execute_first_chunk(&target(&fx.url, &sql), 10, tok()).await.unwrap();
+        assert_eq!((r.rows.len(), cursor.is_some(), g.pending), (10, true, true));
+        assert!(!unlocked(&mut fx.other, &t).await);
+        drop(cursor);
+        assert!(!unlocked(&mut fx.other, &t).await, "closing the cursor keeps the locks");
+        if commit { g.commit().await.unwrap() } else { g.rollback().await.unwrap() }
+        assert!(unlocked(&mut fx.other, &t).await);
+    }
+    drop(g);
+    fx.drop_table().await;
 }
 
 #[tokio::test]

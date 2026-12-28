@@ -45,6 +45,60 @@ pub fn is_read_only_sql(sql: &str) -> bool {
     reads && !writes
 }
 
+/// Oracle 의 `SELECT ... FOR UPDATE` 인지. 문자열(q 따옴표 포함), 따옴표 이름, 주석 안의 글자는 보지 않는다
+pub fn is_oracle_locking_select(sql: &str) -> bool {
+    locking_tail(sql).is_some()
+}
+
+/// `SELECT ... FOR UPDATE` 에서 마지막 `FOR UPDATE` 뒤의 단어들. 그런 문장이 아니면 None
+fn locking_tail(sql: &str) -> Option<Vec<String>> {
+    let contains = |word: &[u8]| sql.as_bytes().windows(word.len()).any(|w| w.eq_ignore_ascii_case(word));
+    if !contains(b"update") || !matches!(words(body(sql).trim_start_matches(['(', ' '])).first().map(String::as_str), Some("select" | "with")) {
+        return None;
+    }
+    let plain = crate::plain_q_quotes(sql);
+    let mut rest = plain.as_deref().unwrap_or(sql);
+    // 문자열과 주석을 뺀 본문
+    let mut code = String::with_capacity(rest.len());
+    while let Some(at) = rest.find(['\'', '"', '-', '/']) {
+        code.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        let end = match tail.as_bytes() {
+            [b'-', b'-', ..] => tail.find('\n'),
+            [b'/', b'*', ..] => tail.find("*/").map(|e| e + 2),
+            [quote @ (b'\'' | b'"'), ..] => tail[1..].find(*quote as char).map(|e| e + 2),
+            _ => Some(1),
+        };
+        // 이름과 문자열이 앞뒤 단어를 잇지 않게 한다 (`FOR "x" UPDATE`)
+        code.push_str(if tail.starts_with(['\'', '"']) { " x " } else { " " });
+        rest = &tail[end.unwrap_or(tail.len())..];
+    }
+    code.push_str(rest);
+    let mut words = words(&code);
+    let at = words.windows(2).rposition(|w| w[0] == "for" && w[1] == "update")?;
+    Some(words.split_off(at + 2))
+}
+
+/// 잠금을 기다리는 `SELECT ... FOR UPDATE [OF ...] [WAIT n]` 을 짧게 나눠 기다릴 수 있게, 기다림을 뺀 문장과
+/// 원래 기다릴 시간(초, None 이면 끝없이)을 돌려준다. NOWAIT, SKIP LOCKED 와 끝부분을 확실히 알 수 없는 문장은 None
+pub fn oracle_lock_wait(sql: &str) -> Option<(&str, Option<u64>)> {
+    let tail = locking_tail(sql)?;
+    let (names, seconds) = match tail.as_slice() {
+        [names @ .., wait, n] if wait == "wait" => (names, Some(n.parse::<u64>().ok()?)),
+        names => (names, None),
+    };
+    let only_names = names.is_empty() || names.len() > 1 && names[0] == "of";
+    if !only_names || names.iter().any(|w| matches!(w.as_str(), "wait" | "nowait" | "skip" | "locked" | "order")) {
+        return None;
+    }
+    let Some(_) = seconds else { return Some((sql, None)) };
+    // `WAIT n` 을 잘라 낸다. 그 뒤에 주석이 있으면 그대로 둔다
+    let head = sql.trim_end().trim_end_matches(|c: char| c.is_ascii_digit()).trim_end();
+    let cut = head.len().checked_sub(4).filter(|&c| head.is_char_boundary(c) && head[c..].eq_ignore_ascii_case("wait"))?;
+    let line = head[..cut].rsplit('\n').next().unwrap_or("");
+    (!line.contains("--")).then_some((&head[..cut], seconds))
+}
+
 /// 트랜잭션을 열거나 끝내거나 되돌리는 문장인지 (BEGIN/START/COMMIT/ROLLBACK/END/ABORT/RELEASE).
 /// 수동 커밋 모드에서 이런 문장 앞에는 트랜잭션을 새로 열지 않는다. SAVEPOINT 는 트랜잭션 안에서만 쓸 수 있으므로 해당하지 않는다
 /// (PostgreSQL 의 중단된 트랜잭션에서는 BEGIN 이 실패해 ROLLBACK TO SAVEPOINT 까지 막힌다).
@@ -86,6 +140,54 @@ mod tests {
             "call p()",
         ] {
             assert!(!is_read_only_sql(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn oracle_locking_selects() {
+        for sql in [
+            "SELECT * FROM t FOR UPDATE",
+            "-- c\n select id from t where s = 'a''b' for /* x */ update of id wait 3",
+            "WITH a AS (SELECT 1 x FROM dual) SELECT * FROM t FOR\nUPDATE SKIP LOCKED",
+            "SELECT q'[it's]' FROM t FOR UPDATE NOWAIT",
+            "SELECT a-b/c FROM \"T\" FOR UPDATE",
+        ] {
+            assert!(is_oracle_locking_select(sql), "{sql}");
+        }
+        for sql in [
+            "SELECT * FROM t",
+            "SELECT 'x for update' FROM t",
+            "SELECT q'[it's for update]' FROM t",
+            "SELECT 1 FROM t -- for update",
+            "SELECT 1 /* for update */ FROM t",
+            "SELECT \"for update\" FROM t",
+            "SELECT for_update, x update_date FROM t",
+            "UPDATE t SET a = 1",
+            "BEGIN FOR r IN (SELECT 1 FROM t FOR UPDATE) LOOP NULL; END LOOP; END;",
+            "SELECT 'unclosed for update",
+        ] {
+            assert!(!is_oracle_locking_select(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn oracle_lock_waits() {
+        for (sql, expected) in [
+            ("SELECT * FROM t FOR UPDATE", Some(("SELECT * FROM t FOR UPDATE", None))),
+            ("SELECT * FROM t FOR UPDATE -- wait 5", Some(("SELECT * FROM t FOR UPDATE -- wait 5", None))),
+            ("SELECT * FROM t FOR UPDATE OF t.a, \"B\"", Some(("SELECT * FROM t FOR UPDATE OF t.a, \"B\"", None))),
+            ("SELECT * FROM t FOR UPDATE wait 60", Some(("SELECT * FROM t FOR UPDATE ", Some(60)))),
+            ("SELECT * FROM t FOR UPDATE OF a\nWAIT 5 ", Some(("SELECT * FROM t FOR UPDATE OF a\n", Some(5)))),
+            ("SELECT * FROM t FOR UPDATE WAIT 5 -- wait 5", None),
+            ("SELECT * FROM t FOR UPDATE WAIT 5 /* x */", None),
+            ("SELECT * FROM t FOR UPDATE NOWAIT", None),
+            ("SELECT * FROM t FOR UPDATE SKIP LOCKED", None),
+            ("SELECT * FROM t FOR UPDATE OF a SKIP LOCKED", None),
+            ("SELECT * FROM t FOR UPDATE ORDER BY a", None),
+            ("SELECT * FROM t FOR UPDATE x", None),
+            ("SELECT * FROM t", None),
+        ] {
+            assert_eq!(oracle_lock_wait(sql), expected, "{sql}");
         }
     }
 

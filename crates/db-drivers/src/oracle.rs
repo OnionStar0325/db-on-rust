@@ -432,7 +432,7 @@ mod native {
     use crate::util::text_or_json;
     use async_trait::async_trait;
     use db_core::{
-        BoundValue, CancelHandle, ColumnMeta, ColumnType, DataValue, DbConnection, DbError, QueryResult, RowCursor,
+        BoundValue, BufferedCursor, CancelHandle, ColumnMeta, ColumnType, DataValue, DbConnection, DbError, QueryResult, RowCursor,
         PackageMeta, RoutineMeta, RoutineParam, RowData, SchemaProvider, SequenceMeta, SynonymMeta, TableMeta,
     };
     use std::collections::HashMap;
@@ -701,6 +701,63 @@ mod native {
         }
     }
 
+    /// 다른 세션의 잠금을 한 번에 기다리는 시간(초). 취소를 기다리는 시간(CANCEL_WAIT)보다 짧아야 한다
+    const LOCK_WAIT_STEP: u64 = 3;
+
+    /// 잠금을 짧게 나눠 기다리며 실행한다. 서버가 잠금을 기다리는 동안에는 취소(break)를 알아차리지 못할 수 있어서,
+    /// 한 번에 기다리면 취소한 뒤에도 먼저 잠근 행이 남는다. 다시 기다리기 전에 그때까지 잠근 행을 푼다
+    fn run_waiting_in_steps(conn: &Connection, sql: &str) -> Result<QueryResult, DbError> {
+        let sql = normalize_oracle_sql(sql);
+        let Some((head, limit)) = db_core::oracle_lock_wait(&sql) else { return run_query(conn, &sql) };
+        let start = Instant::now();
+        let mut left = limit;
+        loop {
+            let step = left.map_or(LOCK_WAIT_STEP, |s| s.min(LOCK_WAIT_STEP));
+            // 줄을 바꿔 붙인다: 문장이 `--` 주석으로 끝날 수 있다
+            let result = run_query(conn, &format!("{head}\nWAIT {step}"));
+            left = left.map(|s| s - step);
+            match result {
+                // 기다리는 시간이 지났다: ORA-30006, 최근 버전은 NOWAIT 와 같은 ORA-00054
+                Err(e) if left != Some(0) && ["ORA-30006", "ORA-00054"].iter().any(|c| e.to_string().contains(c)) => conn.rollback().map_err(qerr)?,
+                Ok(mut r) => {
+                    r.execution_time_ms = start.elapsed().as_millis() as u64;
+                    return Ok(r);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// 자동 커밋에서 실행하는 `SELECT ... FOR UPDATE`: 행을 모두 읽은 뒤 커밋한다. 해당하지 않는 문장이나 수동 커밋이면 None.
+    ///
+    /// 자동 커밋은 실행과 함께 커밋하는데, FOR UPDATE 의 커서는 커밋하면 더 읽을 수 없다 (ORA-01002).
+    /// 다음 페이지를 기다리는 동안 잠금을 쥐고 있을 수도 없으므로 한 번에 읽는다. 오류나 취소로 끝나면 롤백한다.
+    /// 이 연결의 다른 문장은 끝날 때까지 실행되지 않는다 (exec 잠금을 계속 쥔다)
+    fn run_locking_select(shared: &SharedConn, sql: &str) -> Result<Option<QueryResult>, DbError> {
+        if !db_core::is_oracle_locking_select(sql) {
+            return Ok(None);
+        }
+        let mut guard = lock_mut(shared)?;
+        if !guard.autocommit() {
+            return Ok(None);
+        }
+        guard.set_autocommit(false);
+        // 실행하는 동안은 읽기 잠금만 쥐어 취소(break)를 받을 수 있게 한다
+        let ConnGuardMut { _exec: exec, conn } = guard;
+        drop(conn);
+        let conn = shared.conn.read().map_err(|e| DbError::Other(e.to_string()))?;
+        let result = run_waiting_in_steps(&conn, sql);
+        // 늦게 닿은 취소가 커밋이나 롤백을 멈출 수 있으므로 다시 롤백한다
+        let ended = if result.is_ok() { conn.commit() } else { conn.rollback() };
+        let ended = ended.or_else(|_| conn.rollback()).or_else(|_| conn.rollback());
+        drop(conn);
+        shared.conn.write().map_err(|e| DbError::Other(e.to_string()))?.set_autocommit(true);
+        drop(exec);
+        let result = result?;
+        ended.map_err(qerr)?;
+        Ok(Some(result))
+    }
+
     struct FetchCmd {
         n: usize,
         reply: tokio::sync::oneshot::Sender<Result<(Vec<RowData>, bool), DbError>>,
@@ -749,6 +806,9 @@ mod native {
             let sql = sql.to_string();
             let conn = Arc::clone(&self.conn);
             task::spawn_blocking(move || {
+                if let Some(result) = run_locking_select(&conn, &sql)? {
+                    return Ok(result);
+                }
                 let guard = lock(&conn)?;
                 run_query(&guard, &sql)
             })
@@ -764,6 +824,13 @@ mod native {
         ) -> Result<Box<dyn RowCursor>, DbError> {
             let sql = normalize_oracle_sql(sql);
             let conn = Arc::clone(&self.conn);
+            if db_core::is_oracle_locking_select(&sql) {
+                let (conn, sql) = (Arc::clone(&conn), sql.clone());
+                let read = task::spawn_blocking(move || run_locking_select(&conn, &sql)).await.map_err(|e| DbError::QueryError(e.to_string()))??;
+                if let Some(result) = read {
+                    return Ok(Box::new(BufferedCursor::from_result(result)));
+                }
+            }
             let (init_tx, init_rx) = tokio::sync::oneshot::channel::<Result<(Vec<ColumnMeta>, Option<u64>), DbError>>();
             let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<FetchCmd>();
 

@@ -890,6 +890,7 @@ SELECT id, customer, amount FROM doc_orders WHERE status = 'PAID' ORDER BY id;</
 <ul>
   <li>If you close a tab or switch connections while there are uncommitted changes, you are asked whether to roll back.</li>
   <li>If the browser does not respond for a long time, the server closes the session (rolling it back) and tells you on the next run.</li>
+  <li id="tx-for-update">On an Oracle auto-commit tab, <code>SELECT … FOR UPDATE</code> reads every row and then commits at once, which releases the locks. No lock is held while you page through the result. An error or a cancel rolls it back. If it is waiting for another session's lock, cancelling can take a few seconds. To keep the rows locked while you work, run it on a manual-commit tab: the locks last until you commit or roll back. <a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
 </ul>
 
 <h3 id="tabs">Tabs</h3>
@@ -1401,6 +1402,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
   <li><a href="#check-default"><code>DEFAULT</code></a> in <code>UPDATE … SET x = DEFAULT</code> is no longer reported as an unknown column (SQL Server, PostgreSQL, MySQL and MariaDB).</li>
   <li><code>excluded</code> and the target table in <a href="#check-upsert"><code>ON CONFLICT … DO UPDATE</code></a>, and the row alias in <code>ON DUPLICATE KEY UPDATE</code>, are no longer reported as unknown tables (PostgreSQL, SQLite, MySQL and MariaDB).</li>
   <li>SQL Server <a href="#check-mssql-output"><code>UPDATE a … FROM t a</code> and the <code>OUTPUT</code> clause</a> are no longer reported as errors.</li>
+  <li>In Oracle, <a href="#tx-for-update"><code>SELECT … FOR UPDATE</code></a> no longer fails with ORA-01002 on an auto-commit tab.</li>
 </ul>
 <h3 id="v0.2.0-rc.27" class="ver-entry">v0.2.0-rc.27<span class="meta">2026-12-28</span></h3>
 <ul>
