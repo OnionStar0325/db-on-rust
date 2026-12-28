@@ -593,6 +593,7 @@ export const ko = {
   'run.cancelOnSwitchTitle': '실행 중인 쿼리 취소',
   'run.cancelOnSwitch': '"{name}" 탭에서 쿼리가 실행 중입니다. 같은 창에서 탭을 바꾸면 이 쿼리가 취소됩니다. 취소하고 계속할까요? (다른 창으로 옮기면 쿼리는 계속 실행됩니다)',
   'run.cancelOnSwitchConfirm': '쿼리 취소 후 계속',
+  'run.closeWhileHeld': '"{name}" 탭에서 문장이 실행 중입니다. 탭을 닫아도 이 문장은 끝까지 실행되고, 스크립트의 남은 문장은 실행하지 않습니다. 닫을까요?',
   'pane.splitDown': '아래로 분할',
   'pane.close': '창 닫기 (탭은 옆 창으로)',
   'tab.switcher.closePaneHint': 'Shift+{del} 창 닫기',

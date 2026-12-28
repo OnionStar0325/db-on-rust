@@ -1,12 +1,12 @@
 import type { RunError, RunMark, TabState } from '../tabs/tabs';
 import { dropStoredCursors, markSessionCursor, openNewSlot } from '../tabs/resultSlots';
-import { cancelRun, cancelledNotice, newRunId, throwIfCancelled, wasCancelled } from '../utils/runCancel';
+import { cancelRun, cancelledNotice, isStopping, newRunId, throwIfCancelled, wasCancelled } from '../utils/runCancel';
 import type { DatabaseKind, GridContext, PoolStatus, QueryResult } from '../types';
 import { dbTimeOf } from '../types';
 import { postJson } from '../utils/api';
 import { dbKindFromUrl } from '../utils/dbKind';
 import { fitSelection } from '../utils/formatSelection';
-import { classifyWrites, isUnboundedWrite, splitOptionsFor, splitStatements, statementAtOffset } from '../utils/sqlStatements';
+import { classifyWrites, isUnboundedWrite, runsToCompletion, splitOptionsFor, splitStatements, statementAtOffset } from '../utils/sqlStatements';
 import type { CursorActions } from './cursorActions';
 import { envBadgeOf, explainPlan, preview, txModeOf } from './helpers';
 import type { RunMode } from './helpers';
@@ -23,7 +23,7 @@ export function createQueryActions(
 ) {
   const {
     t, message, settings, tabs, setTabs, tabsRef, activeTabId, activeTabIdRef, currentConnection, sqlRef, selectionRef, replaceSql, replaceSqlRange,
-    pendingRun, lastRun, isRunning, startRun, endRun, abortOf, setResultSeq, log, setVariableModal, setCacheVersion, resetGridUndo,
+    pendingRun, lastRun, isRunning, startRun, endRun, holdRun, abortOf, setResultSeq, log, setVariableModal, setCacheVersion, resetGridUndo,
     fetchInfo, setFetchInfo, setQueryResult, setGridContext, setSelectedCellData, setDirtyCells, setNewRows, setDeletedRows,
     setApplySql, setApplyError, closeCursor, setTabTx, handleRunMultiDb, tabActionsRef, gridActiveRef, dropSessionCursor, requestLogin,
   } = s;
@@ -243,6 +243,7 @@ export function createQueryActions(
       for (let i = 0; i < statements.length; i++) {
         let failure: string | null = null;
         markRunning(offsetOf(i));
+        holdRun(runTabId, controller, runsToCompletion(kind, statements[i]));
         const res = await postJson('/api/query/execute', {
           targets: [
             {
@@ -324,6 +325,7 @@ export function createQueryActions(
           setTabRunError(runTabId, [...errors]);
           if (mode !== 'script' || settings.exec.scriptStopOnError) break;
         }
+        if (isStopping(controller)) break;
       }
 
       // 스키마가 바뀌었을 수 있으므로 캐시를 백그라운드로 갱신하고 트리를 다시 읽는다

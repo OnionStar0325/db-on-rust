@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 use crate::cancel::run_cancellable;
-use crate::factory::{explain_cancel, DriverFactory, QueryTarget};
+use crate::factory::{DriverFactory, QueryTarget};
 
 pub struct TxSession {
     pub kind: DatabaseKind,
@@ -112,14 +112,14 @@ impl TxSession {
     }
 
     /// 취소한 실행의 결과를 사실에 맞춘다
-    fn cancel_result<T>(&mut self, target: &QueryTarget, cancel: &CancellationToken, result: Result<T, DbError>) -> Result<T, DbError> {
+    fn cancel_result<T>(&mut self, cancel: &CancellationToken, result: Result<T, DbError>) -> Result<T, DbError> {
         if self.abandoned {
             return Err(DbError::CancelledWithNote(STILL_WAITING.into()));
         }
         if result.is_err() && cancel.is_cancelled() && !self.broken && self.conn.abandoned_statement() == AbandonedStatement::AllRolledBack {
             self.pending = false;
         }
-        explain_cancel(self.kind, &target.sql, result)
+        result
     }
 
     /// 실행한 문장들로 대기 중인 변경 여부를 갱신한다 (실패한 쓰기도 트랜잭션 상태를 바꿀 수 있어 포함)
@@ -159,7 +159,7 @@ impl TxSession {
         .await;
         self.end_work(run.clean);
         self.track(&Self::sqls(target));
-        let result = self.cancel_result(target, &cancel, run.result);
+        let result = self.cancel_result(&cancel, run.result);
         let connect = self.connect_time.take().unwrap_or_default();
         result.map(|mut r| {
             r.connect_time_ms = connect.as_millis() as u64;
@@ -201,7 +201,7 @@ impl TxSession {
         .await;
         self.end_work(run.clean);
         self.track(&Self::sqls(target));
-        let opened = self.cancel_result(target, &cancel, run.result);
+        let opened = self.cancel_result(&cancel, run.result);
         let connect = self.connect_time.take().unwrap_or_default();
         let (cursor, mut result, db_time) = opened?;
         result.db_time_ms = db_time.as_millis() as u64;

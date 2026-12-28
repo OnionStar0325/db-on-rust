@@ -218,6 +218,16 @@ export const classifyWrites = async (kind: DatabaseKind, statements: string[]): 
 /** 행을 바꾸는 DML 인지 (반영된 레코드 수가 의미 있는 문장). DDL 은 제외 */
 export const isDml = (sql: string): boolean => /^(insert|update|delete|merge|replace|upsert)\b/i.test(stripLeading(sql));
 
+const ORACLE_DDL_OR_PLSQL =
+  /^(create|alter|drop|truncate|rename|comment|grant|revoke|analyze|audit|noaudit|purge|flashback|associate|disassociate|administer|begin|declare|call|exec|execute)\b|^<</i;
+
+/**
+ * 취소할 수 없는 문장인지: Oracle 의 DDL 과 PL/SQL(익명 블록, CALL, EXEC).
+ * DDL 은 스스로 커밋하고, PL/SQL 은 안에서 커밋하는지 미리 알 수 없어 취소해도 되돌리지 못할 수 있다.
+ * `WITH FUNCTION ... SELECT` 는 조회다
+ */
+export const runsToCompletion = (kind: DatabaseKind, sql: string): boolean => kind === 'oracle' && ORACLE_DDL_OR_PLSQL.test(stripLeading(sql));
+
 /** WHERE 없는 UPDATE / DELETE */
 export const isUnboundedWrite = (sql: string): boolean => {
   const s = stripLeading(sql);

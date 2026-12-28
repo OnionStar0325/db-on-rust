@@ -578,6 +578,7 @@ export const en: Record<MessageKey, string> = {
   'run.cancelOnSwitchTitle': 'Cancel running query',
   'run.cancelOnSwitch': 'A query is running in tab "{name}". Switching tabs in the same pane cancels it. Cancel it and continue? (Moving to another pane keeps it running.)',
   'run.cancelOnSwitchConfirm': 'Cancel query and continue',
+  'run.closeWhileHeld': 'A statement is running in tab "{name}". If you close the tab, this statement still runs to the end and the rest of the script does not run. Close it?',
   'pane.splitDown': 'Split Down',
   'pane.close': 'Close Pane (tabs move to neighbor)',
   'tab.switcher.closePaneHint': 'Shift+{del} close pane',

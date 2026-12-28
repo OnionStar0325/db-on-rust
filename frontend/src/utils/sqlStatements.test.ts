@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cursorObjectAt } from './cursorObject';
 import { plainQQuotes } from './qQuote';
 import { nameOccurrences } from './sqlOccurrences';
-import { classifyWrites, isMutating, isUnboundedWrite, splitOptionsFor, splitStatements, statementAtOffset } from './sqlStatements';
+import { classifyWrites, isMutating, isUnboundedWrite, runsToCompletion, splitOptionsFor, splitStatements, statementAtOffset } from './sqlStatements';
 
 const texts = (sql: string, kind?: string) => splitStatements(sql, splitOptionsFor(kind)).map((s) => s.text);
 
@@ -142,5 +142,44 @@ describe('statementAtOffset without splitting the whole text', () => {
         const offsets = Array.from({ length: sql.length + 3 }, (_, i) => i);
         for (const o of [...offsets, ...offsets.reverse()]) expect(statementAtOffset(sql, o, splitOptionsFor(kind))).toEqual(previous(sql, o, kind));
       }
+  });
+});
+
+describe('runsToCompletion', () => {
+  it('is true for Oracle DDL and every kind of PL/SQL', () => {
+    for (const sql of [
+      'CREATE TABLE t (a NUMBER)',
+      '-- select\n/* update */ drop table t purge',
+      'ALTER TABLE t ADD b NUMBER',
+      'truncate table t',
+      "COMMENT ON TABLE t IS 'select'",
+      'GRANT SELECT ON t TO u',
+      'BEGIN p; END;',
+      'DECLARE x NUMBER; BEGIN NULL; END;',
+      '<<b>> BEGIN NULL; END;',
+      'CALL p()',
+      'exec p',
+    ]) {
+      expect(runsToCompletion('oracle', sql), sql).toBe(true);
+    }
+  });
+  it('is false for Oracle queries and DML, whatever words they contain', () => {
+    for (const sql of [
+      'SELECT * FROM t FOR UPDATE',
+      "SELECT 'BEGIN' FROM dual",
+      '-- BEGIN\nSELECT 1 FROM dual',
+      '/* CREATE TABLE */ UPDATE t SET a = 1',
+      'WITH FUNCTION f RETURN NUMBER IS BEGIN RETURN 1; END; SELECT f FROM dual',
+      "INSERT INTO t VALUES ('DROP TABLE t')",
+      'DELETE FROM t',
+      'MERGE INTO t USING d ON (1 = 1) WHEN MATCHED THEN DELETE',
+      'SELECT created FROM begin_t',
+      'EXPLAIN PLAN FOR SELECT 1 FROM dual',
+    ]) {
+      expect(runsToCompletion('oracle', sql), sql).toBe(false);
+    }
+  });
+  it('is false for other databases', () => {
+    for (const kind of ['postgres', 'mysql', 'mssql', 'sqlite'] as const) expect(runsToCompletion(kind, 'CREATE TABLE t (a INT)')).toBe(false);
   });
 });

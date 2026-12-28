@@ -59,14 +59,6 @@ pub fn oracle_undoable(sql: &str) -> bool {
     ) || is_oracle_locking_select(sql)
 }
 
-/// Oracle: 스스로 커밋할 수 있어 취소해도 되돌리지 못할 수 있는 문장인지 (DDL, PL/SQL)
-pub fn oracle_can_commit_itself(sql: &str) -> bool {
-    !matches!(
-        words(body(sql)).first().map(String::as_str),
-        None | Some("select" | "with" | "insert" | "update" | "delete" | "merge" | "explain" | "lock" | "savepoint" | "set" | "rollback")
-    )
-}
-
 /// Oracle 의 `SELECT ... FOR UPDATE` 인지. 문자열(q 따옴표 포함), 따옴표 이름, 주석 안의 글자는 보지 않는다
 pub fn is_oracle_locking_select(sql: &str) -> bool {
     locking_tail(sql).is_some()
@@ -259,20 +251,19 @@ mod tests {
     }
 
     #[test]
-    fn oracle_statements_and_cancel() {
-        // (문장, 되돌릴 수 있는지, 스스로 커밋할 수 있는지)
-        for (sql, undoable, commits) in [
-            ("/* x */ update t set a = 1", true, false),
-            ("MERGE INTO t USING d ON (1 = 1) WHEN MATCHED THEN DELETE", true, false),
-            ("SELECT * FROM t FOR UPDATE", true, false),
-            ("LOCK TABLE t IN EXCLUSIVE MODE", true, false),
-            ("SELECT 'for update' FROM t", false, false),
-            ("BEGIN p; END;", true, true),
-            ("CALL p()", true, true),
-            ("CREATE TABLE t (a NUMBER)", false, true),
-            ("SET TRANSACTION READ ONLY", false, false),
+    fn oracle_statements_undone_by_a_cancel() {
+        for (sql, undoable) in [
+            ("/* x */ update t set a = 1", true),
+            ("MERGE INTO t USING d ON (1 = 1) WHEN MATCHED THEN DELETE", true),
+            ("SELECT * FROM t FOR UPDATE", true),
+            ("LOCK TABLE t IN EXCLUSIVE MODE", true),
+            ("SELECT 'for update' FROM t", false),
+            ("BEGIN p; END;", true),
+            ("CALL p()", true),
+            ("CREATE TABLE t (a NUMBER)", false),
+            ("SET TRANSACTION READ ONLY", false),
         ] {
-            assert_eq!((oracle_undoable(sql), oracle_can_commit_itself(sql)), (undoable, commits), "{sql}");
+            assert_eq!(oracle_undoable(sql), undoable, "{sql}");
         }
     }
 

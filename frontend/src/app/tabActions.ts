@@ -10,7 +10,7 @@ import { envBadgeOf, topRowsQuery } from './helpers';
 import type { QueryActions } from './queryActions';
 import type { AppState } from './state';
 import type { TxActions } from './txActions';
-import { cancelRun } from '../utils/runCancel';
+import { cancelRun, isCancelHeld, stopAfterStatement } from '../utils/runCancel';
 import { SplitSide, closePane, focusedPane, paneOfTab, samePane, splitWithTab } from './paneLayout';
 
 // ---------------------------------------------------------------- 콘솔 탭
@@ -31,16 +31,19 @@ export function createTabActions(
    * 바로 진행해도 되면 true. 물어야 하면 false 를 돌려주고, 확인을 누르면 그때의 최신 상태로 동작(again)을 다시 실행한다
    * (확인 창이 떠 있는 동안 실행이 끝나 결과가 바뀌었을 수 있으므로 이 렌더의 값으로 이어서 하지 않는다)
    */
-  const confirmRunCancel = (willCancel: boolean, again: (a: TabActions) => unknown): boolean => {
+  const confirmRunCancel = (willCancel: boolean, again: (a: TabActions) => unknown, closing = false): boolean => {
     if (!willCancel || !isRunning || runConfirmedRef.current) return true;
+    // 취소할 수 없는 문장(Oracle DDL, PL/SQL)이 실행 중이면 탭을 바꿔도 취소하지 않고 백그라운드로 계속한다
+    const held = isCancelHeld(abortOf(activeTabId));
+    if (held && !closing) return true;
     const tab = tabs.find((x) => x.id === activeTabId);
     void message
       .confirm({
-        title: t('run.cancelOnSwitchTitle'),
-        message: t('run.cancelOnSwitch', { name: tab?.name ?? '' }),
+        title: held ? undefined : t('run.cancelOnSwitchTitle'),
+        message: t(held ? 'run.closeWhileHeld' : 'run.cancelOnSwitch', { name: tab?.name ?? '' }),
         envs: currentConnection ? [envBadgeOf(currentConnection)] : undefined,
         danger: true,
-        confirmLabel: t('run.cancelOnSwitchConfirm'),
+        confirmLabel: held ? undefined : t('run.cancelOnSwitchConfirm'),
       })
       .then((ok) => {
         const latest = tabActionsRef.current;
@@ -157,7 +160,11 @@ export function createTabActions(
   // 같은 창에서 탭을 바꾸면 실행 중인 쿼리를 취소한다 (이전과 같음). 다른 창으로 포커스를 옮기면(keepRunning) 실행은
   // 백그라운드로 계속되고, 결과는 그 탭에 들어간다
   const activate = (target: TabState, list: TabState[], conn?: ConnectionProfile | null, keepRunning = false) => {
-    if (isRunning && !keepRunning && samePane(layout, activeTabId, target.id)) handleCancel();
+    if (isRunning && !keepRunning && samePane(layout, activeTabId, target.id)) {
+      // 취소하기로 한 뒤에 취소할 수 없는 문장으로 넘어갔으면 그 문장까지만 실행한다
+      if (runConfirmedRef.current && isCancelHeld(abortOf(activeTabId))) stopAfterStatement(abortOf(activeTabId));
+      else handleCancel();
+    }
     setTabs(list.map((x) => (x.id === target.id ? { ...target, lastUsed: Date.now(), freshResult: false } : x)));
     setActiveTabId(target.id);
     // 리렌더 전에 들어오는 에디터 이벤트(창을 클릭한 자리의 커서 이동)가 새 활성 탭으로 가도록 바로 바꾼다
@@ -442,7 +449,7 @@ export function createTabActions(
    */
   const closeTabs = async (ids: string[]) => {
     // 실행 중인 활성 탭을 닫으면 쿼리가 취소된다: 다른 확인보다 먼저 묻는다
-    if (!confirmRunCancel(ids.includes(activeTabId), (a) => a.closeTabs(ids))) return;
+    if (!confirmRunCancel(ids.includes(activeTabId), (a) => a.closeTabs(ids), true)) return;
     const closing: TabState[] = [];
     for (const id of ids) {
       const target = tabs.find((x) => x.id === id);
@@ -459,7 +466,9 @@ export function createTabActions(
 
     for (const target of closing) {
       // 백그라운드로 실행 중인 탭이면 실행을 취소한다 (활성 탭은 아래 전환에서 취소)
-      if (target.id !== activeTabId) cancelRun(abortOf(target.id));
+      // 취소할 수 없는 문장이 실행 중이면 그 문장까지만 실행한다
+      if (isCancelHeld(abortOf(target.id))) stopAfterStatement(abortOf(target.id));
+      else if (target.id !== activeTabId) cancelRun(abortOf(target.id));
       // 모든 결과 그리드의 커서를 닫는다
       openCursorsOf(target.id === activeTabId ? liveOf(target) : target).forEach(closeCursor);
       // 수동 커밋 세션이 있으면 닫는다 (커밋하지 않은 변경은 롤백). 세션이 없으면 서버에서 아무 일도 없다

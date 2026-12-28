@@ -1,11 +1,11 @@
 import { multiSessionId } from '../tabs/tabs';
-import { cancelledNotice, newRunId, throwIfCancelled, wasCancelled } from '../utils/runCancel';
+import { cancelledNotice, isStopping, newRunId, throwIfCancelled, wasCancelled } from '../utils/runCancel';
 import type { ConnectionProfile, MultiDbResult, QueryResult } from '../types';
 import { dbTimeOf } from '../types';
 import { postJson } from '../utils/api';
 import { dbKindFromUrl } from '../utils/dbKind';
 import { parseExecuteResponse } from '../utils/losslessJson';
-import { classifyWrites, isUnboundedWrite, splitOptionsFor, splitStatements, statementAtOffset } from '../utils/sqlStatements';
+import { classifyWrites, isUnboundedWrite, runsToCompletion, splitOptionsFor, splitStatements, statementAtOffset } from '../utils/sqlStatements';
 import { preview, txModeOf, envBadgeOf } from './helpers';
 import type { RunMode } from './helpers';
 import type { AppState } from './state';
@@ -14,7 +14,7 @@ import type { TxActions } from './txActions';
 // ---- 멀티 DB 탭: 대상 DB 들에 같은 SQL 을 병렬로 실행한다 (자동 커밋, 커넥션 풀 사용)
 export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPending' | 'txRequest'>) {
   const {
-    t, message, settings, tabs, setTabs, activeTabId, activeTabIdRef, isRunning, startRun, endRun, selectionRef, sqlRef,
+    t, message, settings, tabs, setTabs, activeTabId, activeTabIdRef, isRunning, startRun, endRun, holdRun, selectionRef, sqlRef,
     multiTargetsOf, setTargetPickerOpen, setMultiRun, setCacheVersion, log, setMultiPending, txRequest,
   } = s;
 
@@ -150,7 +150,9 @@ export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPend
       const stopped = new Set<string>();
       for (let i = 0; i < rounds; i++) {
         const batch = plans.filter((p) => i < p.statements.length && !stopped.has(p.c.id));
-        if (batch.length === 0) break;
+        if (batch.length === 0 || isStopping(controller)) break;
+        // 대상들을 한 요청으로 실행하므로 어느 대상이 먼저 끝났는지 모른다: 이 차례가 모두 끝날 때까지 취소를 막는다
+        holdRun(tabId, controller, batch.some((p) => runsToCompletion(dbKindFromUrl(p.c.connection_url), p.statements[i])));
         const outcomes = await runBatch(batch.map((p) => ({ c: p.c, sql: p.statements[i] })));
         for (const p of batch) {
           const o = outcomes.get(p.c.id);

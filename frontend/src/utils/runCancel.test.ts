@@ -1,5 +1,31 @@
-import { describe, expect, it } from 'vitest';
-import { cancelledNotice } from './runCancel';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { postJson } from './api';
+import { cancelRun, cancelledNotice, holdCancel, isStopping, newRunId, stopAfterStatement, wasCancelled } from './runCancel';
+
+vi.mock('./api', () => ({ postJson: vi.fn(() => Promise.resolve(new Response(null, { status: 204 }))) }));
+afterEach(() => vi.clearAllMocks());
+
+describe('holdCancel', () => {
+  it('ignores every cancel while a statement cannot be cancelled, and allows it again afterwards', () => {
+    const run = new AbortController();
+    const id = newRunId(run);
+    holdCancel(run, true);
+    cancelRun(run);
+    expect(wasCancelled(run)).toBe(false);
+    expect(run.signal.aborted).toBe(false);
+    expect(postJson).not.toHaveBeenCalled();
+    holdCancel(run, false);
+    cancelRun(run);
+    expect(wasCancelled(run)).toBe(true);
+    expect(postJson).toHaveBeenCalledWith('/api/query/cancel', { run_id: id });
+  });
+  it('can stop a script after the statement without cancelling it', () => {
+    const run = new AbortController();
+    holdCancel(run, true);
+    stopAfterStatement(run);
+    expect([isStopping(run), wasCancelled(run)]).toEqual([true, false]);
+  });
+});
 
 describe('cancelledNotice', () => {
   const dml = { columns: [], affected_rows: 3 };

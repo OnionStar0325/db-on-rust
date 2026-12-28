@@ -13,6 +13,25 @@ const ABORT_FALLBACK_MS = 15_000;
 
 const runIds = new WeakMap<AbortController, Set<string>>();
 const cancelled = new WeakSet<AbortController>();
+/** 지금 실행 중인 문장이 취소할 수 없는 문장(Oracle DDL, PL/SQL)인 실행 */
+const held = new WeakSet<AbortController>();
+/** 지금 문장까지만 실행하고 남은 문장은 실행하지 않을 실행 */
+const stopping = new WeakSet<AbortController>();
+
+/** 문장을 실행하기 직전에 부른다. on 이면 다음에 풀 때까지 이 실행의 취소 요청(버튼, 단축키, 탭 전환 등)을 모두 무시한다 */
+export const holdCancel = (controller: AbortController, on: boolean): void => {
+  if (on) held.add(controller);
+  else held.delete(controller);
+};
+
+/** 지금 이 실행을 취소할 수 없는지 */
+export const isCancelHeld = (controller: AbortController | null | undefined): boolean => !!controller && held.has(controller);
+
+/** 취소할 수 없는 문장이 끝나면 멈춘다: 그 문장은 끝까지 실행하고, 스크립트의 남은 문장은 실행하지 않는다 */
+export const stopAfterStatement = (controller: AbortController | null | undefined): void => {
+  if (controller) stopping.add(controller);
+};
+export const isStopping = (controller: AbortController): boolean => stopping.has(controller);
 
 /** 이 실행(컨트롤러)에 속한 요청 하나의 ID 를 만든다. 실행 요청 본문의 run_id 로 보낸다 */
 export const newRunId = (controller: AbortController): string => {
@@ -25,7 +44,7 @@ export const newRunId = (controller: AbortController): string => {
 
 /** 실행 취소: 서버에 DB 쪽 취소를 요청하고, 응답이 늦으면 요청을 끊는다 */
 export const cancelRun = (controller: AbortController | null | undefined): void => {
-  if (!controller || cancelled.has(controller)) return;
+  if (!controller || cancelled.has(controller) || held.has(controller)) return;
   cancelled.add(controller);
   const ids = runIds.get(controller);
   if (!ids || ids.size === 0) {
@@ -51,7 +70,7 @@ export interface CancelledRun {
  * 취소한 실행에서 사용자에게 알려야 할 것. 보통은 없다(조용히 끝낸다). "취소됨"과 사실이 다를 때만 알린다.
  * - finished: 취소가 닿기 전에 끝나 데이터에 반영됐다 (수동 커밋이면 트랜잭션에 남았다)
  * - sessionLost: 수동 커밋 세션이 닫혀 그 전의 커밋하지 않은 변경도 롤백됐다
- * - note: 서버가 덧붙인 설명 (스스로 커밋하는 문장, 아직 끝나지 않은 문장 등)
+ * - note: 서버가 덧붙인 설명 (서버에서 아직 끝나지 않은 문장 등)
  */
 export const cancelledNotice = (
   o: CancelledRun | undefined,

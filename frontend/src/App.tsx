@@ -26,6 +26,7 @@ import { HistoryPalette } from './components/HistoryPalette';
 import { LoginDialog } from './components/LoginDialog';
 import { CommandPalette } from './components/CommandPalette';
 import { CompareInput, QueryCompare } from './components/QueryCompare';
+import { holdCancel } from './utils/runCancel';
 import { splitOptionsFor, statementAtOffset } from './utils/sqlStatements';
 import type { CursorObject } from './utils/cursorObject';
 import { SchemaCacheModal } from './components/SchemaCacheModal';
@@ -125,19 +126,27 @@ export default function App() {
   const pendingRun = useRef<{ mode: RunMode; text: string; newResult?: boolean } | null>(null);
   // 실행 중인 탭과 탭별 취소 컨트롤러. 활성 탭이 아닌 탭의 실행은 백그라운드로 계속되고 결과는 그 탭에 들어간다
   const [runningTabs, setRunningTabs] = useState<Record<string, true>>({});
+  /** 지금 실행 중인 문장을 취소할 수 없는 탭 (Oracle DDL, PL/SQL) */
+  const [heldTabs, setHeldTabs] = useState<Record<string, boolean>>({});
   const runAborts = useRef(new Map<string, AbortController>());
   const startRun = useCallback((tabId: string, controller: AbortController) => {
     runAborts.current.set(tabId, controller);
     setRunningTabs((prev) => ({ ...prev, [tabId]: true }));
   }, []);
+  const holdRun = useCallback((tabId: string, controller: AbortController, held: boolean) => {
+    holdCancel(controller, held);
+    setHeldTabs((prev) => (!!prev[tabId] === held ? prev : { ...prev, [tabId]: held }));
+  }, []);
   const endRun = useCallback((tabId: string) => {
+    const controller = runAborts.current.get(tabId);
+    if (controller) holdRun(tabId, controller, false);
     runAborts.current.delete(tabId);
     setRunningTabs((prev) => {
       const next = { ...prev };
       delete next[tabId];
       return next;
     });
-  }, []);
+  }, [holdRun]);
   const abortOf = useCallback((tabId: string) => runAborts.current.get(tabId) ?? null, []);
   const [connections, setConnections] = useState<ConnectionProfile[]>([]);
   const [currentConnection, setCurrentConnection] = useState<ConnectionProfile | null>(null);
@@ -289,7 +298,7 @@ export default function App() {
     tabs, setTabs, activeTabId, setActiveTabId, tabsRef, activeTabIdRef, perConnection, layout, setLayout, tabActionsRef, runConfirmedRef, requestLogin,
     connections, setConnections, currentConnection, setCurrentConnection, currentConnRef, setConnectionGroups, multiTargetsOf,
     sqlRef, replaceSql, replaceSqlRange, selectionRef, gridActiveRef,
-    pendingRun, lastRun, isRunning, startRun, endRun, abortOf, setResultSeq, multiRun, setMultiRun, log,
+    pendingRun, lastRun, isRunning, startRun, endRun, holdRun, abortOf, setResultSeq, multiRun, setMultiRun, log,
     queryResult, setQueryResult, gridContext, setGridContext, fetchInfo, setFetchInfo, cursorChain, prefetched,
     dirtyCells, setDirtyCells, newRows, setNewRows, deletedRows, setDeletedRows, selectedCellData, setSelectedCellData,
     applySql, setApplySql, applyStatements, setApplyStatements, applyStep, setApplyStep, applyError, setApplyError, setApplyPreviewing, applyPreviewSeq, applying, setApplying, applyIdRef, pendingCount, editable, handleRevert,
@@ -738,6 +747,7 @@ export default function App() {
           onEditTargets={focused ? editMultiTargets : noop}
           multiPending={tab.kind === 'multi' ? tab.multiTxPending : undefined}
           isRunning={!!runningTabs[tab.id]}
+          cancelDisabled={!!heldTabs[tab.id]}
           schemaName={focused ? currentSchema : null}
           txMode={txModeOf(tab, conn)}
           txPending={!!tab.txPending}

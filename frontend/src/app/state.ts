@@ -71,6 +71,8 @@ export interface AppState {
   /** 탭의 실행 시작/끝 (탭별 취소 컨트롤러를 등록/해제) */
   startRun: (tabId: string, controller: AbortController) => void;
   endRun: (tabId: string) => void;
+  /** 이 실행이 지금 실행하는 문장을 취소할 수 없는지 알린다 (취소 버튼을 끄고 취소 요청을 막는다) */
+  holdRun: (tabId: string, controller: AbortController, held: boolean) => void;
   /** 탭에서 진행 중인 실행의 취소 컨트롤러 (없으면 null) */
   abortOf: (tabId: string) => AbortController | null;
   setResultSeq: Setter<number>;

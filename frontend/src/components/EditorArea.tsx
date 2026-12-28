@@ -47,6 +47,8 @@ interface EditorAreaProps {
   /** 멀티 DB 탭 수동 커밋: 대상 접속 ID 별 커밋하지 않은 변경 여부 */
   multiPending?: Record<string, boolean>;
   isRunning: boolean;
+  /** 실행 중인 문장을 취소할 수 없는지 (취소 버튼을 끈다) */
+  cancelDisabled?: boolean;
   /** 현재 접속의 기본 스키마 (undefined: 조회 중, null: 알 수 없음) */
   schemaName: string | null | undefined;
   /** 활성 탭의 트랜잭션 모드 */
@@ -83,6 +85,7 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
   onEditTargets,
   multiPending,
   isRunning,
+  cancelDisabled = false,
   schemaName,
   txMode,
   txPending,
@@ -212,8 +215,9 @@ export const EditorArea: React.FC<EditorAreaProps> = ({
           {isRunning && (
             <button
               onClick={() => onAction('cancel')}
+              disabled={cancelDisabled}
               title={t('editor.cancelTitle', { key: keys.cancel })}
-              className="flex items-center space-x-1 px-2 py-1 text-jb-error hover:bg-jb-hover rounded transition"
+              className="flex items-center space-x-1 px-2 py-1 text-jb-error hover:bg-jb-hover rounded transition disabled:opacity-50 disabled:hover:bg-transparent disabled:cursor-not-allowed"
             >
               <Square className="w-3.5 h-3.5 fill-current" />
               <span className="text-[11px]">{t('editor.cancel')}</span>

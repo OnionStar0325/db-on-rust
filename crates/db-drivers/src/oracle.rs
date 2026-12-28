@@ -782,7 +782,7 @@ mod native {
             Err(e) if e.to_string().contains("ORA-01086") => {
                 let _ = end_with(|| conn.rollback());
                 shared.all_rolled_back.store(true, SeqCst);
-                DbError::CancelledWithNote("The statement had already ended the transaction itself; what it changed after that was rolled back".into())
+                DbError::Cancelled
             }
             Err(e) => DbError::CancelledWithNote(format!("Its changes could not be undone ({e}): roll back the transaction")),
         }
