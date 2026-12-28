@@ -638,7 +638,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
     <tr><td>새 결과 그리드에 실행</td><td><kbd>Ctrl+\</kbd></td><td>보고 있는 결과를 남기고 새 결과 그리드(Result N)에 실행합니다. <a href="#grid-multi">여러 결과 그리드</a>를 보세요.</td></tr>
     <tr><td>스크립트 실행</td><td><kbd>Ctrl+Shift+F10</kbd></td><td>전체(또는 선택 영역)를 문장으로 나눠 차례로 실행합니다. 오류 시 멈출지는 설정에서 고릅니다.</td></tr>
     <tr id="explain"><td>Explain</td><td><kbd>Ctrl+Alt+Shift+E</kbd></td><td>커서 위치(또는 선택 영역) SQL의 실행 계획을 조회합니다. 결과는 <a href="#plan-tree">실행 계획 트리</a>와 원본 출력으로 봅니다. 원본 출력 그리드는 컬럼 너비를 실행 계획 내용에 맞춰 넓히고, 계획의 들여쓰기를 그대로 보여 줍니다.<a class="since" href="#v0.2.0-rc.16" title="v0.2.0-rc.16에서 바뀐 내용 (버전 기록)">v0.2.0-rc.16</a></td></tr>
-    <tr><td>취소</td><td><kbd>Ctrl+F2</kbd></td><td>DB에서 실행 중인 문장을 멈춥니다 (PostgreSQL·MySQL·Oracle·SQLite는 DB 취소, SQL Server는 커넥션을 버리고 다시 엽니다).</td></tr>
+    <tr><td>취소</td><td><kbd>Ctrl+F2</kbd></td><td>DB에서 실행 중인 문장을 멈춥니다 (PostgreSQL·MySQL·Oracle·SQLite는 DB 취소, SQL Server는 커넥션을 버리고 다시 엽니다). 단축키는 실행 버튼을 마우스로 누른 뒤처럼 포커스가 에디터 밖에 있어도 동작합니다. 입력란에 글자를 쓰거나 창이 열려 있을 때는 동작하지 않습니다. <a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></td></tr>
     <tr><td>포맷팅</td><td><kbd>Ctrl+Alt+L</kbd></td><td>선택 영역만 또는 전체. 방식은 설정에서 고릅니다.</td></tr>
   </tbody>
 </table></div>
@@ -1421,6 +1421,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
   <li>Oracle에서 <a href="#run-oracle-cancel">취소했거나 시간 제한을 넘긴 변경 문장</a>이 나중에 커밋되던 오류를 고쳤습니다. <a href="#tx-oracle-cancel">수동 커밋 탭</a>에서는 취소한 문장의 변경이 다음 커밋에 섞이지 않습니다. DDL과 PL/SQL은 실행하는 동안 취소할 수 없습니다.</li>
   <li>PostgreSQL 자동 커밋 탭에서 <a href="#tx-for-update-pg"><code>SELECT … FOR UPDATE</code>·<code>FOR SHARE</code></a>의 결과를 나눠 보는 동안 잠금이 남던 오류를 고쳤습니다.</li>
   <li>SQLite·MySQL·SQL Server의 수동 커밋 탭에서 <a href="#tx-lost">데이터베이스가 앞선 변경까지 롤백했는데</a> 커밋이 성공으로 표시되던 오류를 고쳤습니다. SQL Server에서 <a href="#tx-nested-mssql"><code>BEGIN TRAN</code>을 직접 실행한 뒤</a> 커밋 버튼을 눌러도 커밋되지 않던 오류도 고쳤습니다.</li>
+  <li>실행 버튼을 마우스로 누른 뒤 <a href="#run">취소 단축키</a>(<kbd>Ctrl+F2</kbd>)가 동작하지 않던 문제를 고쳤습니다.</li>
   <li>한국어 화면에서 커밋 실패, 롤백, 취소 <a href="#tx-lost">안내</a>가 영어로 나오던 문제를 고쳤습니다. 데이터베이스가 보낸 오류는 원문 그대로 보여 줍니다.</li>
   <li>PostgreSQL 수동 커밋 탭에서 <a href="#tx-cancel-pg">문장을 취소한 뒤 커밋하면</a> 앞선 변경까지 사라지고도 성공으로 표시하던 오류를 고쳤습니다.</li>
 </ul>

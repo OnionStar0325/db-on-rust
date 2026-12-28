@@ -10,6 +10,7 @@ import { LARGE_SQL } from '../tabs/tabFiles';
 import type { TabState, loadInitialTabs } from '../tabs/tabs';
 import type { ConnectionProfile } from '../types';
 import { postJson } from '../utils/api';
+import { canCancelFrom } from '../utils/browserKeys';
 import { lazyTextRef } from '../utils/modelText';
 import { dbKindFromUrl } from '../utils/dbKind';
 import { LARGE_SQL_COMMIT_DELAY, SQL_COMMIT_DELAY, currentSchemaQuery } from './helpers';
@@ -209,8 +210,11 @@ export function useTxHeartbeat(
   }, []);
 }
 
-/** 에디터 밖(그리드 등)에서도 전역 단축키 동작. 에디터 안에서는 Monaco 가 처리하므로 중복 실행 방지. */
-export function useGlobalShortcuts(settings: Settings, handleActionRef: RefObject<(id: ActionId) => void>) {
+/**
+ * 에디터 밖(그리드 등)에서도 전역 단축키 동작. 에디터 안에서는 Monaco 가 처리하므로 중복 실행 방지.
+ * running: 활성 탭이 실행 중인지. 실행 중에는 취소 단축키도 받는다 (실행 버튼을 마우스로 누르면 포커스가 에디터를 떠난다)
+ */
+export function useGlobalShortcuts(settings: Settings, handleActionRef: RefObject<(id: ActionId) => void>, running: boolean) {
   useEffect(() => {
     const globalActions: ActionId[] = ['settings', 'switchTab', 'switchConnection', 'queryHistory', 'newTab', 'closeTab', 'closeTabAlt', 'toggleColumnMode', 'commandPalette', 'compareQueries', 'newTerminal'];
     // 터미널 안: 키 입력은 셸로 간다. 앱 단축키 중 이것만 받는다 (Ctrl+E·Ctrl+D 같은 셸 키를 가로채지 않도록)
@@ -235,7 +239,10 @@ export function useGlobalShortcuts(settings: Settings, handleActionRef: RefObjec
       // (예: 결과 그리드의 Ctrl+Alt+N 은 NULL 입력이지 새 탭이 아니다)
       const owner = (e.target as HTMLElement | null)?.closest?.<HTMLElement>('[data-local-keys]');
       if (owner?.dataset.localKeys?.split(' ').includes(combo)) return;
-      const id = globalActions.find((a) => settings.keymap[a] === combo);
+      const id =
+        running && settings.keymap.cancel === combo && canCancelFrom(e.target as Element | null)
+          ? 'cancel'
+          : globalActions.find((a) => settings.keymap[a] === combo);
       if (id) {
         e.preventDefault();
         handleActionRef.current(id);
@@ -252,7 +259,7 @@ export function useGlobalShortcuts(settings: Settings, handleActionRef: RefObjec
       window.removeEventListener('keydown', onKey, true);
       delete w.__dbtoolKey;
     };
-  }, [settings.keymap]);
+  }, [settings.keymap, running]);
 }
 
 /**

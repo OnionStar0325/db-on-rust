@@ -30,6 +30,16 @@ const isTextTarget = (el: Element | null): boolean => {
   return false;
 };
 
+/** 열려 있는 창(모달, 팔레트)의 바탕. aria-hidden 은 좁은 화면의 사이드바 뒤 가림막이다 */
+const OPEN_DIALOG = '.fixed.inset-0:not([aria-hidden]), [aria-modal="true"]';
+
+/**
+ * 에디터 밖에서 누른 실행 취소 단축키를 앱이 받아도 되는지.
+ * 글자를 입력하는 곳과, 창이 열려 있는 동안에는 받지 않는다 (그 키는 입력란이나 창의 것이다)
+ */
+export const canCancelFrom = (target: Element | null, doc: Pick<Document, 'querySelector'> = document): boolean =>
+  !isTextTarget(target) && !target?.closest('[role="dialog"], [role="alertdialog"]') && !doc.querySelector(OPEN_DIALOG);
+
 /** 이 키의 브라우저 기본 동작을 막아야 하는지 */
 export const shouldBlockBrowserKey = (
   e: { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean },

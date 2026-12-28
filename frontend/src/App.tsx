@@ -563,7 +563,7 @@ export default function App() {
   handleActionRef.current = handleAction;
 
   // 에디터 밖(그리드 등)에서도 전역 단축키 동작. 에디터 안에서는 Monaco 가 처리하므로 중복 실행 방지.
-  useGlobalShortcuts(settings, handleActionRef);
+  useGlobalShortcuts(settings, handleActionRef, isRunning);
   // 웹 빌드: SQL 이 있는 탭이 있으면 브라우저 탭을 닫기 전에 묻는다
   // (처음 콘솔의 기본 문구만 있으면 작업이 없는 것으로 본다)
   useLeaveGuard(() => {

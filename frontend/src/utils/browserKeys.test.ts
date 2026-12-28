@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { shouldBlockBrowserKey } from './browserKeys';
+import { canCancelFrom, shouldBlockBrowserKey } from './browserKeys';
 
 /** DOM 없이 쓰는 가짜 요소: tagName 과 Monaco 안인지만 */
 const el = (tagName: string, opts: { monaco?: boolean; type?: string } = {}) =>
@@ -10,6 +10,20 @@ const key = (k: string, mods: { ctrl?: boolean; shift?: boolean; alt?: boolean }
   metaKey: false,
   shiftKey: !!mods.shift,
   altKey: !!mods.alt,
+});
+
+describe('canCancelFrom', () => {
+  const page = { querySelector: () => null };
+  const withDialog = { querySelector: () => ({}) as never };
+  it('takes the cancel key from buttons and the page itself', () => {
+    for (const target of [el('BODY'), el('BUTTON'), el('DIV'), el('INPUT', { type: 'checkbox' }), null]) expect(canCancelFrom(target, page)).toBe(true);
+  });
+  it('leaves it to text fields, the editor and dialogs', () => {
+    for (const target of [el('INPUT'), el('TEXTAREA'), el('DIV', { monaco: true })]) expect(canCancelFrom(target, page)).toBe(false);
+    const inDialog = { ...el('BUTTON'), closest: (sel: string) => (sel.includes('dialog') ? {} : null) } as unknown as Element;
+    expect(canCancelFrom(inDialog, page)).toBe(false);
+    expect(canCancelFrom(el('BODY'), withDialog)).toBe(false);
+  });
 });
 
 describe('shouldBlockBrowserKey', () => {

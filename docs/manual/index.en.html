@@ -638,7 +638,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
     <tr><td>Run in a new result grid</td><td><kbd>Ctrl+\</kbd></td><td>Keeps the result you are viewing and runs into a new result grid (Result N). See <a href="#grid-multi">Multiple result grids</a>.</td></tr>
     <tr><td>Run script</td><td><kbd>Ctrl+Shift+F10</kbd></td><td>Splits the whole text (or the selection) into statements and runs them one after another. Whether to stop at an error is set in Settings.</td></tr>
     <tr id="explain"><td>Explain</td><td><kbd>Ctrl+Alt+Shift+E</kbd></td><td>Shows the execution plan of the SQL at the cursor (or of the selection). View the result as an <a href="#plan-tree">execution plan tree</a> or as raw output. The raw output grid widens its columns to fit the plan and keeps the plan's indentation.<a class="since" href="#v0.2.0-rc.16" title="Changed in v0.2.0-rc.16 (version history)">v0.2.0-rc.16</a></td></tr>
-    <tr><td>Cancel</td><td><kbd>Ctrl+F2</kbd></td><td>Stops the statement running in the database (PostgreSQL, MySQL, Oracle and SQLite cancel it in the database; for SQL Server the connection is dropped and reopened).</td></tr>
+    <tr><td>Cancel</td><td><kbd>Ctrl+F2</kbd></td><td>Stops the statement running in the database (PostgreSQL, MySQL, Oracle and SQLite cancel it in the database; for SQL Server the connection is dropped and reopened). The shortcut also works when the focus is outside the editor, for example right after you click the run button. It does nothing while you type in an input field or a dialog is open. <a class="since" href="#next" title="Changed in the next version (version history)">Next</a></td></tr>
     <tr><td>Format</td><td><kbd>Ctrl+Alt+L</kbd></td><td>Formats the selection, or everything. The formatting style is set in Settings.</td></tr>
   </tbody>
 </table></div>
@@ -1421,6 +1421,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
   <li>In Oracle, <a href="#run-oracle-cancel">a data change that was cancelled or timed out</a> is no longer committed later. On a <a href="#tx-oracle-cancel">manual-commit tab</a>, the changes of a cancelled statement no longer end up in the next commit. DDL and PL/SQL cannot be cancelled while they run.</li>
   <li>On a PostgreSQL auto-commit tab, <a href="#tx-for-update-pg"><code>SELECT … FOR UPDATE</code> and <code>FOR SHARE</code></a> no longer hold their locks while you page through the result.</li>
   <li>On SQLite, MySQL and SQL Server manual-commit tabs, a commit is no longer reported as successful after <a href="#tx-lost">the database has rolled back your earlier changes</a>. In SQL Server, the commit button now really commits after <a href="#tx-nested-mssql">you run <code>BEGIN TRAN</code> yourself</a>.</li>
+  <li>The <a href="#run">cancel shortcut</a> (<kbd>Ctrl+F2</kbd>) now works right after you click the run button with the mouse.</li>
   <li>With the display language set to Korean, <a href="#tx-lost">notices</a> about failed commits, rollbacks and cancelled statements are now in Korean. Errors sent by the database are shown as they are.</li>
   <li>On a PostgreSQL manual-commit tab, <a href="#tx-cancel-pg">committing after a cancelled statement</a> no longer loses your earlier changes while reporting success.</li>
 </ul>
