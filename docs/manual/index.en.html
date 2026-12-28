@@ -371,7 +371,7 @@
     <tr><td>Saves connections</td><td>Only with <code>--persist</code></td><td>Always</td></tr>
   </tbody>
 </table></div>
-<p id="app-version">The title bar shows the app version (for example <code>db-on-rust 0.2.0-rc.26</code>): the window title in the desktop app and the browser tab title in the web build.<a class="since" href="#v0.2.0-rc.4" title="Changed in v0.2.0-rc.4 (version history)">v0.2.0-rc.4</a></p>
+<p id="app-version">The title bar shows the app version (for example <code>db-on-rust 0.2.0-rc.27</code>): the window title in the desktop app and the browser tab title in the web build.<a class="since" href="#v0.2.0-rc.4" title="Changed in v0.2.0-rc.4 (version history)">v0.2.0-rc.4</a></p>
 
 <h3 id="download">Download<a class="since" href="#v0.2.0-rc.1" title="Changed in v0.2.0-rc.1 (version history)">v0.2.0-rc.1</a></h3>
 <p>Download the built executables from the <a id="releases-link" href="https://github.com/OnionStar0325/db-on-rust/releases/latest">Releases page of the GitHub repository</a>. For Windows and Linux, one archive contains both the web server (<code>db-server</code>) and the desktop app (<code>db-on-rust</code>). For macOS, the desktop app is published as a <code>.dmg</code> and the web server as a separate <code>.tar.gz</code>. Open the <code>.dmg</code> and drag <code>db-on-rust.app</code> into the Applications folder; it then starts without a Terminal window.</p>
@@ -485,7 +485,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
   <figcaption>Figure 3-1. Connection Manager. If you leave the password field empty, the saved password is kept.</figcaption>
 </figure>
 <p id="ds-save-password"><b>Save password</b> (<b>Save key</b> for encrypted SQLite): when checked, the password is saved in the OS credential store. New connections start unchecked; connections created before this option existed keep saving their passwords. If you uncheck it and save, the stored password is deleted from the credential store.<a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a></p>
-<p id="ds-show-password"><b>Show a saved password</b> (desktop app): for a data source with a saved password, the eye button in the password (key) field opens a confirmation window of the OS and shows the password once your account is confirmed. You are not asked again until you close Connection Manager, even if you select another data source. If the app is paused for more than 5 minutes, for example while the computer sleeps, you are asked again.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></p>
+<p id="ds-show-password"><b>Show a saved password</b> (desktop app): for a data source with a saved password, the eye button in the password (key) field opens a confirmation window of the OS and shows the password once your account is confirmed. You are not asked again until you close Connection Manager, even if you select another data source. If the app is paused for more than 5 minutes, for example while the computer sleeps, you are asked again.<a class="since" href="#v0.2.0-rc.27" title="Changed in v0.2.0-rc.27 (version history)">v0.2.0-rc.27</a></p>
 <ul>
   <li>Windows: Windows Hello (PIN, fingerprint or face). If it is not set up, you enter your Windows account password.</li>
   <li>macOS: Touch ID or your login password.</li>
@@ -1256,7 +1256,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 </figure>
 <ul>
   <li><b>Storage location</b>: the paths of the data folder, the data source file and the cache folder. In the desktop app, <b>Open folder</b> opens it in the file manager (<a href="#data">2. Where data is stored</a>).</li>
-  <li id="settings-storage-export"><b>Export / import data sources</b>: exports the data source list to a JSON file and imports it. Turning on <b>Include passwords</b> writes passwords to the file in plain text, so you are asked first and <a href="#ds-show-password">your OS account is confirmed</a> for each export. The web build cannot include passwords. On import, data sources with the same name and connection address are skipped.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
+  <li id="settings-storage-export"><b>Export / import data sources</b>: exports the data source list to a JSON file and imports it. Turning on <b>Include passwords</b> writes passwords to the file in plain text, so you are asked first and <a href="#ds-show-password">your OS account is confirmed</a> for each export. The web build cannot include passwords. On import, data sources with the same name and connection address are skipped.<a class="since" href="#v0.2.0-rc.27" title="Changed in v0.2.0-rc.27 (version history)">v0.2.0-rc.27</a></li>
   <li><b>Saved cache files</b>: the size and save time of each data source's schema cache file. Delete them one by one or with <b>Delete all</b>; a deleted cache is read from the database again when needed.</li>
 </ul>
 
@@ -1352,7 +1352,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. Version history</h2>
 <p>What changed in each version. Each link in an entry jumps to the paragraph that describes the feature and highlights it. In the other direction, the version tag next to a feature (for example <a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a>) links here. Versions with <code>-rc</code> in the name are pre-releases.</p>
-<h3 id="next" class="ver-entry">Next version<span class="meta">In development</span></h3>
+<h3 id="v0.2.0-rc.27" class="ver-entry">v0.2.0-rc.27<span class="meta">2026-12-28</span></h3>
 <ul>
   <li>The desktop app can <a href="#ds-show-password">show a saved password</a> after the OS confirms your account. On Linux, <a href="#ds-show-password-linux">install the policy file</a> first.</li>
   <li><a href="#settings-storage-export">Exporting data sources with passwords</a> now confirms your OS account every time. The web build can no longer include passwords.</li>

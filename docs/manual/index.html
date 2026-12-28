@@ -371,7 +371,7 @@
     <tr><td>데이터 소스 저장</td><td><code>--persist</code>를 줄 때만</td><td>항상</td></tr>
   </tbody>
 </table></div>
-<p id="app-version">앱의 버전은 제목 표시줄에 나옵니다 (예: <code>db-on-rust 0.2.0-rc.26</code>). 데스크톱 앱은 창 제목에, 웹 빌드는 브라우저 탭 제목에 표시합니다.<a class="since" href="#v0.2.0-rc.4" title="v0.2.0-rc.4에서 바뀐 내용 (버전 기록)">v0.2.0-rc.4</a></p>
+<p id="app-version">앱의 버전은 제목 표시줄에 나옵니다 (예: <code>db-on-rust 0.2.0-rc.27</code>). 데스크톱 앱은 창 제목에, 웹 빌드는 브라우저 탭 제목에 표시합니다.<a class="since" href="#v0.2.0-rc.4" title="v0.2.0-rc.4에서 바뀐 내용 (버전 기록)">v0.2.0-rc.4</a></p>
 
 <h3 id="download">내려받기<a class="since" href="#v0.2.0-rc.1" title="v0.2.0-rc.1에서 바뀐 내용 (버전 기록)">v0.2.0-rc.1</a></h3>
 <p>빌드된 실행 파일은 <a id="releases-link" href="https://github.com/OnionStar0325/db-on-rust/releases/latest">GitHub 저장소의 Releases</a>에서 내려받습니다. Windows·Linux는 압축 파일 하나에 웹 서버(<code>db-server</code>)와 데스크톱 앱(<code>db-on-rust</code>)이 들어 있습니다. macOS는 데스크톱 앱이 <code>.dmg</code>로, 웹 서버가 <code>.tar.gz</code>로 따로 올라갑니다. <code>.dmg</code>를 열고 <code>db-on-rust.app</code>을 응용 프로그램 폴더로 끌어다 놓으면 터미널 창 없이 실행됩니다.</p>
@@ -485,7 +485,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
   <figcaption>그림 3-1. Connection Manager. 비밀번호 칸은 비워 두면 저장된 비밀번호를 유지합니다.</figcaption>
 </figure>
 <p id="ds-save-password"><b>비밀번호 저장</b>(암호화 SQLite는 <b>키 저장</b>): 체크하면 비밀번호를 OS 자격 증명 저장소에 저장합니다. 새 데이터 소스는 체크하지 않은 상태로 시작하고, 예전에 만든 데이터 소스는 저장하는 상태 그대로입니다. 체크를 풀고 저장하면 저장소에 있던 비밀번호를 지웁니다.<a class="since" href="#v0.2.0-rc.3" title="v0.2.0-rc.3에서 바뀐 내용 (버전 기록)">v0.2.0-rc.3</a></p>
-<p id="ds-show-password"><b>저장된 비밀번호 보기</b>(데스크톱 앱): 저장된 비밀번호가 있는 데이터 소스의 비밀번호(키) 칸에서 눈 모양 버튼을 누르면 OS의 확인 창이 뜨고, 확인되면 비밀번호를 보여 줍니다. 한 번 확인하면 Connection Manager를 닫을 때까지 다른 데이터 소스를 골라도 다시 묻지 않습니다. PC가 절전에 들어가는 등 앱이 5분 넘게 멈추면 다시 묻습니다.<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></p>
+<p id="ds-show-password"><b>저장된 비밀번호 보기</b>(데스크톱 앱): 저장된 비밀번호가 있는 데이터 소스의 비밀번호(키) 칸에서 눈 모양 버튼을 누르면 OS의 확인 창이 뜨고, 확인되면 비밀번호를 보여 줍니다. 한 번 확인하면 Connection Manager를 닫을 때까지 다른 데이터 소스를 골라도 다시 묻지 않습니다. PC가 절전에 들어가는 등 앱이 5분 넘게 멈추면 다시 묻습니다.<a class="since" href="#v0.2.0-rc.27" title="v0.2.0-rc.27에서 바뀐 내용 (버전 기록)">v0.2.0-rc.27</a></p>
 <ul>
   <li>Windows: Windows Hello(PIN, 지문, 얼굴). 설정하지 않은 PC에서는 Windows 계정 암호를 입력합니다.</li>
   <li>macOS: Touch ID 또는 로그인 암호.</li>
@@ -1256,7 +1256,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 </figure>
 <ul>
   <li><b>저장 위치</b>: 데이터 폴더, 데이터 소스 파일, 캐시 폴더의 경로. 데스크톱 앱은 <b>폴더 열기</b>로 탐색기에서 엽니다 (<a href="#data">2. 데이터 저장 위치</a>).</li>
-  <li id="settings-storage-export"><b>데이터 소스 내보내기 / 가져오기</b>: 데이터 소스 목록을 JSON 파일로 내보내고 가져옵니다. <b>비밀번호 포함</b>을 켜면 비밀번호가 평문으로 파일에 들어가므로 묻고, 내보낼 때마다 <a href="#ds-show-password">OS 계정을 확인</a>합니다. 웹 빌드에서는 비밀번호를 포함할 수 없습니다. 가져올 때 이름과 접속 주소가 같은 데이터 소스는 건너뜁니다.<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></li>
+  <li id="settings-storage-export"><b>데이터 소스 내보내기 / 가져오기</b>: 데이터 소스 목록을 JSON 파일로 내보내고 가져옵니다. <b>비밀번호 포함</b>을 켜면 비밀번호가 평문으로 파일에 들어가므로 묻고, 내보낼 때마다 <a href="#ds-show-password">OS 계정을 확인</a>합니다. 웹 빌드에서는 비밀번호를 포함할 수 없습니다. 가져올 때 이름과 접속 주소가 같은 데이터 소스는 건너뜁니다.<a class="since" href="#v0.2.0-rc.27" title="v0.2.0-rc.27에서 바뀐 내용 (버전 기록)">v0.2.0-rc.27</a></li>
   <li><b>저장된 캐시 파일</b>: 데이터 소스별 스키마 캐시 파일의 크기와 저장 시각. 파일마다 삭제하거나 <b>전체 삭제</b>합니다. 삭제한 캐시는 다음에 필요할 때 DB에서 다시 읽습니다.</li>
 </ul>
 
@@ -1352,7 +1352,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. 버전 기록</h2>
 <p>버전마다 바뀐 내용입니다. 항목의 링크를 누르면 그 기능을 설명한 문단으로 가고, 그 문단이 표시됩니다. 거꾸로 본문에서 기능 옆의 버전 표시(예: <a class="since" href="#v0.2.0-rc.3" title="v0.2.0-rc.3에서 바뀐 내용 (버전 기록)">v0.2.0-rc.3</a>)를 누르면 여기로 옵니다. 버전 이름에 <code>-rc</code>가 붙은 것은 시험판입니다.</p>
-<h3 id="next" class="ver-entry">다음 버전<span class="meta">개발 중</span></h3>
+<h3 id="v0.2.0-rc.27" class="ver-entry">v0.2.0-rc.27<span class="meta">2026-12-28</span></h3>
 <ul>
   <li>데스크톱 앱에서 OS 계정을 확인한 뒤 <a href="#ds-show-password">저장된 비밀번호를 볼 수 있습니다</a>. Linux는 <a href="#ds-show-password-linux">정책 파일을 먼저 설치</a>해야 합니다.</li>
   <li>데이터 소스를 <a href="#settings-storage-export">비밀번호를 포함해 내보낼 때</a>마다 OS 계정을 확인합니다. 웹 빌드에서는 비밀번호를 포함해 내보낼 수 없습니다.</li>
