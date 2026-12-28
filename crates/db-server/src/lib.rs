@@ -5,6 +5,7 @@ pub mod describe;
 pub mod embedded;
 pub mod fsbrowse;
 pub mod history;
+mod oracle_syntax;
 pub mod readonly;
 pub mod secrets;
 pub mod storage;

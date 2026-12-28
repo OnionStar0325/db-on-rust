@@ -15,7 +15,7 @@ export type CursorObject =
 
 const refOf = (parts: string[]) => ({ schema: parts.length > 1 ? parts[parts.length - 2] : null, name: parts[parts.length - 1] });
 
-/** start 에서 시작하는 이름이 날짜 부분인지 (SQL Server, MySQL) */
+/** start 에서 시작하는 이름이 날짜 부분인지 (SQL Server, MySQL, Oracle) */
 export const isDatepartAt = (sql: string, start: number, opts: SplitOptions): boolean => {
   const tokens = tokenize(sql);
   return isDatepart(tokens, tokens.findIndex((t) => t.start === start), opts);
@@ -27,16 +27,17 @@ export const cursorObjectKey = (o: CursorObject | null): string =>
 
 /**
  * sql 의 offset 위치 오브젝트. exclude 는 키워드·내장 함수 (대문자): 따옴표 없는 한 단어가 여기에 있으면 오브젝트가 아니다.
- * opts 가 SQL Server 나 MySQL 이면 날짜 부분(`DATEADD(day, ...)`, `INTERVAL 1 DAY` 의 day)도 오브젝트가 아니다
+ * opts 가 SQL Server, MySQL, Oracle 이면 날짜 부분(`DATEADD(day, ...)`, `INTERVAL 1 DAY` 의 day)도 오브젝트가 아니다
  */
 export const cursorObjectAt = (sql: string, offset: number, exclude: ReadonlySet<string> = new Set(), opts: SplitOptions = {}): CursorObject | null => {
+  const n = nameAt(sql, offset);
+  if (n && isDatepartAt(sql, n.start, opts)) return null;
   const defs = findAliases(sql);
   const table = tableRefAt(sql, offset, defs);
   if (table) return { type: 'table', ...refOf(table.parts) };
   const routine = routineRefAt(sql, offset, exclude, defs);
   if (routine) return { type: 'routine', ...refOf(routine.parts) };
-  const n = nameAt(sql, offset);
-  if (!n || isDatepartAt(sql, n.start, opts)) return null;
+  if (!n) return null;
   const tableOf = (alias: string) => {
     const def = resolveAlias(sql, alias, offset, defs);
     return def && def.target.kind === 'table' && def.target.parts ? refOf(def.target.parts) : null;

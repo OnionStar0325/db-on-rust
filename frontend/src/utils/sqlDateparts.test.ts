@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { cursorObjectAt } from './cursorObject';
 import { tokenize } from './sqlAliases';
-import { isMssqlDatepart, isMysqlDatepart } from './sqlDateparts';
+import { isMssqlDatepart, isMysqlDatepart, isOracleDatepart } from './sqlDateparts';
 import { nameOccurrences } from './sqlOccurrences';
 
 /** 날짜 부분으로 본 토큰 */
@@ -113,12 +113,65 @@ describe('isMysqlDatepart', () => {
     const same = (i: number, opts: object) => nameOccurrences(sql, starts[i], starts[i] + 3, opts)!.map((o) => starts.indexOf(o.start));
     expect(same(0, { mysql: true })).toEqual([0, 2, 3]);
     expect(same(1, { mysql: true })).toEqual([1, 4]);
-    for (const opts of [{}, { tsql: true }, { pg: true }, { plsql: true }]) expect(same(0, opts)).toEqual([0, 1, 2, 3, 4]);
+    for (const opts of [{}, { tsql: true }, { pg: true }]) expect(same(0, opts)).toEqual([0, 1, 2, 3, 4]);
+    // Oracle 은 `EXTRACT(DAY FROM x)` 만 따로 본다 (TIMESTAMPADD 와 따옴표 없는 INTERVAL 1 DAY 는 MySQL 문법)
+    expect(same(0, { plsql: true })).toEqual([0, 1, 2, 4]);
 
     for (const i of [0, 2, 3]) {
       expect(cursorObjectAt(sql, starts[i] + 1, new Set(), { mysql: true })).toBeNull();
       expect(cursorObjectAt(sql, starts[i] + 1)).toMatchObject({ type: 'column', column: 'DAY' });
     }
     expect(cursorObjectAt(sql, starts[1] + 1, new Set(), { mysql: true })).toMatchObject({ type: 'column', column: 'day' });
+  });
+});
+
+describe('isOracleDatepart', () => {
+  const words = (sql: string) => {
+    const tokens = tokenize(sql);
+    return tokens.filter((_, i) => isOracleDatepart(tokens, i)).map((t) => t.text);
+  };
+
+  it('units of EXTRACT and intervals', () => {
+    for (const u of 'year month day hour minute second timezone_hour timezone_minute timezone_region timezone_abbr'.split(' ')) {
+      expect(words(`SELECT EXTRACT(${u} FROM ${u}) FROM t`), u).toEqual([u]);
+    }
+    expect(words("SELECT ts + INTERVAL '1' day - INTERVAL '1 2:3' DAY(3) TO /* c */ Minute, INTERVAL '1-2' YEAR TO MONTH")).toEqual(['day', 'DAY', 'Minute', 'YEAR', 'MONTH']);
+    expect(words('SELECT (a - b) DAY(9) TO SECOND(0), (a - b) day to second x, EXTRACT(DAY FROM (a - b) DAY TO SECOND)')).toEqual(['DAY', 'SECOND', 'day', 'second', 'DAY', 'DAY', 'SECOND']);
+    expect(words("SELECT CAST('1 2:3:4' AS INTERVAL DAY(3) TO SECOND(0)), CAST(x AS INTERVAL YEAR TO MONTH)")).toEqual(['DAY', 'SECOND', 'YEAR', 'MONTH']);
+  });
+
+  it('XMLELEMENT tag and keyword arguments', () => {
+    expect(words('SELECT XMLELEMENT(ename, ename), XMLELEMENT(NAME job, job), XMLELEMENT("x", ename), XMLELEMENT(sal) FROM emp')).toEqual(['ename', 'job', 'sal']);
+    expect(words('SELECT VECTOR_DISTANCE(cosine, f(a, b), COSINE), TO_VECTOR(int8, 2, INT8), TIME_BUCKET(ts, iv, start, START)')).toEqual(['COSINE', 'INT8', 'START']);
+    expect(words('SELECT FUZZY_MATCH(BIGRAM, bigram, unscaled, UNSCALED), PHONIC_ENCODE(DOUBLE_METAPHONE, double_metaphone)')).toEqual(['BIGRAM', 'UNSCALED', 'DOUBLE_METAPHONE']);
+  });
+
+  it('the same words elsewhere are names', () => {
+    expect(words('SELECT day, t.day, (a - b) day, (a - b) AS day, day - 1 FROM t WHERE month = 1')).toEqual([]);
+    expect(words(`SELECT EXTRACT("DAY" FROM a), x.EXTRACT(day FROM a), t.interval day, interval day, INTERVAL '1' "DAY"`)).toEqual([]);
+    expect(words('SELECT x.VECTOR_DISTANCE(a, b, cosine), f(a, b, cosine), VECTOR_DISTANCE(a, b, t.cosine), VECTOR_DISTANCE(a, b, cosine || c), cosine FROM t')).toEqual([]);
+  });
+
+  it('clause words', () => {
+    expect(words("SELECT MAX(keep) KEEP (DENSE_RANK LAST ORDER BY sal), JSON_QUERY(d, '$' WITH ARRAY WRAPPER) FROM t WHERE x IS NOT NAN OR y IS INFINITE FOR UPDATE WAIT 5")).toEqual(['KEEP', 'WRAPPER', 'NAN', 'INFINITE', 'WAIT']);
+    expect(words('SELECT keep, nan, wrapper, wait, keep(1), hr.keep(x) FROM t WHERE wait = 5')).toEqual([]);
+    const sql = 'SELECT MAX(sal) KEEP (DENSE_RANK LAST ORDER BY keep) FROM emp FOR UPDATE WAIT 5';
+    expect(cursorObjectAt(sql, sql.indexOf('KEEP') + 1, new Set(), { plsql: true })).toBeNull();
+    expect(cursorObjectAt(sql, sql.indexOf('WAIT') + 1, new Set(), { plsql: true })).toBeNull();
+    expect(cursorObjectAt(sql, sql.indexOf('keep') + 1, new Set(), { plsql: true })).toMatchObject({ type: 'column', column: 'keep' });
+  });
+
+  it('keywords and columns of the same name are kept apart on Oracle only', () => {
+    const sql = "SELECT EXTRACT(DAY FROM at), (at - day) DAY TO SECOND, at + INTERVAL '1' DAY FROM cal WHERE day = 1";
+    const starts = [...sql.matchAll(/\bday\b/gi)].map((m) => m.index);
+    const same = (i: number, opts: object) => nameOccurrences(sql, starts[i], starts[i] + 3, opts)!.map((o) => starts.indexOf(o.start));
+    expect(same(0, { plsql: true })).toEqual([0, 2, 3]);
+    expect(same(1, { plsql: true })).toEqual([1, 4]);
+    for (const opts of [{}, { tsql: true }, { pg: true }]) expect(same(0, opts)).toEqual([0, 1, 2, 3, 4]);
+    for (const i of [0, 2, 3]) {
+      expect(cursorObjectAt(sql, starts[i] + 1, new Set(), { plsql: true })).toBeNull();
+      expect(cursorObjectAt(sql, starts[i] + 1)).toMatchObject({ type: 'column', column: 'DAY' });
+    }
+    expect(cursorObjectAt(sql, starts[1] + 1, new Set(), { plsql: true })).toMatchObject({ type: 'column', column: 'day' });
   });
 });

@@ -1,0 +1,1271 @@
+//! Oracle 구문 검사 보조. sqlparser 에는 Oracle 방언이 없어 올바른 문법도 구문 오류가 된다.
+//!
+//! - 자주 쓰는 문법: 파서가 받는 모양으로 토큰을 바꾼다 ([`rewrite`]). 토큰은 원래 줄·칸을 그대로 가지므로
+//!   오류 위치가 어긋나지 않고, 안의 식(KEEP 의 ORDER BY, MERGE 의 WHERE 등)은 남아 없는 컬럼을 계속 찾는다.
+//!
+//! 문법의 모양이 토큰으로 확인될 때만 바꾼다. 모양이 다르면 손대지 않으므로 파서가 원래대로 오류를 낸다.
+//! 문자열·주석·따옴표 이름은 토큰이 달라 걸리지 않는다.
+
+use sqlparser::dialect::{Dialect, GenericDialect};
+use sqlparser::ast::Expr;
+use sqlparser::parser::{Parser, ParserError};
+use sqlparser::tokenizer::{Span, Token, TokenWithSpan, Tokenizer};
+use std::any::TypeId;
+use std::collections::{HashMap, HashSet};
+
+// ---------------------------------------------------------------- q 따옴표
+
+/// `q'[It's]'`, `nq'{...}'` 를 같은 길이의 보통 문자열로 바꾼다 (안의 따옴표는 `_`, 줄바꿈은 그대로). 없으면 None.
+/// 닫는 짝이 없으면 바꾸지 않는다
+fn plain_q_quotes(sql: &str) -> Option<String> {
+    let c: Vec<char> = sql.chars().collect();
+    if !c.windows(2).any(|w| matches!(w[0], 'q' | 'Q') && w[1] == '\'') {
+        return None;
+    }
+    let is_word = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '$' | '#' | '@');
+    let mut out = c.clone();
+    let mut changed = false;
+    let mut i = 0;
+    while i < c.len() {
+        match c[i] {
+            '-' if c.get(i + 1) == Some(&'-') => {
+                while i < c.len() && c[i] != '\n' {
+                    i += 1;
+                }
+            }
+            '/' if c.get(i + 1) == Some(&'*') => {
+                i += 2;
+                while i < c.len() && !(c[i] == '*' && c.get(i + 1) == Some(&'/')) {
+                    i += 1;
+                }
+                i += 2;
+            }
+            quote @ ('\'' | '"') => {
+                i += 1;
+                while i < c.len() && c[i] != quote {
+                    i += 1;
+                }
+                i += 1;
+            }
+            ch if is_word(ch) => {
+                let start = i;
+                while i < c.len() && is_word(c[i]) {
+                    i += 1;
+                }
+                let q = matches!(&c[start..i], ['q' | 'Q'] | ['n' | 'N', 'q' | 'Q']);
+                if !q || c.get(i) != Some(&'\'') {
+                    continue;
+                }
+                let Some(&open) = c.get(i + 1).filter(|ch| !ch.is_whitespace()) else { continue };
+                let close = match open {
+                    '[' => ']',
+                    '{' => '}',
+                    '(' => ')',
+                    '<' => '>',
+                    other => other,
+                };
+                let Some(end) = (i + 2..c.len().saturating_sub(1)).find(|&k| c[k] == close && c[k + 1] == '\'') else { continue };
+                out[start] = '\'';
+                for ch in &mut out[start + 1..=end] {
+                    if *ch == '\'' {
+                        *ch = '_';
+                    }
+                }
+                changed = true;
+                i = end + 2;
+            }
+            _ => i += 1,
+        }
+    }
+    changed.then(|| out.into_iter().collect())
+}
+
+// ---------------------------------------------------------------- 문장
+
+const NONE: usize = usize::MAX;
+
+/// 한 문장의 토큰 (공백·주석 제외)과 괄호 짝
+struct Stmt<'a> {
+    t: Vec<&'a TokenWithSpan>,
+    /// 여는 괄호 → 닫는 괄호 (없으면 문장 끝), 그 밖은 NONE
+    close: Vec<usize>,
+    /// 토큰을 감싼 가장 안쪽 여는 괄호 (괄호 토큰은 그 바깥 괄호). 없으면 NONE
+    outer: Vec<usize>,
+}
+
+impl<'a> Stmt<'a> {
+    fn new(t: Vec<&'a TokenWithSpan>) -> Self {
+        let n = t.len();
+        let mut close = vec![NONE; n];
+        let mut outer = vec![NONE; n];
+        let mut stack: Vec<usize> = Vec::new();
+        for i in 0..n {
+            match t[i].token {
+                Token::LParen => {
+                    outer[i] = stack.last().copied().unwrap_or(NONE);
+                    close[i] = n;
+                    stack.push(i);
+                }
+                Token::RParen => {
+                    if let Some(o) = stack.pop() {
+                        close[o] = i;
+                    }
+                    outer[i] = stack.last().copied().unwrap_or(NONE);
+                }
+                _ => outer[i] = stack.last().copied().unwrap_or(NONE),
+            }
+        }
+        Stmt { t, close, outer }
+    }
+
+    fn len(&self) -> usize {
+        self.t.len()
+    }
+
+    fn tok(&self, i: usize) -> Option<&Token> {
+        self.t.get(i).map(|t| &t.token)
+    }
+
+    /// 따옴표 없는 단어 (원래 글자)
+    fn word(&self, i: usize) -> Option<&str> {
+        match self.tok(i) {
+            Some(Token::Word(w)) if w.quote_style.is_none() => Some(&w.value),
+            _ => None,
+        }
+    }
+
+    fn is(&self, i: usize, w: &str) -> bool {
+        self.word(i).is_some_and(|x| x.eq_ignore_ascii_case(w))
+    }
+
+    fn one_of(&self, i: usize, words: &[&str]) -> bool {
+        self.word(i).is_some_and(|x| words.iter().any(|w| x.eq_ignore_ascii_case(w)))
+    }
+
+    /// i 부터 단어들이 차례로 나오는지
+    fn seq(&self, i: usize, words: &[&str]) -> bool {
+        words.iter().enumerate().all(|(k, w)| self.is(i + k, w))
+    }
+
+    fn sym(&self, i: usize, t: &Token) -> bool {
+        self.tok(i) == Some(t)
+    }
+
+    fn open(&self, i: usize) -> bool {
+        self.sym(i, &Token::LParen)
+    }
+
+    /// 짝이 있는 여는 괄호의 닫는 괄호
+    fn closed(&self, i: usize) -> Option<usize> {
+        (self.open(i) && self.close[i] < self.len()).then(|| self.close[i])
+    }
+
+    fn any_word(&self, i: usize) -> bool {
+        matches!(self.tok(i), Some(Token::Word(_)))
+    }
+
+    fn string(&self, i: usize) -> bool {
+        matches!(self.tok(i), Some(Token::SingleQuotedString(_) | Token::NationalStringLiteral(_)))
+    }
+
+    fn number(&self, i: usize) -> bool {
+        matches!(self.tok(i), Some(Token::Number(..)))
+    }
+
+    fn after_dot(&self, i: usize) -> bool {
+        i > 0 && self.sym(i - 1, &Token::Period)
+    }
+
+    /// i 가 값의 끝이 될 수 있는 토큰인지 (이름, 리터럴, 닫는 괄호)
+    fn ends_operand(&self, i: usize) -> bool {
+        const NOT_OPERAND: &[&str] = &[
+            "SELECT", "FROM", "WHERE", "AND", "OR", "NOT", "ON", "BY", "SET", "IN", "IS", "LIKE", "BETWEEN", "CASE", "WHEN", "THEN", "ELSE",
+            "HAVING", "VALUES", "INTO", "JOIN", "DISTINCT", "UNIQUE", "ALL", "AS", "PRIOR", "USING", "ESCAPE",
+        ];
+        match self.tok(i) {
+            Some(Token::Word(w)) => w.quote_style.is_some() || !NOT_OPERAND.iter().any(|k| w.value.eq_ignore_ascii_case(k)),
+            Some(Token::RParen) => true,
+            _ => self.string(i) || self.number(i),
+        }
+    }
+
+    /// i 부터 `[a.]b[.c]` 이름의 끝(exclusive). 이름이 아니면 None
+    fn name_end(&self, i: usize) -> Option<usize> {
+        if !self.any_word(i) {
+            return None;
+        }
+        let mut k = i + 1;
+        while self.sym(k, &Token::Period) && self.any_word(k + 1) {
+            k += 2;
+        }
+        Some(k)
+    }
+
+    /// `(n)` 이면 그 뒤, 아니면 그대로
+    fn skip_precision(&self, i: usize) -> usize {
+        if self.open(i) && self.number(i + 1) && self.sym(i + 2, &Token::RParen) { i + 3 } else { i }
+    }
+
+    /// `DAY [(n)] TO SECOND [(n)]`, `YEAR [(n)] TO MONTH` 의 끝(exclusive)
+    fn interval_qualifier(&self, i: usize) -> Option<usize> {
+        let last = if self.is(i, "DAY") {
+            "SECOND"
+        } else if self.is(i, "YEAR") {
+            "MONTH"
+        } else {
+            return None;
+        };
+        let k = self.skip_precision(i + 1);
+        (self.is(k, "TO") && self.is(k + 1, last)).then(|| if last == "SECOND" { self.skip_precision(k + 2) } else { k + 2 })
+    }
+
+    /// i 부터 자료형의 끝(exclusive). 자료형 모양이 아니면 None
+    fn type_end(&self, i: usize) -> Option<usize> {
+        if self.is(i, "INTERVAL") {
+            return self.interval_qualifier(i + 1);
+        }
+        let mut k = i;
+        while self.one_of(k, &["REF", "NATIONAL", "LONG"]) && self.any_word(k + 1) {
+            k += 1;
+        }
+        k = self.name_end(k)?;
+        if self.one_of(k, &["PRECISION", "VARYING"]) {
+            k += 1;
+        }
+        if let Some(c) = self.closed(k) {
+            k = c + 1;
+        }
+        if self.seq(k, &["WITH", "TIME", "ZONE"]) {
+            k += 3;
+        } else if self.seq(k, &["WITH", "LOCAL", "TIME", "ZONE"]) {
+            k += 4;
+        }
+        Some(k)
+    }
+
+    /// 같은 괄호 안(outer 가 o)에서 from.. 에 처음 나오는 단어의 위치
+    fn find(&self, from: usize, to: usize, o: usize, words: &[&str]) -> Option<usize> {
+        (from..to.min(self.len())).find(|&k| self.outer[k] == o && self.one_of(k, words) && !self.after_dot(k))
+    }
+
+    /// 괄호 o 안의 내용이 끝나는 위치 (o 가 NONE 이면 문장 끝)
+    fn end_of(&self, o: usize) -> usize {
+        if o == NONE { self.len() } else { self.close[o] }
+    }
+
+    /// `EXPLAIN PLAN [SET STATEMENT_ID = 's'] [INTO t] FOR` 머리의 끝(exclusive). 없으면 0
+    fn explain_head(&self) -> usize {
+        if !self.seq(0, &["EXPLAIN", "PLAN"]) {
+            return 0;
+        }
+        let mut k = 2;
+        if self.seq(k, &["SET", "STATEMENT_ID"]) && self.sym(k + 2, &Token::Eq) && self.string(k + 3) {
+            k += 4;
+        }
+        if self.is(k, "INTO") {
+            let Some(e) = self.name_end(k + 1) else { return 0 };
+            k = e;
+        }
+        if self.is(k, "FOR") && k + 1 < self.len() { k + 1 } else { 0 }
+    }
+}
+
+/// 토큰을 문장으로 나눈다: [시작, 끝) 토큰 번호 (`;` 제외). `WITH FUNCTION` 의 함수 본문은 그 뒤의 SELECT 까지 한 문장
+fn statements(tokens: &[TokenWithSpan]) -> Vec<(usize, usize)> {
+    let mut parts = Vec::new();
+    let mut from = 0;
+    for (i, t) in tokens.iter().enumerate() {
+        if t.token == Token::SemiColon {
+            parts.push((from, i));
+            from = i + 1;
+        }
+    }
+    parts.push((from, tokens.len()));
+    let words = |(a, b): (usize, usize)| -> Vec<&str> {
+        tokens[a..b]
+            .iter()
+            .filter(|t| !matches!(t.token, Token::Whitespace(_)))
+            .take(2)
+            .map(|t| match &t.token {
+                Token::Word(w) if w.quote_style.is_none() => w.value.as_str(),
+                Token::LParen => "(",
+                _ => "",
+            })
+            .collect()
+    };
+    let head = |p, k: usize, options: &[&str]| words(p).get(k).is_some_and(|w| options.iter().any(|o| w.eq_ignore_ascii_case(o)));
+    let mut out: Vec<(usize, usize)> = Vec::with_capacity(parts.len());
+    let mut i = 0;
+    while i < parts.len() {
+        let mut part = parts[i];
+        if head(part, 0, &["WITH"]) && head(part, 1, &["FUNCTION", "PROCEDURE"]) {
+            if let Some(j) = (i + 1..parts.len()).find(|&j| head(parts[j], 0, &["SELECT", "WITH", "("])) {
+                part.1 = parts[j].1;
+                i = j;
+            }
+        }
+        out.push(part);
+        i += 1;
+    }
+    out
+}
+
+fn solid(tokens: &[TokenWithSpan]) -> Vec<&TokenWithSpan> {
+    tokens.iter().filter(|t| !matches!(t.token, Token::Whitespace(_) | Token::EOF)).collect()
+}
+
+// ---------------------------------------------------------------- 다듬기
+
+/// 검사 전에 다듬은 SQL. 바꿀 것이 없으면 None. 길이와 줄바꿈은 그대로라 줄·칸이 어긋나지 않는다.
+/// - q 따옴표를 보통 문자열로
+/// - `/` 만 있는 줄(실행할 때의 문장 끝, frontend/src/utils/sqlStatements.ts)을 `;` 로
+pub fn prepare(sql: &str) -> Option<String> {
+    let plain = plain_q_quotes(sql);
+    slash_lines(plain.as_deref().unwrap_or(sql)).or(plain)
+}
+
+/// 문자열·주석 밖에서 `/` 만 있는 줄의 `/` 를 `;` 로. 실행할 때와 같이 줄 첫 칸의 `/` 만 본다
+fn slash_lines(sql: &str) -> Option<String> {
+    let is_slash = |line: &str| line.strip_prefix('/').is_some_and(|rest| rest.trim_matches([' ', '\t', '\r']).is_empty());
+    if !sql.split('\n').any(is_slash) {
+        return None;
+    }
+    let tokens = Tokenizer::new(&GenericDialect {}, sql).tokenize_with_location().ok()?;
+    let slashes: HashSet<u64> = tokens.iter().filter(|t| t.token == Token::Div && t.span.start.column == 1).map(|t| t.span.start.line).collect();
+    let lines: Vec<String> = sql
+        .split('\n')
+        .enumerate()
+        .map(|(i, line)| if is_slash(line) && slashes.contains(&(i as u64 + 1)) { format!(";{}", &line[1..]) } else { line.to_string() })
+        .collect();
+    Some(lines.join("\n"))
+}
+
+/// 여는 괄호 o 안의 항목들: 쉼표로 나눈 [시작, 끝)
+fn items(s: &Stmt, o: usize, c: usize) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut from = o + 1;
+    for k in o + 1..=c {
+        if k == c || (s.outer[k] == o && s.sym(k, &Token::Comma)) {
+            out.push((from, k));
+            from = k + 1;
+        }
+    }
+    out
+}
+
+/// 짧은 단어를 할당 없이 대문자로. 길거나 ASCII 가 아니면 빈 문자열
+fn upper<'b>(word: &str, buf: &'b mut [u8; 32]) -> &'b str {
+    let b = word.as_bytes();
+    if b.len() > buf.len() || !word.is_ascii() {
+        return "";
+    }
+    for (d, s) in buf.iter_mut().zip(b) {
+        *d = s.to_ascii_uppercase();
+    }
+    std::str::from_utf8(&buf[..b.len()]).unwrap_or("")
+}
+
+// ---------------------------------------------------------------- 바꾸기
+
+/// 끼워 넣는 것: 새 토큰이나, 옮겨 온 원래 토큰 범위
+#[derive(Clone)]
+enum Ins {
+    Tok(Token, Span),
+    Range(usize, usize),
+}
+
+/// 한 문장에 대한 편집. 번호는 모두 원래 토큰 번호다
+struct Edits<'s, 'a> {
+    s: &'s Stmt<'a>,
+    drop: Vec<bool>,
+    replace: HashMap<usize, Token>,
+    /// 그 토큰 앞에 넣을 것 (문장 끝은 len)
+    before: HashMap<usize, Vec<Ins>>,
+    /// 제자리에서는 빼고 다른 곳에 넣은 범위: 시작 → 끝(exclusive)
+    moved: HashMap<usize, usize>,
+    changed: bool,
+    /// 파서가 `AS OF` 를 읽게 바꿨는지
+    versioned: bool,
+}
+
+/// [`rewrite`] 의 결과
+pub struct Rewritten {
+    pub tokens: Vec<TokenWithSpan>,
+    /// `FOR SYSTEM_TIME AS OF` 를 받는 방언([`OracleVersioned`])이 필요한지
+    pub versioned: bool,
+    /// 문법으로 인정해 지우거나 바꾼 단어 (소문자): 키워드 오타로 보지 않는다
+    pub words: HashSet<String>,
+}
+
+/// Oracle 고유 문법을 파서가 받는 모양으로 바꾼 토큰. 바꿀 것이 없으면 받은 토큰 그대로다.
+pub fn rewrite(tokens: Vec<TokenWithSpan>) -> Rewritten {
+    let mut out: Vec<TokenWithSpan> = Vec::new();
+    let (mut versioned, mut words) = (false, HashSet::new());
+    let mut copied = 0;
+    for (a, b) in statements(&tokens) {
+        let s = Stmt::new(solid(&tokens[a..b]));
+        let mut e = Edits::new(&s);
+        e.run();
+        if !e.changed {
+            continue;
+        }
+        versioned |= e.versioned;
+        for i in (0..s.len()).filter(|&i| e.drop[i] || e.replace.contains_key(&i)) {
+            if let Some(w) = s.word(i) {
+                words.insert(w.to_lowercase());
+            }
+        }
+        out.extend_from_slice(&tokens[copied..a]);
+        e.emit(0, s.len(), true, &mut out);
+        copied = b;
+    }
+    if copied == 0 && out.is_empty() {
+        return Rewritten { tokens, versioned, words };
+    }
+    out.extend_from_slice(&tokens[copied..]);
+    Rewritten { tokens: out, versioned, words }
+}
+
+/// 컬럼이 아니라 키워드인 인수: (함수, 몇째 인수, 받는 이름). 23ai 이후의 함수들.
+/// 편집기의 `ORACLE_KEYWORD_ARGS`(frontend/src/utils/sqlDateparts.ts)와 같게 유지한다
+const KEYWORD_ARGS: &[(&str, usize, &[&str])] = &[
+    ("VECTOR_DISTANCE", 2, &["COSINE", "DOT", "EUCLIDEAN", "L2", "EUCLIDEAN_SQUARED", "L2_SQUARED", "HAMMING", "MANHATTAN", "L1", "JACCARD"]),
+    ("TO_VECTOR", 2, &["FLOAT32", "FLOAT64", "INT8", "BINARY"]),
+    ("TIME_BUCKET", 3, &["START", "END"]),
+    ("FUZZY_MATCH", 0, &["LEVENSHTEIN", "DAMERAU_LEVENSHTEIN", "JARO_WINKLER", "BIGRAM", "TRIGRAM", "WHOLE_WORD_MATCH", "LONGEST_COMMON_SUBSTRING"]),
+    ("FUZZY_MATCH", 3, &["UNSCALED", "RELATE_TO_SHORTER", "EDIT_TOLERANCE"]),
+    ("PHONIC_ENCODE", 0, &["DOUBLE_METAPHONE", "DOUBLE_METAPHONE_ALT"]),
+];
+
+/// 다음 절을 시작하거나 끝내는 단어: 그 앞의 예약어 모양 단어는 이름이다 (`FROM emp limit WHERE`)
+const AFTER_NAME: &[&str] = &[
+    "FROM", "WHERE", "ON", "ORDER", "GROUP", "INNER", "CROSS", "NATURAL", "AND", "OR", "IS", "IN", "LIKE", "BETWEEN", "NOT", "AS", "DESC", "ASC",
+    "UNION", "MINUS", "INTERSECT", "CONNECT",
+];
+
+const QUERY_END: &[&str] = &[
+    "ORDER", "UNION", "INTERSECT", "MINUS", "EXCEPT", "FETCH", "OFFSET", "FOR", "HAVING", "CONNECT", "START", "MODEL", "WINDOW", "QUALIFY",
+];
+
+impl<'s, 'a> Edits<'s, 'a> {
+    fn new(s: &'s Stmt<'a>) -> Self {
+        Edits { s, drop: vec![false; s.len()], replace: HashMap::new(), before: HashMap::new(), moved: HashMap::new(), changed: false, versioned: false }
+    }
+
+    /// i 번째 토큰의 위치. 끝을 넘으면 마지막 토큰의 위치
+    fn span(&self, i: usize) -> Span {
+        self.s.t.get(i).or(self.s.t.last()).map_or(Span::empty(), |t| t.span)
+    }
+
+    fn drop(&mut self, from: usize, to: usize) {
+        self.drop[from..to].fill(true);
+        self.changed |= from < to;
+    }
+
+    fn set(&mut self, i: usize, token: Token) {
+        self.replace.insert(i, token);
+        self.changed = true;
+    }
+
+    fn insert(&mut self, at: usize, token: Token) {
+        let span = self.span(at);
+        self.before.entry(at).or_default().push(Ins::Tok(token, span));
+        self.changed = true;
+    }
+
+    fn word(&mut self, at: usize, word: &str) {
+        self.insert(at, Token::make_keyword(word));
+    }
+
+    /// [from, to) 를 at 앞에 넣는다
+    fn copy(&mut self, at: usize, from: usize, to: usize) {
+        self.before.entry(at).or_default().push(Ins::Range(from, to));
+        self.changed = true;
+    }
+
+    /// [from, to) 를 제자리에서 뺀다 (다른 곳에 copy 한 범위)
+    fn detach(&mut self, from: usize, to: usize) {
+        self.moved.insert(from, to);
+        self.changed = true;
+    }
+
+    /// 토큰 i 를 문자열로 (컬럼이 아닌 이름)
+    fn literal(&mut self, i: usize) {
+        self.set(i, Token::SingleQuotedString(String::new()));
+    }
+
+    fn emit(&self, from: usize, to: usize, inserts_at_end: bool, out: &mut Vec<TokenWithSpan>) {
+        let insert = |k: usize, out: &mut Vec<TokenWithSpan>| {
+            for ins in self.before.get(&k).into_iter().flatten() {
+                match ins {
+                    Ins::Tok(token, span) => out.push(TokenWithSpan { token: token.clone(), span: *span }),
+                    Ins::Range(a, b) => self.emit(*a, *b, false, out),
+                }
+            }
+        };
+        let mut k = from;
+        while k < to {
+            if k > from || inserts_at_end {
+                insert(k, out);
+            }
+            if let Some(&end) = self.moved.get(&k).filter(|_| k > from || inserts_at_end) {
+                k = end;
+                continue;
+            }
+            if !self.drop[k] {
+                let t = self.s.t[k];
+                out.push(TokenWithSpan { token: self.replace.get(&k).unwrap_or(&t.token).clone(), span: t.span });
+            }
+            k += 1;
+        }
+        if inserts_at_end {
+            insert(to, out);
+        }
+    }
+
+    fn run(&mut self) {
+        let head = self.s.explain_head();
+        self.drop(0, head);
+        self.statement(head);
+        for i in head..self.s.len() {
+            self.token(i);
+        }
+    }
+
+    // ------------------------------------------------------------ 문장 단위
+
+    fn statement(&mut self, h: usize) {
+        let s = self.s;
+        let dml = s.one_of(h, &["INSERT", "UPDATE", "DELETE", "MERGE"]);
+        if !dml {
+            return self.for_update(h);
+        }
+        let mut end = s.len();
+        if let Some(log) = self.log_errors(h, end) {
+            self.drop(log, end);
+            end = log;
+        }
+        if s.is(h, "INSERT") {
+            if s.one_of(h + 1, &["ALL", "FIRST"]) {
+                return self.insert_all(h, end);
+            }
+            let target = self.insert_target(h + 1);
+            self.returning(h, end, target);
+        } else {
+            self.returning(h, end, None);
+        }
+        if s.one_of(h, &["UPDATE", "MERGE"]) {
+            self.defaults(h, end);
+        }
+        if s.is(h, "MERGE") {
+            self.merge(h, end);
+        }
+    }
+
+    /// 문장 끝의 `LOG ERRORS [INTO t] [('tag')] [REJECT LIMIT n]` 의 시작
+    fn log_errors(&self, h: usize, end: usize) -> Option<usize> {
+        let s = self.s;
+        let log = (h..end).rev().find(|&k| s.outer[k] == NONE && s.seq(k, &["LOG", "ERRORS"]))?;
+        let mut k = log + 2;
+        if s.is(k, "INTO") {
+            k = s.name_end(k + 1)?;
+        }
+        if s.open(k) {
+            k = s.closed(k)? + 1;
+        }
+        if s.seq(k, &["REJECT", "LIMIT"]) && (s.is(k + 2, "UNLIMITED") || s.number(k + 2)) {
+            k += 3;
+        }
+        (k == end).then_some(log)
+    }
+
+    /// `INTO t [PARTITION (p)] [별칭] [(a.c, ...)]` 에서 파서가 모르는 부분을 지운다. 돌려주는 값은 (테이블 이름 범위, 별칭)
+    fn insert_target(&mut self, into: usize) -> Option<(usize, usize, Option<usize>)> {
+        let s = self.s;
+        if !s.is(into, "INTO") {
+            return None;
+        }
+        let name = s.name_end(into + 1)?;
+        let mut k = name;
+        if s.one_of(k, &["PARTITION", "SUBPARTITION"]) {
+            if let Some(c) = s.closed(k + 1) {
+                self.drop(k, c + 1);
+                k = c + 1;
+            }
+        }
+        const NOT_ALIAS: &[&str] = &["VALUES", "SELECT", "WITH", "SET", "DEFAULT", "PARTITION", "SUBPARTITION", "AS", "BY", "RETURNING", "RETURN", "LOG", "OVERRIDING"];
+        let alias = s.any_word(k) && !s.one_of(k, NOT_ALIAS) && (s.open(k + 1) || s.one_of(k + 1, &["VALUES", "SELECT", "WITH"]));
+        // `INSERT INTO t (c)` 의 t 는 별칭이 아니다. 별칭 뒤 괄호가 컬럼 목록인지는 VALUES/SELECT 가 이어지는지로 본다
+        let list = if alias { k + 1 } else { k };
+        let after = s.closed(list).map_or(list, |c| c + 1);
+        if !s.one_of(after, &["VALUES", "SELECT", "WITH"]) && !s.open(after) {
+            return Some((into + 1, name, None));
+        }
+        if alias {
+            // 지운 별칭은 오타 검사의 '아는 단어'가 되지 않게 옮긴 것으로 처리한다
+            self.detach(k, k + 1);
+        }
+        if let Some(c) = s.closed(list) {
+            self.unqualify(list, c);
+        }
+        Some((into + 1, name, alias.then_some(k)))
+    }
+
+    /// 컬럼 목록 `(e.a, e.b)` 의 한정자를 지운다
+    fn unqualify(&mut self, o: usize, c: usize) {
+        for (a, b) in items(self.s, o, c) {
+            if b - a == 3 && self.s.any_word(a) && self.s.sym(a + 1, &Token::Period) {
+                self.drop(a, a + 2);
+            }
+        }
+    }
+
+    /// `RETURNING 식, ... INTO :a, ...`: INTO 부터 지운다. INSERT 는 파서가 대상 테이블을 식의 범위로 보지 않으므로
+    /// 식을 `SELECT 식 FROM 대상` 으로 따로 검사한다
+    fn returning(&mut self, h: usize, end: usize, insert: Option<(usize, usize, Option<usize>)>) {
+        let s = self.s;
+        let Some(r) = s.find(h + 1, end, NONE, &["RETURNING", "RETURN"]) else { return };
+        let Some(into) = s.find(r + 1, end, NONE, &["INTO"]) else { return };
+        let list = if into >= 2 && s.seq(into - 2, &["BULK", "COLLECT"]) { into - 2 } else { into };
+        let targets = (into + 1..end).all(|k| {
+            let comma = s.sym(k, &Token::Comma);
+            comma || matches!(s.tok(k), Some(Token::Word(_) | Token::Number(..) | Token::Period | Token::Colon | Token::Placeholder(_)))
+        });
+        if list == r + 1 || into + 1 >= end || !targets || s.sym(end - 1, &Token::Comma) {
+            return;
+        }
+        self.drop(list, end);
+        if let Some((a, b, alias)) = insert {
+            let n = s.len();
+            self.insert(n, Token::SemiColon);
+            let span = self.span(r);
+            self.before.entry(n).or_default().push(Ins::Tok(Token::make_keyword("SELECT"), span));
+            self.copy(n, r + 1, list);
+            self.word(n, "FROM");
+            self.copy(n, a, b);
+            if let Some(k) = alias {
+                self.copy(n, k, k + 1);
+            }
+            self.detach(r, list);
+        } else if s.is(r, "RETURN") {
+            self.set(r, Token::make_keyword("RETURNING"));
+        }
+    }
+
+    /// `SET c = DEFAULT`, MERGE 의 `VALUES (..., DEFAULT)`: DEFAULT 는 컬럼이 아니다
+    fn defaults(&mut self, h: usize, end: usize) {
+        let s = self.s;
+        for i in h + 2..end {
+            if !s.is(i, "DEFAULT") {
+                continue;
+            }
+            let last = i + 1 == end || matches!(s.tok(i + 1), Some(Token::Comma | Token::RParen)) || s.one_of(i + 1, &["WHERE", "WHEN", "DELETE", "RETURNING", "RETURN"]);
+            let first = s.sym(i - 1, &Token::Eq)
+                || (s.is(h, "MERGE") && matches!(s.tok(i - 1), Some(Token::Comma | Token::LParen)) && s.outer[i] != NONE && s.outer[i] > 0 && s.is(s.outer[i] - 1, "VALUES"));
+            if first && last {
+                self.set(i, Token::make_keyword("NULL"));
+            }
+        }
+    }
+
+    /// MERGE 의 `UPDATE SET ... [WHERE 조건] [DELETE WHERE 조건]`, `INSERT ... VALUES ... [WHERE 조건]`:
+    /// 조건을 `WHEN ... AND 조건 THEN` 자리로 옮긴다. INSERT 컬럼의 한정자는 지운다
+    fn merge(&mut self, h: usize, end: usize) {
+        let s = self.s;
+        let end = s.find(h, end, NONE, &["RETURNING", "RETURN"]).unwrap_or(end);
+        let Some(on) = s.find(h, end, NONE, &["ON"]) else { return };
+        let mut at = s.find(on, end, NONE, &["WHEN"]);
+        while let Some(when) = at {
+            let next = s.find(when + 1, end, NONE, &["WHEN"]);
+            let stop = next.unwrap_or(end);
+            at = next;
+            let Some(then) = s.find(when, stop, NONE, &["THEN"]) else { continue };
+            let insert = s.is(then + 1, "INSERT");
+            if insert {
+                if let Some(c) = s.closed(then + 2) {
+                    self.unqualify(then + 2, c);
+                }
+            } else if !s.is(then + 1, "UPDATE") {
+                continue;
+            }
+            let delete = (then + 2..stop).find(|&k| !insert && s.outer[k] == NONE && s.seq(k, &["DELETE", "WHERE"]));
+            let first = s.find(then + 2, delete.unwrap_or(stop), NONE, &["WHERE"]).map(|w| (w, w + 1, delete.unwrap_or(stop)));
+            let conditions: Vec<_> = first.into_iter().chain(delete.map(|d| (d, d + 2, stop))).collect();
+            if conditions.iter().any(|&(_, a, b)| a >= b) {
+                continue;
+            }
+            for (from, a, b) in conditions {
+                self.word(then, "AND");
+                self.copy(then, a, b);
+                self.detach(from, b);
+            }
+        }
+    }
+
+    /// `INSERT ALL|FIRST [WHEN 조건 THEN] INTO t [(..)] [VALUES (..)] ... 서브쿼리`:
+    /// `SELECT 조건, 값 FROM (서브쿼리); SELECT 1 FROM t` 로 검사한다
+    fn insert_all(&mut self, h: usize, end: usize) {
+        let s = self.s;
+        let mut exprs: Vec<(usize, usize)> = Vec::new();
+        let mut tables: Vec<(usize, usize)> = Vec::new();
+        let mut k = h + 2;
+        loop {
+            if s.is(k, "WHEN") {
+                let Some(then) = s.find(k, end, NONE, &["THEN"]).filter(|&t| t > k + 1) else { return };
+                exprs.push((k + 1, then));
+                k = then + 1;
+            } else if s.is(k, "ELSE") && !tables.is_empty() {
+                k += 1;
+            }
+            if !s.is(k, "INTO") {
+                break;
+            }
+            let Some(name) = s.name_end(k + 1) else { return };
+            tables.push((k + 1, name));
+            k = name;
+            if s.one_of(k, &["PARTITION", "SUBPARTITION"]) {
+                let Some(c) = s.closed(k + 1) else { return };
+                k = c + 1;
+            }
+            if let Some(c) = s.closed(k).filter(|_| !s.one_of(k + 1, &["SELECT", "WITH"])) {
+                k = c + 1;
+            }
+            if s.is(k, "VALUES") {
+                let Some(c) = s.closed(k + 1).filter(|&c| c > k + 2) else { return };
+                exprs.push((k + 2, c));
+                k = c + 1;
+            }
+        }
+        if tables.is_empty() || k >= end || !(s.one_of(k, &["SELECT", "WITH"]) || s.open(k)) {
+            return;
+        }
+        self.detach(h, k);
+        let span = self.span(h);
+        let at = self.before.entry(h).or_default();
+        at.push(Ins::Tok(Token::make_keyword("SELECT"), span));
+        if exprs.is_empty() {
+            at.push(Ins::Tok(Token::Number("1".into(), false), span));
+        }
+        for (n, &(a, b)) in exprs.iter().enumerate() {
+            if n > 0 {
+                at.push(Ins::Tok(Token::Comma, span));
+            }
+            at.push(Ins::Range(a, b));
+        }
+        self.word(k, "FROM");
+        self.insert(k, Token::LParen);
+        let n = s.len();
+        self.insert(n, Token::RParen);
+        for (a, b) in tables {
+            self.insert(n, Token::SemiColon);
+            self.word(n, "SELECT");
+            self.insert(n, Token::Number("1".into(), false));
+            self.word(n, "FROM");
+            self.copy(n, a, b);
+        }
+    }
+
+    /// `FOR UPDATE [OF a, b.c] [NOWAIT | WAIT n | SKIP LOCKED]`: OF 의 컬럼을 ORDER BY 자리로 옮겨 검사하고 WAIT 를 지운다
+    fn for_update(&mut self, h: usize) {
+        let s = self.s;
+        let n = s.len();
+        let Some(f) = (h + 1..n).rev().find(|&k| s.outer[k] == NONE && s.seq(k, &["FOR", "UPDATE"])) else { return };
+        let mut k = f + 2;
+        let of = s.is(k, "OF").then_some(k);
+        if of.is_some() {
+            loop {
+                let Some(e) = s.name_end(k + 1) else { return };
+                k = e;
+                if !s.sym(k, &Token::Comma) {
+                    break;
+                }
+            }
+        }
+        let columns = k;
+        let wait = s.is(k, "WAIT") && s.number(k + 1);
+        k += if wait || s.seq(k, &["SKIP", "LOCKED"]) { 2 } else { usize::from(s.is(k, "NOWAIT")) };
+        if k != n {
+            return;
+        }
+        if wait {
+            self.drop(columns, columns + 2);
+        }
+        if let Some(of) = of {
+            if s.find(h, f, NONE, &["FETCH", "OFFSET", "UNION", "MINUS", "INTERSECT", "EXCEPT"]).is_some() {
+                return self.drop(of, columns);
+            }
+            if (h..f).any(|k| s.outer[k] == NONE && (s.seq(k, &["ORDER", "BY"]) || s.seq(k, &["ORDER", "SIBLINGS", "BY"]))) {
+                self.insert(f, Token::Comma);
+            } else {
+                self.word(f, "ORDER");
+                self.word(f, "BY");
+            }
+            self.copy(f, of + 1, columns);
+            self.detach(of, columns);
+        }
+    }
+
+    // ------------------------------------------------------------ 토큰 단위
+
+    fn token(&mut self, i: usize) {
+        let s = self.s;
+        // `^=` (같지 않음)
+        if s.sym(i, &Token::Caret) && s.sym(i + 1, &Token::Eq) && self.span(i).end == self.span(i + 1).start {
+            self.set(i, Token::Neq);
+            return self.drop(i + 1, i + 2);
+        }
+        let Some(word) = s.word(i) else { return };
+        let mut buf = [0u8; 32];
+        let w = upper(word, &mut buf);
+        if s.after_dot(i) {
+            // `t.interval`, `x.extract('/a')`: 점 뒤는 언제나 이름이다
+            if matches!(w, "EXTRACT" | "INTERVAL" | "TRIM" | "STRUCT" | "TOP") {
+                self.quote(i);
+            }
+            return;
+        }
+        let prev_operand = i > 0 && s.ends_operand(i - 1);
+        let after_paren = i > 0 && s.sym(i - 1, &Token::RParen);
+        match w {
+            "UNIQUE" if i > 0 => {
+                let count = s.open(i - 1) && i > 1 && s.is(i - 2, "COUNT");
+                if s.is(i - 1, "SELECT") || (count && !s.open(i + 1)) {
+                    self.set(i, Token::make_keyword("DISTINCT"));
+                }
+            }
+            "KEEP" if after_paren && s.open(i + 1) && s.is(i + 2, "DENSE_RANK") && s.one_of(i + 3, &["FIRST", "LAST"]) && s.seq(i + 4, &["ORDER", "BY"]) => {
+                // 같은 모양의 `WITHIN GROUP (ORDER BY ...)` 로
+                self.set(i, Token::make_keyword("WITHIN"));
+                self.word(i + 1, "GROUP");
+                self.drop(i + 2, i + 4);
+            }
+            // `(a - b) DAY(9) TO SECOND(6)`
+            "DAY" | "YEAR" if after_paren => {
+                if let Some(e) = s.interval_qualifier(i) {
+                    self.drop(i, e);
+                }
+            }
+            "AT" if prev_operand && s.is(i + 1, "LOCAL") => self.drop(i, i + 2),
+            "INTERVAL" => match s.interval_qualifier(i + 1) {
+                Some(e) => self.drop(i + 1, e),
+                None => self.soft_name(i),
+            },
+            "TIMESTAMP" => {
+                let k = s.skip_precision(i + 1);
+                if s.seq(k, &["WITH", "LOCAL", "TIME", "ZONE"]) {
+                    self.drop(k + 1, k + 2);
+                }
+            }
+            "CAST" => self.cast(i),
+            "TO_NUMBER" | "TO_DATE" | "TO_TIMESTAMP" | "TO_TIMESTAMP_TZ" | "TO_DSINTERVAL" | "TO_YMINTERVAL" | "TO_BINARY_DOUBLE" | "TO_BINARY_FLOAT" | "TO_BOOLEAN" => {
+                if let Some((d, on)) = s.closed(i + 1).and_then(|c| self.conversion_default(i + 2, c, i + 1)) {
+                    self.set(d, Token::Comma);
+                    self.drop(on, on + 3);
+                }
+            }
+            "VALIDATE_CONVERSION" | "TREAT" => {
+                let Some(c) = s.closed(i + 1) else { return };
+                let Some(a) = s.find(i + 3, c, i + 1, &["AS"]) else { return };
+                if let Some(e) = s.type_end(a + 1).filter(|&e| e == c || s.sym(e, &Token::Comma)) {
+                    self.drop(a, e);
+                }
+            }
+            "JSON_VALUE" | "JSON_QUERY" | "JSON_EXISTS" | "JSON_OBJECT" | "JSON_ARRAY" | "JSON_ARRAYAGG" | "JSON_OBJECTAGG" | "JSON_SERIALIZE"
+            | "JSON_MERGEPATCH" | "JSON_SCALAR" => {
+                if let Some(c) = s.closed(i + 1) {
+                    self.json(i + 1, c, w.starts_with("JSON_OBJECT"));
+                }
+            }
+            "XMLELEMENT" | "XMLATTRIBUTES" | "XMLFOREST" | "XMLCOLATTVAL" => self.xml(i, w == "XMLELEMENT"),
+            "IS" if prev_operand => self.is_condition(i),
+            "ANY" | "SOME" | "ALL" if i > 0 => {
+                let compared = matches!(s.tok(i - 1), Some(Token::Eq | Token::Neq | Token::Lt | Token::LtEq | Token::Gt | Token::GtEq));
+                if let Some(c) = s.closed(i + 1).filter(|_| compared && !s.one_of(i + 2, &["SELECT", "WITH"])) {
+                    if items(s, i + 1, c).len() > 1 {
+                        self.insert(i + 2, Token::LParen);
+                        self.insert(c, Token::RParen);
+                    }
+                }
+            }
+            "TRUNCATE" if i > 1 && s.seq(i - 2, &["ON", "OVERFLOW"]) => {
+                let k = if s.string(i + 1) { i + 2 } else { i + 1 };
+                if s.sym(k, &Token::RParen) {
+                    self.word(k, "WITH");
+                    self.word(k, "COUNT");
+                }
+            }
+            // `LAG(sal IGNORE NULLS, 1, 0)`
+            "IGNORE" | "RESPECT" if prev_operand && s.is(i + 1, "NULLS") && s.sym(i + 2, &Token::Comma) => self.drop(i, i + 2),
+            // `NTH_VALUE(sal, 2) FROM FIRST OVER (...)`
+            "FROM" if after_paren && s.one_of(i + 1, &["FIRST", "LAST"]) && (s.one_of(i + 2, &["IGNORE", "RESPECT"]) || (s.is(i + 2, "OVER") && s.open(i + 3))) => {
+                self.drop(i, i + 2)
+            }
+            "LEADING" | "TRAILING" | "BOTH" if i > 1 && s.open(i - 1) && s.is(i - 2, "TRIM") && s.is(i + 1, "FROM") => self.drop(i, i + 2),
+            "USING" if s.one_of(i + 1, &["NCHAR_CS", "CHAR_CS"]) && s.sym(i + 2, &Token::RParen) => self.drop(i, i + 2),
+            "LIKEC" | "LIKE2" | "LIKE4" if i > 0 && (prev_operand || s.is(i - 1, "NOT")) => {
+                let operand = s.string(i + 1) || s.number(i + 1) || s.open(i + 1) || (s.any_word(i + 1) && !s.one_of(i + 1, AFTER_NAME));
+                if operand {
+                    self.set(i, Token::make_keyword("LIKE"));
+                }
+            }
+            "NUMBER" if s.open(i + 1) => {
+                if s.sym(i + 2, &Token::Mul) && (s.sym(i + 3, &Token::Comma) || s.sym(i + 3, &Token::RParen)) {
+                    self.set(i + 2, Token::Number("38".into(), false));
+                }
+                if s.sym(i + 3, &Token::Comma) && s.sym(i + 4, &Token::Minus) && s.number(i + 5) && s.sym(i + 6, &Token::RParen) {
+                    self.drop(i + 4, i + 5);
+                }
+            }
+            "CHAR" | "VARCHAR" | "CHARACTER" if s.open(i + 1) && s.number(i + 2) && s.one_of(i + 3, &["CHAR", "BYTE"]) && s.sym(i + 4, &Token::RParen) => {
+                self.drop(i + 3, i + 4)
+            }
+            "NATIONAL" if s.one_of(i + 1, &["CHAR", "CHARACTER"]) => self.drop(i, i + 1),
+            "FETCH" => self.fetch(i),
+            "SEARCH" | "CYCLE" if after_paren => {
+                if let Some(e) = self.recursive_clause(i) {
+                    self.drop(i, e);
+                }
+            }
+            "CURSOR" | "MULTISET" if s.closed(i + 1).is_some() && s.one_of(i + 2, &["SELECT", "WITH"]) => self.drop(i, i + 1),
+            "AS" if prev_operand && s.is(i + 1, "OF") && s.one_of(i + 2, &["TIMESTAMP", "SCN"]) && i + 3 < s.len() => {
+                self.word(i, "FOR");
+                self.word(i, "SYSTEM_TIME");
+                self.drop(i + 2, i + 3);
+                self.versioned = true;
+            }
+            "PARTITION" | "SUBPARTITION" if i > 0 && s.any_word(i - 1) && s.is(i + 1, "FOR") => {
+                if let Some(c) = s.closed(i + 2) {
+                    self.drop(i, c + 1);
+                }
+            }
+            "SAMPLE" if prev_operand => {
+                let o = i + 1 + usize::from(s.is(i + 1, "BLOCK"));
+                if let Some(c) = s.closed(o).filter(|_| s.number(o + 1)) {
+                    let seed = if s.is(c + 1, "SEED") { s.closed(c + 2) } else { None };
+                    self.drop(i, seed.unwrap_or(c) + 1);
+                }
+            }
+            // 인라인 뷰의 `WITH READ ONLY`
+            "WITH" if (s.seq(i + 1, &["READ", "ONLY"]) || s.seq(i + 1, &["CHECK", "OPTION"])) && s.sym(i + 3, &Token::RParen) => self.drop(i, i + 3),
+            "HAVING" => self.having(i),
+            "DETERMINISTIC" if prev_operand && matches!(s.tok(i + 1), Some(Token::RParen | Token::Comma)) => {
+                let o = s.outer[i];
+                if o != NONE && o > 0 && s.word(o - 1).is_some_and(|f| f.to_ascii_uppercase().starts_with("APPROX_")) {
+                    self.drop(i, i + 1);
+                }
+            }
+            "LIMIT" | "OFFSET" | "TOP" | "FORMAT" | "WINDOW" | "SETTINGS" | "SEMI" | "ANTI" | "SORT" | "GLOBAL" | "STRUCT" | "TRIM" => self.soft_name(i),
+            "VECTOR_DISTANCE" | "TO_VECTOR" | "TIME_BUCKET" | "FUZZY_MATCH" | "PHONIC_ENCODE" => {
+                let Some(c) = s.closed(i + 1) else { return };
+                let args = items(s, i + 1, c);
+                for (_, n, names) in KEYWORD_ARGS.iter().filter(|(f, ..)| *f == w) {
+                    if let Some(&(a, _)) = args.get(*n).filter(|(a, b)| b - a == 1 && s.one_of(*a, names)) {
+                        self.literal(a);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 이름으로 쓴 단어에 따옴표를 붙인다 (파서가 키워드로 읽지 않게)
+    fn quote(&mut self, i: usize) {
+        if let Some(w) = self.s.word(i) {
+            self.set(i, Token::make_word(w, Some('"')));
+        }
+    }
+
+    /// 파서만 예약어로 아는 단어(`limit`, `top`, `interval` 등)를 컬럼 이름이나 별칭으로 쓴 것
+    fn soft_name(&mut self, i: usize) {
+        let s = self.s;
+        let name = match s.tok(i + 1) {
+            None => i > 0,
+            Some(
+                Token::Comma | Token::RParen | Token::Period | Token::Eq | Token::Neq | Token::Lt | Token::LtEq | Token::Gt | Token::GtEq | Token::StringConcat,
+            ) => true,
+            _ => {
+                s.one_of(i + 1, AFTER_NAME)
+                    || (s.one_of(i + 1, &["JOIN", "LEFT", "RIGHT", "FULL"]) && !s.one_of(i, &["SEMI", "ANTI", "GLOBAL"]))
+            }
+        };
+        if name {
+            self.quote(i);
+        }
+    }
+
+    /// [from, to) 안의 `DEFAULT 식 ON CONVERSION ERROR`: (DEFAULT, ON) 위치
+    fn conversion_default(&self, from: usize, to: usize, o: usize) -> Option<(usize, usize)> {
+        let s = self.s;
+        let d = s.find(from, to, o, &["DEFAULT"])?;
+        let on = s.find(d, to, o, &["ON"])?;
+        (d > from && on > d + 1 && s.seq(on, &["ON", "CONVERSION", "ERROR"])).then_some((d, on))
+    }
+
+    /// `CAST(x AS 형 [DEFAULT d ON CONVERSION ERROR] [, 형식 [, nls]])` → `CAST((x, d, 형식) AS 형)`
+    fn cast(&mut self, i: usize) {
+        let s = self.s;
+        let Some(c) = s.closed(i + 1) else { return };
+        let Some(a) = s.find(i + 3, c, i + 1, &["AS"]) else { return };
+        let Some(e) = s.type_end(a + 1).filter(|&e| e < c) else { return };
+        let mut k = e;
+        let mut parts = Vec::new();
+        if s.is(k, "DEFAULT") {
+            let Some((d, on)) = self.conversion_default(k - 1, c, i + 1).filter(|&(d, _)| d == e) else { return };
+            parts.push((d + 1, on));
+            k = on + 3;
+        }
+        if s.sym(k, &Token::Comma) && k + 1 < c {
+            parts.push((k + 1, c));
+        } else if k != c {
+            return;
+        }
+        self.insert(i + 2, Token::LParen);
+        for (from, to) in parts {
+            self.insert(a, Token::Comma);
+            self.copy(a, from, to);
+        }
+        self.insert(a, Token::RParen);
+        self.detach(e, c);
+    }
+
+    /// JSON 함수의 절을 지운다. `DEFAULT 식`, `PASSING 식` 은 인수로 남긴다
+    fn json(&mut self, o: usize, c: usize, object: bool) {
+        let s = self.s;
+        let mut k = o + 1;
+        while k < c {
+            if s.outer[k] != o {
+                k += 1;
+                continue;
+            }
+            let start = s.sym(k - 1, &Token::LParen) || s.sym(k - 1, &Token::Comma);
+            if object && s.sym(k, &Token::Colon) {
+                self.set(k, Token::make_keyword("VALUE"));
+            } else if object && start && s.is(k, "KEY") && (s.string(k + 1) || s.any_word(k + 1)) && !s.is(k + 1, "VALUE") {
+                self.drop(k, k + 1);
+            } else if object && s.is(k, "IS") && s.string(k - 1) && !s.one_of(k + 1, &["NULL", "NOT", "JSON"]) {
+                self.set(k, Token::make_keyword("VALUE"));
+            } else if !start && s.ends_operand(k - 1) && !s.is(k - 1, "VALUE") {
+                if let Some(e) = self.json_clause(k, c) {
+                    k = e;
+                    continue;
+                }
+            }
+            k += 1;
+        }
+    }
+
+    /// k 에서 시작하는 JSON 절을 처리하고 끝(exclusive)을 돌려준다. 절이 아니면 None
+    fn json_clause(&mut self, k: usize, c: usize) -> Option<usize> {
+        let s = self.s;
+        let o = s.outer[k];
+        if s.is(k, "DEFAULT") {
+            let on = s.find(k, c, o, &["ON"]).filter(|&on| on > k + 1 && s.one_of(on + 1, &["ERROR", "EMPTY"]))?;
+            self.set(k, Token::Comma);
+            self.drop(on, on + 2);
+            return Some(on + 2);
+        }
+        if s.is(k, "PASSING") {
+            const CLAUSES: &[&str] = &["RETURNING", "TRUE", "FALSE", "ERROR", "NULL", "EMPTY", "DEFAULT", "WITH", "WITHOUT", "TYPE"];
+            // `식 AS "v"` 의 목록. AS 이름 뒤가 쉼표면 이어지고, 아니면 끝이다
+            let mut from = k + 1;
+            loop {
+                let a = s.find(from, c, o, &["AS"]).filter(|&a| a > from && s.any_word(a + 1))?;
+                if from == k + 1 {
+                    self.set(k, Token::Comma);
+                }
+                self.drop(a, a + 2);
+                if !s.sym(a + 2, &Token::Comma) {
+                    return (a + 2 == c || s.one_of(a + 2, CLAUSES)).then_some(a + 2);
+                }
+                from = a + 3;
+            }
+        }
+        let e = if s.is(k, "RETURNING") {
+            s.type_end(k + 1)?
+        } else if s.seq(k, &["FORMAT", "JSON"]) {
+            k + 2
+        } else if s.one_of(k, &["WITH", "WITHOUT"]) {
+            let mut e = k + 1;
+            if s.seq(e, &["UNIQUE", "KEYS"]) {
+                e + 2
+            } else {
+                e += usize::from(s.one_of(e, &["CONDITIONAL", "UNCONDITIONAL"]));
+                e += usize::from(s.is(e, "ARRAY"));
+                s.is(e, "WRAPPER").then_some(e + 1)?
+            }
+        } else if s.one_of(k, &["ALLOW", "DISALLOW"]) && s.is(k + 1, "SCALARS") {
+            k + 2
+        } else if s.is(k, "TYPE") && s.open(k + 1) && s.one_of(k + 2, &["STRICT", "LAX"]) {
+            s.closed(k + 1)? + 1
+        } else if s.one_of(k, &["NULL", "ERROR", "EMPTY", "TRUE", "FALSE", "ABSENT"]) {
+            let on = k + 1 + usize::from(s.is(k, "EMPTY") && s.one_of(k + 1, &["ARRAY", "OBJECT"]));
+            (s.is(on, "ON") && s.one_of(on + 1, &["ERROR", "EMPTY", "NULL", "MISMATCH"])).then_some(on + 2)?
+        } else if s.one_of(k, &["PRETTY", "ASCII", "ORDERED", "STRICT", "TRUNCATE"]) {
+            k + 1
+        } else {
+            return None;
+        };
+        self.drop(k, e);
+        Some(e)
+    }
+
+    /// XMLELEMENT 의 태그 이름은 컬럼이 아니다. `값 AS "이름"` 의 이름은 지운다
+    fn xml(&mut self, i: usize, element: bool) {
+        let s = self.s;
+        let Some(c) = s.closed(i + 1) else { return };
+        if element {
+            let mut tag = i + 2;
+            if s.one_of(tag, &["ENTITYESCAPING", "NOENTITYESCAPING"]) && !s.sym(tag + 1, &Token::Comma) {
+                self.drop(tag, tag + 1);
+                tag += 1;
+            }
+            if s.one_of(tag, &["NAME", "EVALNAME"]) && !matches!(s.tok(tag + 1), Some(Token::Comma | Token::RParen)) {
+                self.drop(tag, tag + 1);
+                tag = if s.is(tag, "NAME") { tag + 1 } else { c };
+            }
+            if s.any_word(tag) && matches!(s.tok(tag + 1), Some(Token::Comma | Token::RParen)) {
+                self.literal(tag);
+            }
+        }
+        for (a, b) in items(s, i + 1, c) {
+            if b >= a + 3 && s.is(b - 2, "AS") && s.any_word(b - 1) {
+                self.drop(b - 2, b);
+            }
+        }
+    }
+
+    /// `IS [NOT] NAN | INFINITE | JSON ... | OF TYPE (...)` → `IS [NOT] NULL`
+    fn is_condition(&mut self, i: usize) {
+        let s = self.s;
+        let k = i + 1 + usize::from(s.is(i + 1, "NOT"));
+        let end = if s.one_of(k, &["NAN", "INFINITE"]) {
+            k + 1
+        } else if s.is(k, "JSON") {
+            let mut e = k + 1;
+            loop {
+                if s.one_of(e, &["STRICT", "LAX", "VALUE", "ARRAY", "OBJECT", "SCALAR"]) {
+                    e += 1;
+                } else if s.seq(e, &["FORMAT", "JSON"]) || (s.one_of(e, &["ALLOW", "DISALLOW"]) && s.is(e + 1, "SCALARS")) {
+                    e += 2;
+                } else if s.one_of(e, &["WITH", "WITHOUT"]) && s.seq(e + 1, &["UNIQUE", "KEYS"]) {
+                    e += 3;
+                } else {
+                    break e;
+                }
+            }
+        } else if s.is(k, "OF") {
+            let Some(c) = s.closed(k + 1 + usize::from(s.is(k + 1, "TYPE"))) else { return };
+            c + 1
+        } else {
+            return;
+        };
+        self.set(k, Token::make_keyword("NULL"));
+        self.drop(k + 1, end);
+    }
+
+    /// `FETCH [APPROX] FIRST (식) ROWS ...`: 파서는 숫자만 받는다
+    fn fetch(&mut self, i: usize) {
+        let s = self.s;
+        let mut k = i + 1;
+        if s.one_of(k, &["APPROX", "APPROXIMATE", "EXACT"]) {
+            self.drop(k, k + 1);
+            k += 1;
+        }
+        if !s.one_of(k, &["FIRST", "NEXT"]) {
+            return;
+        }
+        let from = k + 1;
+        let Some(to) = s.find(from, s.end_of(s.outer[i]), s.outer[i], &["ROW", "ROWS", "PERCENT"]) else { return };
+        // 다른 절로 넘어간 것은 식이 아니다. 식의 양 끝은 값이어야 한다
+        if to < from + 2 || !s.ends_operand(to - 1) || s.find(from, to, s.outer[i], QUERY_END).is_some() || s.find(from, to, s.outer[i], &["SELECT", "FROM", "WHERE"]).is_some() {
+            return;
+        }
+        self.insert(from, Token::Number("1".into(), false));
+        self.drop(from, to);
+    }
+
+    /// 재귀 CTE 의 `SEARCH DEPTH FIRST BY c SET o`, `CYCLE c SET f TO 'Y' DEFAULT 'N'` 의 끝(exclusive)
+    fn recursive_clause(&self, i: usize) -> Option<usize> {
+        let s = self.s;
+        let search = s.is(i, "SEARCH");
+        if search && !(s.one_of(i + 1, &["DEPTH", "BREADTH"]) && s.seq(i + 2, &["FIRST", "BY"])) {
+            return None;
+        }
+        let from = if search { i + 4 } else { i + 1 };
+        let set = s.find(from, s.end_of(s.outer[i]), s.outer[i], &["SET"]).filter(|&k| k > from)?;
+        let columns = (from..set).all(|k| s.any_word(k) || s.sym(k, &Token::Comma));
+        if !columns || !s.any_word(set + 1) {
+            return None;
+        }
+        if search {
+            return Some(set + 2);
+        }
+        let value = |k: usize| s.string(k) || s.number(k);
+        (s.is(set + 2, "TO") && value(set + 3) && s.is(set + 4, "DEFAULT") && value(set + 5)).then_some(set + 6)
+    }
+
+    /// GROUP BY 앞에 쓴 HAVING: GROUP BY 를 앞으로 옮긴다
+    fn having(&mut self, i: usize) {
+        let s = self.s;
+        let o = s.outer[i];
+        let end = s.end_of(o);
+        let stop = s.find(i + 1, end, o, QUERY_END).unwrap_or(end);
+        let Some(g) = s.find(i + 2, stop, o, &["GROUP"]).filter(|&g| s.is(g + 1, "BY")) else { return };
+        self.copy(i, g, stop);
+        self.detach(g, stop);
+    }
+}
+
+// ---------------------------------------------------------------- 방언
+
+/// GenericDialect 에 테이블 버전(`t FOR SYSTEM_TIME AS OF 식`)을 더한 것. `t AS OF TIMESTAMP 식 별칭` 의 식과 별칭을
+/// 파서가 가르게 한다. [`Rewritten::versioned`] 일 때만 쓴다.
+/// sqlparser 를 올리면 `GenericDialect` 가 재정의한 메서드가 아래에 모두 있는지 확인한다
+#[derive(Debug)]
+pub struct OracleVersioned;
+
+const GENERIC: GenericDialect = GenericDialect {};
+
+macro_rules! generic {
+    ($($name:ident)*) => {
+        $(fn $name(&self) -> bool {
+            GENERIC.$name()
+        })*
+    };
+}
+
+impl Dialect for OracleVersioned {
+    /// 파서가 방언을 물으면 GenericDialect 라고 답한다
+    fn dialect(&self) -> TypeId {
+        TypeId::of::<GenericDialect>()
+    }
+    fn supports_timestamp_versioning(&self) -> bool {
+        true
+    }
+    fn is_delimited_identifier_start(&self, ch: char) -> bool {
+        GENERIC.is_delimited_identifier_start(ch)
+    }
+    fn is_identifier_start(&self, ch: char) -> bool {
+        GENERIC.is_identifier_start(ch)
+    }
+    fn is_identifier_part(&self, ch: char) -> bool {
+        GENERIC.is_identifier_part(ch)
+    }
+    fn parse_prefix(&self, parser: &mut Parser) -> Option<Result<Expr, ParserError>> {
+        GENERIC.parse_prefix(parser)
+    }
+    generic! {
+        supports_unicode_string_literal supports_group_by_expr supports_group_by_with_modifier supports_connect_by
+        supports_match_recognize supports_start_transaction_modifier supports_window_function_null_treatment_arg
+        supports_dictionary_syntax supports_window_clause_named_window_reference supports_parenthesized_set_variables
+        supports_select_wildcard_except support_map_literal_syntax allow_extract_custom allow_extract_single_quotes
+        supports_create_index_with_clause supports_explain_with_utility_options supports_limit_comma
+        supports_asc_desc_in_column_definition supports_try_convert supports_comment_on supports_load_extension
+        supports_named_fn_args_with_assignment_operator supports_struct_literal supports_empty_projections
+        supports_nested_comments supports_user_host_grantee supports_string_escape_constant
+        supports_array_typedef_with_brackets supports_match_against
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -106,6 +106,104 @@ export const isMysqlDatepart = (tokens: SqlToken[], i: number): boolean => {
   return extract || isIntervalUnit(tokens, i);
 };
 
-/** i 번째 토큰이 그 DB 의 날짜 부분인지. 날짜 부분을 따로 보지 않는 DB 는 언제나 false */
+const ORACLE_EXTRACT_UNITS: ReadonlySet<string> = new Set(
+  'YEAR MONTH DAY HOUR MINUTE SECOND TIMEZONE_HOUR TIMEZONE_MINUTE TIMEZONE_REGION TIMEZONE_ABBR'.split(' '),
+);
+const ORACLE_INTERVAL_UNITS: ReadonlySet<string> = new Set(['YEAR', 'MONTH', 'DAY', 'HOUR', 'MINUTE', 'SECOND']);
+
+/**
+ * Oracle 함수에서 컬럼이 아니라 키워드인 인수: [몇째 인수 (0 부터), 받는 이름 (대문자)].
+ * 서버 검사의 `KEYWORD_ARGS`(crates/db-server/src/oracle_syntax.rs)와 같게 유지한다
+ */
+const ORACLE_KEYWORD_ARGS: ReadonlyMap<string, readonly [number, ReadonlySet<string>][]> = new Map(
+  (
+    [
+      ['VECTOR_DISTANCE', [[2, 'COSINE DOT EUCLIDEAN L2 EUCLIDEAN_SQUARED L2_SQUARED HAMMING MANHATTAN L1 JACCARD']]],
+      ['TO_VECTOR', [[2, 'FLOAT32 FLOAT64 INT8 BINARY']]],
+      ['TIME_BUCKET', [[3, 'START END']]],
+      [
+        'FUZZY_MATCH',
+        [
+          [0, 'LEVENSHTEIN DAMERAU_LEVENSHTEIN JARO_WINKLER BIGRAM TRIGRAM WHOLE_WORD_MATCH LONGEST_COMMON_SUBSTRING'],
+          [3, 'UNSCALED RELATE_TO_SHORTER EDIT_TOLERANCE'],
+        ],
+      ],
+      ['PHONIC_ENCODE', [[0, 'DOUBLE_METAPHONE DOUBLE_METAPHONE_ALT']]],
+    ] as [string, [number, string][]][]
+  ).map(([fn, args]) => [fn, args.map(([n, names]) => [n, new Set(names.split(' '))] as const)] as [string, [number, ReadonlySet<string>][]]),
+);
+
+const ORACLE_ARGUMENT_WORDS: ReadonlySet<string> = new Set([...ORACLE_KEYWORD_ARGS.values()].flatMap((args) => args.flatMap(([, names]) => [...names])));
+
+/** i 가 `x (6)` 의 `)` 면 x 의 번호, 아니면 i */
+const beforePrecision = (tokens: SqlToken[], i: number): number =>
+  isPunct(tokens[i], ')') && tokens[i - 1]?.type === 'number' && isPunct(tokens[i - 2], '(') ? i - 3 : i;
+
+/**
+ * i 번째 토큰이 Oracle 구간의 단위인지: `INTERVAL '1' DAY(3) TO SECOND`, `(a - b) DAY(9) TO SECOND(0)`,
+ * `CAST(x AS INTERVAL DAY TO SECOND)`. `(a - b) day` 처럼 TO 가 없으면 별칭이다
+ */
+const isOracleIntervalUnit = (tokens: SqlToken[], i: number): boolean => {
+  const isUnit = (k: number) => ORACLE_INTERVAL_UNITS.has(upper(tokens[k]));
+  if (!isUnit(i)) return false;
+  // `앞 단위 [(n)] TO 뒤 단위` 에서 앞 단위의 번호 (i 가 그 둘 중 하나가 아니면 null)
+  const next = isPunct(tokens[i + 1], '(') && beforePrecision(tokens, i + 3) === i ? i + 4 : i + 1;
+  const back = upper(tokens[i - 1]) === 'TO' ? beforePrecision(tokens, i - 2) : -1;
+  const range = back >= 0 && isUnit(back) ? back : upper(tokens[next]) === 'TO' && isUnit(next + 1) ? i : null;
+  const first = range ?? i;
+  if (tokens[first - 1]?.type === 'string' && upper(tokens[first - 2]) === 'INTERVAL') return true;
+  return range !== null && (isPunct(tokens[first - 1], ')') || (upper(tokens[first - 1]) === 'INTERVAL' && !isPunct(tokens[first - 2], '.')));
+};
+
+/** i 번째 토큰이 함수의 키워드 인수인지 (이름 하나만 쓴 인수) */
+const isOracleKeywordArgument = (tokens: SqlToken[], i: number): boolean => {
+  const name = upper(tokens[i]);
+  if (!ORACLE_ARGUMENT_WORDS.has(name)) return false;
+  if (!isPunct(tokens[i + 1], ',') && !isPunct(tokens[i + 1], ')')) return false;
+  if (!isPunct(tokens[i - 1], ',') && !isPunct(tokens[i - 1], '(')) return false;
+  let arg = 0;
+  let depth = 0;
+  for (let k = i - 1; k >= 0; k--) {
+    if (isPunct(tokens[k], ')')) depth++;
+    else if (isPunct(tokens[k], '(')) {
+      if (depth-- > 0) continue;
+      return !isPunct(tokens[k - 2], '.') && !!ORACLE_KEYWORD_ARGS.get(upper(tokens[k - 1]))?.some(([n, names]) => n === arg && names.has(name));
+    } else if (depth === 0 && isPunct(tokens[k], ',')) arg++;
+    else if (isPunct(tokens[k], ';')) return false;
+  }
+  return false;
+};
+
+/** i 번째 토큰이 절의 키워드인지: `KEEP (DENSE_RANK ...)`, `IS [NOT] NAN`, `WITH [ARRAY] WRAPPER`, `FOR UPDATE WAIT 5` */
+const isOracleClauseWord = (tokens: SqlToken[], i: number): boolean => {
+  const before = upper(tokens[i - 1]);
+  switch (upper(tokens[i])) {
+    case 'KEEP':
+      return isPunct(tokens[i + 1], '(') && upper(tokens[i + 2]) === 'DENSE_RANK' && isPunct(tokens[i - 1], ')');
+    case 'NAN':
+    case 'INFINITE':
+      return before === 'IS' || (before === 'NOT' && upper(tokens[i - 2]) === 'IS');
+    case 'WRAPPER':
+      return ['WITH', 'WITHOUT', 'ARRAY', 'CONDITIONAL', 'UNCONDITIONAL'].includes(before);
+    case 'WAIT':
+      return tokens[i + 1]?.type === 'number' && before === 'UPDATE' && upper(tokens[i - 2]) === 'FOR';
+    default:
+      return false;
+  }
+};
+
+/**
+ * i 번째 토큰이 컬럼 이름이 아니라 Oracle 키워드인지: `EXTRACT(DAY FROM x)`, 구간의 단위, `XMLELEMENT(emp, ...)` 의 태그 이름,
+ * `VECTOR_DISTANCE(a, b, COSINE)` 같은 키워드 인수, `KEEP (DENSE_RANK ...)` 같은 절. Oracle 문장에서만 부른다
+ */
+export const isOracleDatepart = (tokens: SqlToken[], i: number): boolean => {
+  if (tokens[i]?.type !== 'word') return false;
+  const call = (fn: string, open: number) => isPunct(tokens[open], '(') && upper(tokens[open - 1]) === fn && !isPunct(tokens[open - 2], '.');
+  if (call('EXTRACT', i - 1) && upper(tokens[i + 1]) === 'FROM' && ORACLE_EXTRACT_UNITS.has(upper(tokens[i]))) return true;
+  if ((isPunct(tokens[i + 1], ',') || isPunct(tokens[i + 1], ')')) && (call('XMLELEMENT', i - 1) || (upper(tokens[i - 1]) === 'NAME' && call('XMLELEMENT', i - 2)))) return true;
+  return isOracleIntervalUnit(tokens, i) || isOracleKeywordArgument(tokens, i) || isOracleClauseWord(tokens, i);
+};
+
+/** i 번째 토큰이 그 DB 의 날짜 부분(컬럼이 아닌 키워드)인지. 따로 보지 않는 DB 는 언제나 false */
 export const isDatepart = (tokens: SqlToken[], i: number, opts: SplitOptions): boolean =>
-  opts.tsql ? isMssqlDatepart(tokens, i) : opts.mysql ? isMysqlDatepart(tokens, i) : false;
+  opts.tsql ? isMssqlDatepart(tokens, i) : opts.mysql ? isMysqlDatepart(tokens, i) : opts.plsql ? isOracleDatepart(tokens, i) : false;

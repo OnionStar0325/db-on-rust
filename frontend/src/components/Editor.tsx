@@ -749,7 +749,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
         const table = onOpenTableRef.current ? tableRefAt(text, rel) : null;
         if (table) return { uri: model.uri, range: rangeOf(model, base, table.start, table.end) };
         const routine = onOpenRoutineRef.current ? routineRefAt(text, rel, routineExcludeFor(editorKind())) : null;
-        if (routine) return { uri: model.uri, range: rangeOf(model, base, routine.start, routine.end) };
+        if (routine && !isDatepartAt(text, routine.start, splitOptionsFor(editorKind()))) return { uri: model.uri, range: rangeOf(model, base, routine.start, routine.end) };
         return null;
       },
     });
@@ -772,7 +772,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
       }
       const openRoutine = onOpenRoutineRef.current;
       const routine = openRoutine ? routineRefAt(text, rel, routineExcludeFor(editorKind())) : null;
-      if (openRoutine && routine) openRoutine(ref(routine.parts));
+      if (openRoutine && routine && !isDatepartAt(text, routine.start, splitOptionsFor(editorKind()))) openRoutine(ref(routine.parts));
     });
 
     // 마우스 hover: 별칭일 때만 (Ctrl+Q 정의 보기는 Quick View 창)

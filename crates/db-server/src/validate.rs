@@ -22,6 +22,8 @@ use std::ops::ControlFlow;
 
 use db_core::DatabaseKind;
 
+use crate::oracle_syntax;
+
 /// 테이블명(소문자) → 컬럼명 목록(소문자)
 pub type Schema = HashMap<String, HashSet<String>>;
 
@@ -89,6 +91,9 @@ pub fn validate_full(sql: &str, kind: DatabaseKind, schema: Option<&Schema>, nam
     }
     // MySQL 은 파서가 모르는 날짜 단위(`YEAR_MONTH` 등)를 더한 방언으로 검사한다
     let dialect = if kind == DatabaseKind::Mysql { Box::new(MySqlWithUnits(MySqlDialect {})) } else { dialect_for(kind) };
+    // Oracle: q 따옴표와 `/` 줄을 파서가 아는 모양으로 바꾼다 (줄/칸 위치는 그대로)
+    let prepared = if kind == DatabaseKind::Oracle { oracle_syntax::prepare(sql) } else { None };
+    let sql = prepared.as_deref().unwrap_or(sql);
     // SQL 파서가 모르는 시퀀스 DDL 은 공백으로 지우고 나머지 문장만 검사한다 (줄/칸 위치는 그대로)
     let masked = mask_sequence_ddl(sql, dialect.as_ref());
     let sql = masked.as_deref().unwrap_or(sql);
@@ -122,13 +127,25 @@ pub fn validate_full(sql: &str, kind: DatabaseKind, schema: Option<&Schema>, nam
 }
 
 fn parse_and_check(sql: &str, dialect: &dyn Dialect, kind: DatabaseKind, schema: Option<&Schema>, names: Option<&Names>, checks: Checks) -> Vec<Marker> {
-    match Parser::parse_sql(dialect, sql) {
+    // Oracle 고유 문법은 토큰을 파서가 받는 모양으로 바꿔 읽는다
+    let mut oracle_words = HashSet::new();
+    let parsed = if kind == DatabaseKind::Oracle {
+        Tokenizer::new(dialect, sql).tokenize_with_location().map_err(ParserError::from).and_then(|tokens| {
+            let r = oracle_syntax::rewrite(tokens);
+            oracle_words = r.words;
+            let dialect = if r.versioned { &oracle_syntax::OracleVersioned } else { dialect };
+            Parser::new(dialect).with_tokens_with_locations(r.tokens).parse_statements()
+        })
+    } else {
+        Parser::parse_sql(dialect, sql)
+    };
+    match parsed {
         Ok(statements) => {
             // GenericDialect 는 ClickHouse 의 `LIMIT n BY expr` 를 받아 `FROM t conect BY x` 같은 오타도 통과시킨다.
             // Oracle 에는 이 문법이 없으므로 구문 오류로 본다
             if kind == DatabaseKind::Oracle {
                 if let Some(err) = limit_by_error(sql, dialect, &statements) {
-                    return syntax_markers(sql, dialect, &err, schema);
+                    return syntax_markers(sql, dialect, &err, schema, &oracle_words);
                 }
             }
             let mut markers = match schema {
@@ -140,7 +157,7 @@ fn parse_and_check(sql: &str, dialect: &dyn Dialect, kind: DatabaseKind, schema:
             }
             markers
         }
-        Err(err) => syntax_markers(sql, dialect, &err.to_string(), schema),
+        Err(err) => syntax_markers(sql, dialect, &err.to_string(), schema, &oracle_words),
     }
 }
 
@@ -736,9 +753,10 @@ fn syntax_markers(
     dialect: &dyn Dialect,
     err_msg: &str,
     schema: Option<&Schema>,
+    known_words: &HashSet<String>,
 ) -> Vec<Marker> {
     // 1) 키워드 오타 우선 탐지
-    let typos = keyword_typos(sql, dialect, schema);
+    let typos = keyword_typos(sql, dialect, schema, known_words);
     if !typos.is_empty() {
         return typos;
     }
@@ -804,7 +822,8 @@ fn word_range_at(sql: &str, line: u64, col: u64) -> (u64, u64) {
     (start as u64 + 1, end as u64 + 1)
 }
 
-fn keyword_typos(sql: &str, dialect: &dyn Dialect, schema: Option<&Schema>) -> Vec<Marker> {
+/// known_words: 문법으로 인정한 단어 (소문자). 오타로 보지 않는다
+fn keyword_typos(sql: &str, dialect: &dyn Dialect, schema: Option<&Schema>, known_words: &HashSet<String>) -> Vec<Marker> {
     let Ok(tokens) = Tokenizer::new(dialect, sql).tokenize_with_location() else {
         return vec![];
     };
@@ -843,7 +862,7 @@ fn keyword_typos(sql: &str, dialect: &dyn Dialect, schema: Option<&Schema>) -> V
                 let lower = w.value.to_lowercase();
                 // NULLS, ROWS 처럼 sqlparser 가 아는 SQL 키워드는 오타가 아니다
                 let is_sql_keyword = ALL_KEYWORDS.binary_search(&upper.as_str()).is_ok();
-                if !KEYWORDS.contains(&upper.as_str()) && !is_sql_keyword && !known.contains(&lower) {
+                if !KEYWORDS.contains(&upper.as_str()) && !is_sql_keyword && !known.contains(&lower) && !known_words.contains(&lower) {
                     let max_dist = if w.value.len() <= 4 { 1 } else { 2 };
                     let best = KEYWORDS
                         .iter()
@@ -958,6 +977,23 @@ fn datepart(f: &sqlparser::ast::Function, dateparts: Dateparts) -> Option<&Ident
     known.then_some(part)
 }
 
+/// Oracle `VALUE(e)`, `REF(e)` 의 하나뿐인 인수
+fn row_argument(f: &sqlparser::ast::Function) -> Option<&Ident> {
+    use sqlparser::ast::{FunctionArg, FunctionArgExpr, FunctionArguments};
+    let [name] = f.name.0.as_slice() else { return None };
+    let name = &name.as_ident()?.value;
+    let FunctionArguments::List(list) = &f.args else { return None };
+    match list.args.as_slice() {
+        [FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::Identifier(id)))] if name.eq_ignore_ascii_case("value") || name.eq_ignore_ascii_case("ref") => Some(id),
+        _ => None,
+    }
+}
+
+/// `[schema.]t@link[.domain]` 의 t (DB 링크를 붙인 이름이 아니면 None)
+fn db_link(name: &ObjectName) -> Option<&str> {
+    name.0.iter().filter_map(|p| p.as_ident()).filter(|i| i.quote_style.is_none()).find_map(|i| i.value.split_once('@')).map(|(table, _)| table)
+}
+
 /// 식 안의 식별자 위치를 모은다 (테이블 힌트 안의 이름은 컬럼이 아니다)
 struct HintIdents<'a>(&'a mut HashSet<(u64, u64)>);
 
@@ -1001,6 +1037,12 @@ struct Frame {
 }
 
 struct Collector {
+    /// 검사하는 DB
+    kind: Option<DatabaseKind>,
+    /// Oracle `VALUE(e)`, `REF(e)` 의 e 위치: 컬럼이 아니라 테이블 별칭일 수 있다
+    row_idents: HashSet<(u64, u64)>,
+    /// Oracle `e.x.extract('/a').getStringVal()`: 파서가 e 하나만 식별자로 읽는다. e 의 위치 -> 컬럼 x
+    method_columns: HashMap<(u64, u64), Ident>,
     /// 테이블 힌트(`WITH (NOLOCK, INDEX(ix))`) 안 식별자의 위치: 컬럼 검사에서 뺀다
     hint_idents: HashSet<(u64, u64)>,
     /// 검사하는 DB 의 날짜 부분 표
@@ -1114,6 +1156,9 @@ fn alias_allowed(kind: DatabaseKind, clause: Clause, bare: bool, nested: bool) -
 impl Default for Collector {
     fn default() -> Self {
         Collector {
+            kind: None,
+            row_idents: HashSet::new(),
+            method_columns: HashMap::new(),
             hint_idents: HashSet::new(),
             dateparts: &[],
             datepart_idents: HashSet::new(),
@@ -1316,10 +1361,12 @@ impl Visitor for Collector {
                 if let Some(id) = last_ident(name) {
                     let pos = Some(span_key(id));
                     let table = id.value.to_lowercase();
+                    // `FROM emp@remote`: 별칭이 없으면 emp 로 부른다
+                    let link = if self.kind == Some(DatabaseKind::Oracle) { db_link(name) } else { None };
                     let key = alias
                         .as_ref()
                         .map(|a| a.name.value.to_lowercase())
-                        .unwrap_or_else(|| table.clone());
+                        .unwrap_or_else(|| link.map_or_else(|| table.clone(), str::to_lowercase));
                     // CTE 를 가리키는 이름(스키마 없이 쓴 이름)은 같은 이름의 실제 테이블이 있어도 CTE 다:
                     // CTE 의 컬럼은 정의(첫 SELECT 의 컬럼 이름)에서 정해지므로 검사하지 않는다
                     let cte = name.0.len() == 1 && self.ctes.contains(&table);
@@ -1370,7 +1417,12 @@ impl Visitor for Collector {
     fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
         match expr {
             // `(e.addr).city` (PostgreSQL 복합 타입 필드), `a['k'].b`: `.` 뒤의 이름은 컬럼이 아니라 필드다
-            Expr::CompoundFieldAccess { access_chain, .. } => {
+            Expr::CompoundFieldAccess { access_chain, root } => {
+                if let (Some(DatabaseKind::Oracle), Expr::Identifier(id), Some(sqlparser::ast::AccessExpr::Dot(Expr::Identifier(column)))) =
+                    (self.kind, root.as_ref(), access_chain.first())
+                {
+                    self.method_columns.insert(span_key(id), column.clone());
+                }
                 for a in access_chain {
                     if let sqlparser::ast::AccessExpr::Dot(e) = a {
                         match e {
@@ -1390,6 +1442,9 @@ impl Visitor for Collector {
             Expr::Function(f) => {
                 if let Some(id) = datepart(f, self.dateparts) {
                     self.datepart_idents.insert(span_key(id));
+                }
+                if self.kind == Some(DatabaseKind::Oracle) {
+                    self.row_idents.extend(row_argument(f).map(span_key));
                 }
             }
             Expr::Identifier(id) => self.idents.push((vec![id.clone()], self.current(Some(span_key(id))))),
@@ -1689,20 +1744,22 @@ fn check_schema(statements: &[Statement], schema: &Schema, names: &Names, kind: 
 
     for stmt in statements {
         // DDL 은 새 테이블/컬럼을 만들 수 있으므로 검증 대상에서 제외
-        if !matches!(
-            stmt,
-            Statement::Query(_) | Statement::Insert(_) | Statement::Update { .. } | Statement::Delete(_)
-        ) {
+        let dml = matches!(stmt, Statement::Query(_) | Statement::Insert(_) | Statement::Update { .. } | Statement::Delete(_));
+        if !(dml || (kind == DatabaseKind::Oracle && matches!(stmt, Statement::Merge { .. }))) {
             continue;
         }
 
-        let mut c = Collector { dateparts: dateparts_for(kind), ..Collector::default() };
+        let mut c = Collector { kind: Some(kind), dateparts: dateparts_for(kind), ..Collector::default() };
         let _ = stmt.visit(&mut c);
 
         // 1) 존재하지 않는 테이블
         for name in &c.tables {
             let Some(id) = last_ident(name) else { continue };
             let lower = id.value.to_lowercase();
+            // DB 링크의 테이블 (`emp@remote`): 다른 DB 라 있는지 알 수 없다
+            if kind == DatabaseKind::Oracle && db_link(name).is_some() {
+                continue;
+            }
             if c.ctes.contains(&lower) || c.function_names.contains(&span_key(id)) {
                 continue;
             }
@@ -1738,6 +1795,13 @@ fn check_schema(statements: &[Statement], schema: &Schema, names: &Names, kind: 
         // 3) 존재하지 않는 컬럼: 식별자가 나온 쿼리의 범위부터 바깥 쪽으로 찾는다
         for (ids, frame) in &c.idents {
             let chain = c.chain(*frame);
+            let in_scope = |name: &str| chain.iter().any(|&f| c.frames[f].scope.iter().any(|(k, _)| k == name));
+            // 메서드를 부른 `별칭.컬럼` 은 두 부분 이름으로 검사한다
+            let method = match ids.as_slice() {
+                [id] if in_scope(&id.value.to_lowercase()) => c.method_columns.get(&span_key(id)).map(|column| vec![id.clone(), column.clone()]),
+                _ => None,
+            };
+            let ids = method.as_ref().unwrap_or(ids);
             let unresolved = chain.iter().any(|&f| c.frames[f].unresolved);
             let opaque = chain.iter().any(|&f| c.frames[f].opaque);
             let known_scope: Vec<&(String, Option<String>)> =
@@ -1758,7 +1822,9 @@ fn check_schema(statements: &[Statement], schema: &Schema, names: &Names, kind: 
                 || (kind == DatabaseKind::Oracle
                     && (ORACLE_PSEUDO_COLUMNS.contains(&lname.as_str())
                         || (ids.len() == 1
-                            && (ORACLE_HIERARCHY_IDENTS.contains(&lname.as_str()) || ORACLE_BUILTIN_IDENTS.contains(&lname.as_str())))))
+                            && (ORACLE_HIERARCHY_IDENTS.contains(&lname.as_str())
+                                || ORACLE_BUILTIN_IDENTS.contains(&lname.as_str())
+                                || (c.row_idents.contains(&span_key(last)) && in_scope(&lname))))))
             {
                 continue;
             }
