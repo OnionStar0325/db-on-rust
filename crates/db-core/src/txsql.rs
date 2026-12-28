@@ -45,6 +45,28 @@ pub fn is_read_only_sql(sql: &str) -> bool {
     reads && !writes
 }
 
+/// 첫 키워드가 SELECT 나 WITH 인 조회문인지
+pub fn is_query_sql(sql: &str) -> bool {
+    matches!(words(body(sql)).first().map(String::as_str), Some("select" | "with"))
+}
+
+/// Oracle: 취소하면 세이브포인트로 되돌려야 하는 문장인지 (행이나 잠금을 바꾸는 문장과 PL/SQL).
+/// DDL 은 스스로 커밋하고, `SET TRANSACTION` 은 트랜잭션의 첫 문장이어야 해서 세이브포인트를 앞에 둘 수 없다
+pub fn oracle_undoable(sql: &str) -> bool {
+    matches!(
+        words(body(sql)).first().map(String::as_str),
+        Some("insert" | "update" | "delete" | "merge" | "begin" | "declare" | "call" | "lock")
+    ) || is_oracle_locking_select(sql)
+}
+
+/// Oracle: 스스로 커밋할 수 있어 취소해도 되돌리지 못할 수 있는 문장인지 (DDL, PL/SQL)
+pub fn oracle_can_commit_itself(sql: &str) -> bool {
+    !matches!(
+        words(body(sql)).first().map(String::as_str),
+        None | Some("select" | "with" | "insert" | "update" | "delete" | "merge" | "explain" | "lock" | "savepoint" | "set" | "rollback")
+    )
+}
+
 /// Oracle 의 `SELECT ... FOR UPDATE` 인지. 문자열(q 따옴표 포함), 따옴표 이름, 주석 안의 글자는 보지 않는다
 pub fn is_oracle_locking_select(sql: &str) -> bool {
     locking_tail(sql).is_some()
@@ -233,6 +255,24 @@ mod tests {
             "SELECT $a$ unclosed for update",
         ] {
             assert!(!is_postgres_locking_select(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn oracle_statements_and_cancel() {
+        // (문장, 되돌릴 수 있는지, 스스로 커밋할 수 있는지)
+        for (sql, undoable, commits) in [
+            ("/* x */ update t set a = 1", true, false),
+            ("MERGE INTO t USING d ON (1 = 1) WHEN MATCHED THEN DELETE", true, false),
+            ("SELECT * FROM t FOR UPDATE", true, false),
+            ("LOCK TABLE t IN EXCLUSIVE MODE", true, false),
+            ("SELECT 'for update' FROM t", false, false),
+            ("BEGIN p; END;", true, true),
+            ("CALL p()", true, true),
+            ("CREATE TABLE t (a NUMBER)", false, true),
+            ("SET TRANSACTION READ ONLY", false, false),
+        ] {
+            assert_eq!((oracle_undoable(sql), oracle_can_commit_itself(sql)), (undoable, commits), "{sql}");
         }
     }
 

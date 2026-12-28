@@ -404,7 +404,7 @@ impl DbDriver for OracleDriver {
     async fn connect(&self, connection_url: &str) -> Result<Box<dyn DbConnection>, DbError> {
         let conn = native::open(connection_url).await?;
         let breaker = native::breaker_of(&conn)?;
-        Ok(Box::new(native::NativeOracleConnection { conn, auto_commit: true, breaker }))
+        Ok(Box::new(native::NativeOracleConnection { conn, auto_commit: true, in_transaction: false, breaker }))
     }
 
     #[cfg(not(feature = "oracle"))]
@@ -432,12 +432,13 @@ mod native {
     use crate::util::text_or_json;
     use async_trait::async_trait;
     use db_core::{
-        BoundValue, BufferedCursor, CancelHandle, ColumnMeta, ColumnType, DataValue, DbConnection, DbError, QueryResult, RowCursor,
+        AbandonedStatement, BoundValue, BufferedCursor, CancelHandle, ColumnMeta, ColumnType, DataValue, DbConnection, DbError, QueryResult, RowCursor,
         PackageMeta, RoutineMeta, RoutineParam, RowData, SchemaProvider, SequenceMeta, SynonymMeta, TableMeta,
     };
     use std::collections::HashMap;
     use oracle::sql_type::OracleType;
     use oracle::Connection;
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
     use std::time::Instant;
     use tokio::task;
@@ -500,9 +501,15 @@ mod native {
     /// - conn: 실행은 읽기 잠금(&Connection)으로, autocommit 변경만 쓰기 잠금으로 쓴다.
     ///   그래서 문장이 실행되는 동안에도 다른 스레드가 읽기 잠금으로 break_execution(취소)을 부를 수 있다
     ///   (oracle::Connection 은 Sync 이고 dpiConn_breakExecution 은 실행 중인 다른 스레드에 쓰도록 만들어졌다)
+    /// - ending: 문장이 끝나 커밋하거나 되돌리는 중이다. 이때 취소(break)를 보내면 그 커밋이나 롤백이 멈춘다
+    /// - committing: 취소되지 않은 것을 확인하고 커밋을 보냈다
+    /// - all_rolled_back: 취소한 문장이 스스로 트랜잭션을 끝내서 남은 변경을 모두 롤백했다
     pub struct OracleShared {
         exec: Mutex<()>,
         conn: RwLock<Connection>,
+        ending: AtomicBool,
+        committing: AtomicBool,
+        all_rolled_back: AtomicBool,
     }
     pub type SharedConn = Arc<OracleShared>;
 
@@ -541,12 +548,14 @@ mod native {
 
     fn lock(conn: &SharedConn) -> Result<ConnGuard<'_>, DbError> {
         let exec = conn.exec.lock().map_err(|e| DbError::Other(e.to_string()))?;
+        conn.ending.store(false, SeqCst);
         let c = conn.conn.read().map_err(|e| DbError::Other(e.to_string()))?;
         Ok(ConnGuard { _exec: exec, conn: c })
     }
 
     fn lock_mut(conn: &SharedConn) -> Result<ConnGuardMut<'_>, DbError> {
         let exec = conn.exec.lock().map_err(|e| DbError::Other(e.to_string()))?;
+        conn.ending.store(false, SeqCst);
         let c = conn.conn.write().map_err(|e| DbError::Other(e.to_string()))?;
         Ok(ConnGuardMut { _exec: exec, conn: c })
     }
@@ -559,7 +568,14 @@ mod native {
                 .map_err(|e| DbError::ConnectionError(format!("Oracle connection failed: {e}")))?;
             // 콘솔은 Auto-Commit 이 기본 (명시적 트랜잭션은 begin_transaction 에서 해제)
             conn.set_autocommit(true);
-            Ok::<_, DbError>(Arc::new(OracleShared { exec: Mutex::new(()), conn: RwLock::new(conn) }))
+            let flag = || AtomicBool::new(false);
+            Ok::<_, DbError>(Arc::new(OracleShared {
+                exec: Mutex::new(()),
+                conn: RwLock::new(conn),
+                ending: flag(),
+                committing: flag(),
+                all_rolled_back: flag(),
+            }))
         })
         .await
         .map_err(|e| DbError::ConnectionError(e.to_string()))?
@@ -641,6 +657,8 @@ mod native {
         pub conn: SharedConn,
         /// 세션의 기본 커밋 모드. commit/rollback 뒤 이 값으로 되돌린다 (false = 수동 커밋 모드)
         pub auto_commit: bool,
+        /// begin_transaction 으로 연 트랜잭션 안인지
+        pub in_transaction: bool,
         /// 실행 중인 문장을 멈추는 데 쓰는 같은 세션의 복제본 (실행 중에는 conn 이 잠겨 있으므로 따로 둔다)
         pub breaker: Arc<OracleCancel>,
     }
@@ -659,10 +677,17 @@ mod native {
             let shared = Arc::clone(&self.0);
             task::spawn_blocking(move || {
                 let c = shared.conn.read().map_err(|e| DbError::Other(e.to_string()))?;
+                if shared.ending.load(SeqCst) {
+                    return Ok(());
+                }
                 c.break_execution().map_err(|e| DbError::QueryError(format!("cancel request failed: {e}")))
             })
             .await
             .map_err(|e| DbError::QueryError(e.to_string()))?
+        }
+
+        fn is_committing(&self) -> bool {
+            self.0.committing.load(SeqCst)
         }
     }
 
@@ -706,7 +731,7 @@ mod native {
 
     /// 잠금을 짧게 나눠 기다리며 실행한다. 서버가 잠금을 기다리는 동안에는 취소(break)를 알아차리지 못할 수 있어서,
     /// 한 번에 기다리면 취소한 뒤에도 먼저 잠근 행이 남는다. 다시 기다리기 전에 그때까지 잠근 행을 푼다
-    fn run_waiting_in_steps(conn: &Connection, sql: &str) -> Result<QueryResult, DbError> {
+    fn run_waiting_in_steps(conn: &Connection, sql: &str, token: &CancellationToken) -> Result<QueryResult, DbError> {
         let sql = normalize_oracle_sql(sql);
         let Some((head, limit)) = db_core::oracle_lock_wait(&sql) else { return run_query(conn, &sql) };
         let start = Instant::now();
@@ -718,7 +743,7 @@ mod native {
             left = left.map(|s| s - step);
             match result {
                 // 기다리는 시간이 지났다: ORA-30006, 최근 버전은 NOWAIT 와 같은 ORA-00054
-                Err(e) if left != Some(0) && ["ORA-30006", "ORA-00054"].iter().any(|c| e.to_string().contains(c)) => conn.rollback().map_err(qerr)?,
+                Err(e) if left != Some(0) && !token.is_cancelled() && ["ORA-30006", "ORA-00054"].iter().any(|c| e.to_string().contains(c)) => conn.rollback().map_err(qerr)?,
                 Ok(mut r) => {
                     r.execution_time_ms = start.elapsed().as_millis() as u64;
                     return Ok(r);
@@ -728,34 +753,101 @@ mod native {
         }
     }
 
-    /// 자동 커밋에서 실행하는 `SELECT ... FOR UPDATE`: 행을 모두 읽은 뒤 커밋한다. 해당하지 않는 문장이나 수동 커밋이면 None.
+    /// 롤백한다. 먼저 보낸 취소(break)가 롤백을 멈출 수 있으므로(ORA-01013) 몇 번 더 시도한다
+    fn end_with(run: impl Fn() -> oracle::Result<()>) -> oracle::Result<()> {
+        let mut result = run();
+        for _ in 0..5 {
+            match &result {
+                Err(e) if e.to_string().contains("ORA-01013") => result = run(),
+                _ => break,
+            }
+        }
+        result
+    }
+
+    /// 수동 커밋에서 취소한 문장만 되돌릴 자리
+    const CANCEL_SAVEPOINT: &str = "dbtool_cancel";
+
+    fn set_cancel_savepoint(conn: &Connection) -> Result<(), DbError> {
+        conn.execute(&format!("SAVEPOINT {CANCEL_SAVEPOINT}"), &[]).map(|_| ()).map_err(qerr)
+    }
+
+    /// 수동 커밋에서 취소한 문장의 변경과 잠금만 되돌리고, 알릴 오류를 돌려준다.
+    /// ORA-01013 으로 끝난 문장도 서버에서는 끝까지 실행되어 변경이 트랜잭션에 남아 있을 수 있다
+    fn undo_cancelled(shared: &OracleShared, conn: &Connection) -> DbError {
+        shared.ending.store(true, SeqCst);
+        match end_with(|| conn.execute(&format!("ROLLBACK TO SAVEPOINT {CANCEL_SAVEPOINT}"), &[]).map(|_| ())) {
+            Ok(()) => DbError::Cancelled,
+            // 세이브포인트가 없다: 문장이 스스로 커밋하거나 롤백했으므로 지금 남은 변경은 그 뒤에 그 문장이 한 것이다
+            Err(e) if e.to_string().contains("ORA-01086") => {
+                let _ = end_with(|| conn.rollback());
+                shared.all_rolled_back.store(true, SeqCst);
+                DbError::CancelledWithNote("The statement had already ended the transaction itself; what it changed after that was rolled back".into())
+            }
+            Err(e) => DbError::CancelledWithNote(format!("Its changes could not be undone ({e}): roll back the transaction")),
+        }
+    }
+
+    /// 데이터나 잠금을 바꾸는 문장을 실행하고 끝맺는다. 취소한 문장은 나중에라도 반영되지 않는다.
     ///
-    /// 자동 커밋은 실행과 함께 커밋하는데, FOR UPDATE 의 커서는 커밋하면 더 읽을 수 없다 (ORA-01002).
-    /// 다음 페이지를 기다리는 동안 잠금을 쥐고 있을 수도 없으므로 한 번에 읽는다. 오류나 취소로 끝나면 롤백한다.
-    /// 이 연결의 다른 문장은 끝날 때까지 실행되지 않는다 (exec 잠금을 계속 쥔다)
-    fn run_locking_select(shared: &SharedConn, sql: &str) -> Result<Option<QueryResult>, DbError> {
-        if !db_core::is_oracle_locking_select(sql) {
-            return Ok(None);
-        }
+    /// 서버는 다른 세션의 잠금을 기다리는 동안 취소(break)를 알아차리지 못하고, 잠금이 풀리면 문장을 끝까지 실행한다.
+    /// 그래서 실행과 커밋을 나누고(실행과 함께 커밋하는 OCI 자동 커밋을 쓰지 않는다), 끝난 뒤 취소됐는지 보고 정한다.
+    /// - 자동 커밋: 취소되지 않았으면 커밋, 취소됐거나 실패했으면 롤백
+    /// - 수동 커밋: 취소됐으면 세이브포인트로 그 문장만 되돌린다. 그 전의 변경은 남는다
+    ///
+    /// 부른 쪽이 기다리기를 그만둔 뒤에도 이 스레드가 연결을 쥐고 끝까지 처리한다 (exec 잠금을 계속 쥔다)
+    fn run_and_end<T>(shared: &SharedConn, sql: &str, token: &CancellationToken, work: impl FnOnce(&Connection) -> Result<T, DbError>) -> Result<T, DbError> {
         let mut guard = lock_mut(shared)?;
-        if !guard.autocommit() {
-            return Ok(None);
+        if token.is_cancelled() {
+            return Err(DbError::Cancelled);
         }
+        let auto = guard.autocommit();
         guard.set_autocommit(false);
         // 실행하는 동안은 읽기 잠금만 쥐어 취소(break)를 받을 수 있게 한다
         let ConnGuardMut { _exec: exec, conn } = guard;
         drop(conn);
         let conn = shared.conn.read().map_err(|e| DbError::Other(e.to_string()))?;
-        let result = run_waiting_in_steps(&conn, sql);
-        // 늦게 닿은 취소가 커밋이나 롤백을 멈출 수 있으므로 다시 롤백한다
-        let ended = if result.is_ok() { conn.commit() } else { conn.rollback() };
-        let ended = ended.or_else(|_| conn.rollback()).or_else(|_| conn.rollback());
+        if !auto {
+            let undoable = db_core::oracle_undoable(sql);
+            if undoable {
+                set_cancel_savepoint(&conn)?;
+            }
+            let result = work(&conn);
+            return if undoable && token.is_cancelled() { Err(undo_cancelled(shared, &conn)) } else { result };
+        }
+        let result = work(&conn);
+        shared.ending.store(true, SeqCst);
+        // 순서가 중요하다: 표시를 먼저 하고 취소를 확인해야, 취소를 기다리는 쪽이 "커밋 전"이라고 보면 여기서도 반드시 취소를 본다
+        shared.committing.store(true, SeqCst);
+        let result = match result {
+            Ok(v) if !token.is_cancelled() => conn.commit().map(|_| v).map_err(|e| match conn.rollback() {
+                // 서버가 답했으므로 커밋되지 않은 것이 확실하다 (지연된 제약 조건 위반 등)
+                Ok(()) => qerr(e),
+                Err(_) => DbError::CommitUnknown(e.to_string()),
+            }),
+            other => {
+                shared.committing.store(false, SeqCst);
+                let _ = end_with(|| conn.rollback());
+                Err(other.err().unwrap_or(DbError::Cancelled))
+            }
+        };
+        shared.committing.store(false, SeqCst);
         drop(conn);
         shared.conn.write().map_err(|e| DbError::Other(e.to_string()))?.set_autocommit(true);
         drop(exec);
-        let result = result?;
-        ended.map_err(qerr)?;
-        Ok(Some(result))
+        result
+    }
+
+    /// 결과를 한 번에 읽는 실행. 조회는 그대로 실행하고, 데이터나 잠금을 바꾸는 문장은 `run_and_end` 로 끝맺는다.
+    ///
+    /// 자동 커밋의 `SELECT ... FOR UPDATE` 도 행을 모두 읽은 뒤 커밋한다: 그 커서는 커밋하면 더 읽을 수 없고(ORA-01002),
+    /// 다음 페이지를 기다리는 동안 잠금을 쥐고 있을 수도 없다
+    fn run_whole(shared: &SharedConn, sql: &str, token: &CancellationToken) -> Result<QueryResult, DbError> {
+        let locking = db_core::is_oracle_locking_select(sql);
+        if db_core::is_query_sql(sql) && !locking {
+            return run_query(&*lock(shared)?, sql);
+        }
+        run_and_end(shared, sql, token, |conn| if locking { run_waiting_in_steps(conn, sql, token) } else { run_query(conn, sql) })
     }
 
     struct FetchCmd {
@@ -768,18 +860,12 @@ mod native {
     pub struct OracleCursor {
         columns: Vec<ColumnMeta>,
         tx: std::sync::mpsc::Sender<FetchCmd>,
-        /// 조회가 아닌 문장의 반영 행 수
-        affected: Option<u64>,
     }
 
     #[async_trait]
     impl RowCursor for OracleCursor {
         fn columns(&self) -> &[ColumnMeta] {
             &self.columns
-        }
-
-        fn affected_rows(&self) -> Option<u64> {
-            self.affected
         }
 
         async fn fetch(&mut self, n: usize) -> Result<(Vec<RowData>, bool), DbError> {
@@ -797,21 +883,26 @@ mod native {
             Some(self.breaker.clone())
         }
 
+        fn abandoned_statement(&self) -> AbandonedStatement {
+            // 문장을 실행하는 스레드는 끝맺을 때까지 exec 잠금을 쥔다
+            if matches!(self.conn.exec.try_lock(), Err(std::sync::TryLockError::WouldBlock)) {
+                AbandonedStatement::Running
+            } else if self.conn.all_rolled_back.swap(false, SeqCst) {
+                AbandonedStatement::AllRolledBack
+            } else {
+                AbandonedStatement::Undone
+            }
+        }
+
         async fn execute_query(
             &mut self,
             sql: &str,
             _params: &[BoundValue],
-            _cancel_token: CancellationToken,
+            cancel_token: CancellationToken,
         ) -> Result<QueryResult, DbError> {
             let sql = sql.to_string();
             let conn = Arc::clone(&self.conn);
-            task::spawn_blocking(move || {
-                if let Some(result) = run_locking_select(&conn, &sql)? {
-                    return Ok(result);
-                }
-                let guard = lock(&conn)?;
-                run_query(&guard, &sql)
-            })
+            task::spawn_blocking(move || run_whole(&conn, &sql, &cancel_token))
                 .await
                 .map_err(|e| DbError::QueryError(e.to_string()))?
         }
@@ -820,18 +911,16 @@ mod native {
             &mut self,
             sql: &str,
             _params: &[BoundValue],
-            _cancel_token: CancellationToken,
+            cancel_token: CancellationToken,
         ) -> Result<Box<dyn RowCursor>, DbError> {
             let sql = normalize_oracle_sql(sql);
-            let conn = Arc::clone(&self.conn);
-            if db_core::is_oracle_locking_select(&sql) {
-                let (conn, sql) = (Arc::clone(&conn), sql.clone());
-                let read = task::spawn_blocking(move || run_locking_select(&conn, &sql)).await.map_err(|e| DbError::QueryError(e.to_string()))??;
-                if let Some(result) = read {
-                    return Ok(Box::new(BufferedCursor::from_result(result)));
-                }
+            // 잠금을 쥔 채로 나눠 읽는 것은 수동 커밋의 FOR UPDATE 뿐이다
+            let locking = db_core::is_oracle_locking_select(&sql);
+            if !db_core::is_query_sql(&sql) || locking && self.auto_commit {
+                return Ok(Box::new(BufferedCursor::from_result(self.execute_query(&sql, &[], cancel_token).await?)));
             }
-            let (init_tx, init_rx) = tokio::sync::oneshot::channel::<Result<(Vec<ColumnMeta>, Option<u64>), DbError>>();
+            let conn = Arc::clone(&self.conn);
+            let (init_tx, init_rx) = tokio::sync::oneshot::channel::<Result<Vec<ColumnMeta>, DbError>>();
             let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<FetchCmd>();
 
             std::thread::spawn(move || {
@@ -850,18 +939,20 @@ mod native {
                     }
                 };
 
-                // 조회가 아닌 문장은 즉시 실행하고 빈 커서를 돌려준다
-                if !stmt.is_query() {
-                    // 실행 후 반영 행 수를 함께 알린다
-                    let res = stmt.execute(&[]).and_then(|_| stmt.row_count()).map_err(qerr);
-                    let _ = init_tx.send(res.map(|n| (Vec::new(), Some(n))));
-                    while let Ok(cmd) = cmd_rx.recv() {
-                        let _ = cmd.reply.send(Ok((Vec::new(), true)));
+                // 취소하면 이 문장이 잡은 잠금만 푼다 (`run_and_end` 의 수동 커밋과 같다)
+                if locking {
+                    if let Err(e) = set_cancel_savepoint(&guard) {
+                        let _ = init_tx.send(Err(e));
+                        return;
                     }
+                }
+                let rs = stmt.query(&[]);
+                if locking && cancel_token.is_cancelled() {
+                    drop(rs);
+                    let _ = init_tx.send(Err(undo_cancelled(&conn, &guard)));
                     return;
                 }
-
-                let rs = match stmt.query(&[]) {
+                let rs = match rs {
                     Ok(rs) => rs,
                     Err(e) => {
                         let _ = init_tx.send(Err(qerr(e)));
@@ -869,7 +960,7 @@ mod native {
                     }
                 };
                 let columns: Vec<ColumnMeta> = rs.column_info().iter().map(column_meta).collect();
-                let _ = init_tx.send(Ok((columns, None)));
+                let _ = init_tx.send(Ok(columns));
 
                 let mut rs = rs;
                 // 한 행 미리 읽어 "더 있는지"를 정확히 알려 준다
@@ -912,34 +1003,47 @@ mod native {
                 }
             });
 
-            let (columns, affected) = init_rx
+            let columns = init_rx
                 .await
                 .map_err(|_| DbError::QueryError("cursor thread ended".to_string()))??;
-            Ok(Box::new(OracleCursor { columns, tx: cmd_tx, affected }))
+            Ok(Box::new(OracleCursor { columns, tx: cmd_tx }))
         }
 
         async fn execute_statement(
             &mut self,
             sql: &str,
             params: &[BoundValue],
-            _cancel_token: CancellationToken,
+            cancel_token: CancellationToken,
         ) -> Result<u64, DbError> {
             let sql = normalize_oracle_sql(sql);
             let conn = Arc::clone(&self.conn);
             let values: Vec<OraParam> = params.iter().map(|p| OraParam::from(&p.value)).collect();
+            // 열린 트랜잭션 안(그리드 적용 등)이면 끝맺음은 부른 쪽이 한다: 문장마다 세이브포인트를 두지 않는다
+            let in_transaction = !self.auto_commit || self.in_transaction;
             task::spawn_blocking(move || {
+                let work = |conn: &Connection| {
+                    // 바인드 변수 (:1, :2 ...): 문장 캐시로 같은 문장은 커서를 재사용한다
+                    let mut stmt = conn.statement(&sql).build().map_err(qerr)?;
+                    let refs: Vec<&dyn oracle::sql_type::ToSql> = values.iter().map(OraParam::as_sql).collect();
+                    stmt.execute(&refs).map_err(qerr)?;
+                    stmt.row_count().map_err(qerr)
+                };
+                if !in_transaction {
+                    return run_and_end(&conn, &sql, &cancel_token, work);
+                }
                 let guard = lock(&conn)?;
-                // 바인드 변수 (:1, :2 ...): 문장 캐시로 같은 문장은 커서를 재사용한다
-                let mut stmt = guard.statement(&sql).build().map_err(qerr)?;
-                let refs: Vec<&dyn oracle::sql_type::ToSql> = values.iter().map(OraParam::as_sql).collect();
-                stmt.execute(&refs).map_err(qerr)?;
-                stmt.row_count().map_err(qerr)
+                // 앞 문장을 기다리는 동안 취소된 문장은 시작하지 않는다
+                if cancel_token.is_cancelled() {
+                    return Err(DbError::Cancelled);
+                }
+                work(&guard)
             })
             .await
             .map_err(|e| DbError::QueryError(e.to_string()))?
         }
 
         async fn begin_transaction(&mut self) -> Result<(), DbError> {
+            self.in_transaction = true;
             let conn = Arc::clone(&self.conn);
             task::spawn_blocking(move || {
                 lock_mut(&conn)?.set_autocommit(false);
@@ -952,27 +1056,31 @@ mod native {
         async fn commit(&mut self) -> Result<(), DbError> {
             let conn = Arc::clone(&self.conn);
             let auto_commit = self.auto_commit;
-            task::spawn_blocking(move || {
+            let ended = task::spawn_blocking(move || {
                 let mut guard = lock_mut(&conn)?;
                 guard.commit().map_err(|e| DbError::TransactionError(e.to_string()))?;
                 guard.set_autocommit(auto_commit);
                 Ok(())
             })
             .await
-            .map_err(|e| DbError::TransactionError(e.to_string()))?
+            .map_err(|e| DbError::TransactionError(e.to_string()))?;
+            self.in_transaction &= ended.is_err();
+            ended
         }
 
         async fn rollback(&mut self) -> Result<(), DbError> {
             let conn = Arc::clone(&self.conn);
             let auto_commit = self.auto_commit;
-            task::spawn_blocking(move || {
+            let ended = task::spawn_blocking(move || {
                 let mut guard = lock_mut(&conn)?;
                 guard.rollback().map_err(|e| DbError::TransactionError(e.to_string()))?;
                 guard.set_autocommit(auto_commit);
                 Ok(())
             })
             .await
-            .map_err(|e| DbError::TransactionError(e.to_string()))?
+            .map_err(|e| DbError::TransactionError(e.to_string()))?;
+            self.in_transaction &= ended.is_err();
+            ended
         }
 
         async fn set_auto_commit(&mut self, on: bool) -> Result<(), DbError> {

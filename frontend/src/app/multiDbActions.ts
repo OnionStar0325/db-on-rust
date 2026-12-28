@@ -1,5 +1,5 @@
 import { multiSessionId } from '../tabs/tabs';
-import { newRunId, throwIfCancelled } from '../utils/runCancel';
+import { cancelledNotice, newRunId, throwIfCancelled, wasCancelled } from '../utils/runCancel';
 import type { ConnectionProfile, MultiDbResult, QueryResult } from '../types';
 import { dbTimeOf } from '../types';
 import { postJson } from '../utils/api';
@@ -89,12 +89,23 @@ export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPend
     };
     // 큰 정수를 반올림하지 않고 읽는다 (차이 보기에서 다른 값이 같아 보이지 않도록)
     const outcomesOf = async <T extends Outcome>(res: Response): Promise<T[]> => parseExecuteResponse<{ outcomes?: T[] }>(await res.text()).outcomes ?? [];
-    // 요청마다 실행 ID 를 붙인다 (취소하면 서버가 DB 쪽에서 문장을 멈춘다). 취소된 실행은 결과를 보여 주지 않는다
+    // 요청마다 실행 ID 를 붙인다 (취소하면 서버가 DB 쪽에서 문장을 멈춘다)
     const post = async (body: Record<string, unknown>) => {
       const timeout_secs = settings.exec.queryTimeoutSec > 0 ? settings.exec.queryTimeoutSec : undefined;
-      const res = await postJson('/api/query/execute', { ...body, run_id: newRunId(controller), timeout_secs, history: true }, controller.signal);
+      return postJson('/api/query/execute', { ...body, run_id: newRunId(controller), timeout_secs, history: true }, controller.signal);
+    };
+    /** 취소된 실행은 결과를 보여 주지 않고 끝낸다. "취소됨"과 사실이 다른 대상만 알린다 */
+    const endIfCancelled = (outcomes: Map<string, Outcome & { tx_reset?: boolean }>) => {
+      if (!wasCancelled(controller)) return;
+      const lines = targets.flatMap((c) => {
+        const notice = cancelledNotice(outcomes.get(c.id), !!tab?.multiTxPending[c.id]);
+        if (!notice) return [];
+        if (notice.kind === 'sessionLost') return [t('tx.sessionResetTarget', { name: c.name })];
+        const text = notice.kind === 'note' ? notice.text : t(manual ? 'run.finishedBeforeCancelTx' : 'run.finishedBeforeCancel', { n: notice.affected });
+        return [`${c.name}: ${text}`];
+      });
+      if (lines.length > 0) message.warning(lines.join('\n'));
       throwIfCancelled(controller);
-      return res;
     };
     const targetDto = (c: ConnectionProfile, sql: string) => ({
       id: c.id,
@@ -112,7 +123,7 @@ export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPend
             const res = await post({ targets: [targetDto(c, sql)], tx_session: multiSessionId(tabId, c.id) });
             const o = res.ok ? (await outcomesOf<Outcome & { tx_reset?: boolean }>(res))[0] : undefined;
             // 수동 커밋 세션의 연결 상태를 알 수 없어 서버가 세션을 닫았다 (커밋하지 않은 변경은 롤백됨)
-            if (o?.tx_reset) message.warning(t('tx.sessionResetTarget', { name: c.name }));
+            if (o?.tx_reset && !wasCancelled(controller)) message.warning(t('tx.sessionResetTarget', { name: c.name }));
             out.set(c.id, o ? { ...o, target_id: c.id } : fail(c.id, res.ok ? t('ds.errUnknown') : `HTTP ${res.status}`));
           }),
         );
@@ -120,6 +131,7 @@ export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPend
           [...out.values()].filter((o) => typeof o.tx_pending === 'boolean').map((o) => [o.target_id, !!o.tx_pending]),
         );
         if (Object.keys(pending).length > 0) setMultiPending(tabId, pending);
+        endIfCancelled(out);
         return out;
       }
       const res = await post({ targets: batch.map(({ c, sql }) => targetDto(c, sql)) });
@@ -127,6 +139,7 @@ export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPend
       for (const { c } of batch) {
         out.set(c.id, outcomes.find((x) => x.target_id === c.id) ?? fail(c.id, res.ok ? t('ds.errUnknown') : `HTTP ${res.status}`));
       }
+      endIfCancelled(out);
       return out;
     };
     // 대상별 마지막 결과 (실행하지 못한 대상은 실패)

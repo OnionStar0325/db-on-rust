@@ -36,8 +36,32 @@ export const cancelRun = (controller: AbortController | null | undefined): void 
   setTimeout(() => controller.abort(), ABORT_FALLBACK_MS);
 };
 
-/** 사용자가 취소한 실행인지 (취소된 실행의 결과·오류는 보여 주지 않는다: 이전처럼 조용히 끝낸다) */
+/** 사용자가 취소한 실행인지 (취소된 실행의 결과는 보여 주지 않는다. 알릴 것은 cancelledNotice 가 정한다) */
 export const wasCancelled = (controller: AbortController): boolean => cancelled.has(controller);
+
+/** 서버가 취소한 실행에 돌려준 결과 (실행 응답의 대상 하나) */
+export interface CancelledRun {
+  success?: boolean;
+  data?: { columns: unknown[]; affected_rows: number } | null;
+  error?: string | null;
+  tx_reset?: boolean;
+}
+
+/**
+ * 취소한 실행에서 사용자에게 알려야 할 것. 보통은 없다(조용히 끝낸다). "취소됨"과 사실이 다를 때만 알린다.
+ * - finished: 취소가 닿기 전에 끝나 데이터에 반영됐다 (수동 커밋이면 트랜잭션에 남았다)
+ * - sessionLost: 수동 커밋 세션이 닫혀 그 전의 커밋하지 않은 변경도 롤백됐다
+ * - note: 서버가 덧붙인 설명 (스스로 커밋하는 문장, 아직 끝나지 않은 문장 등)
+ */
+export const cancelledNotice = (
+  o: CancelledRun | undefined,
+  hadPending: boolean,
+): { kind: 'finished'; affected: number } | { kind: 'sessionLost' } | { kind: 'note'; text: string } | null => {
+  if (!o) return null;
+  if (o.success) return o.data && o.data.columns.length === 0 ? { kind: 'finished', affected: o.data.affected_rows } : null;
+  if (o.tx_reset) return hadPending ? { kind: 'sessionLost' } : null;
+  return o.error && o.error !== 'Cancelled by user' ? { kind: 'note', text: o.error } : null;
+};
 
 /** 취소된 실행이면 AbortError 를 던져 실행 흐름을 조용히 끝낸다 */
 export const throwIfCancelled = (controller: AbortController): void => {

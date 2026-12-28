@@ -141,6 +141,16 @@ fn clean_if_partial(kind: DatabaseKind) -> bool {
     matches!(kind, DatabaseKind::Oracle | DatabaseKind::Sqlite)
 }
 
+/// 취소됐다고 알릴 결과를 사실에 맞춘다: Oracle 의 DDL 과 PL/SQL 은 스스로 커밋하므로 되돌리지 못할 수 있다
+pub(crate) fn explain_cancel<T>(kind: DatabaseKind, sql: &str, result: Result<T, DbError>) -> Result<T, DbError> {
+    match result {
+        Err(DbError::Cancelled) if kind == DatabaseKind::Oracle && db_core::oracle_can_commit_itself(sql) => Err(DbError::CancelledWithNote(
+            "DDL and PL/SQL can commit on their own: changes this statement already committed remain, and it may still finish on the server. Check the data".into(),
+        )),
+        r => r,
+    }
+}
+
 /// 실행이 끝난 연결 정리: 세션을 바꿨거나 취소됐거나 오류 후 응답이 없으면 풀에서 버린다
 async fn settle(mut c: Checkout, kind: DatabaseKind, sqls: &[&str], cancelled: bool, failed: bool) {
     if let Checkout::Pooled(p) = &mut c {
@@ -222,7 +232,7 @@ async fn run_one(
         Ok::<_, DbError>(r)
     })
     .await;
-    let result = run.result;
+    let result = explain_cancel(target.kind, &target.sql, run.result);
     let sqls: Vec<&str> = target.pre.iter().map(String::as_str).chain(std::iter::once(target.sql.as_str())).collect();
     settle(c, target.kind, &sqls, token.is_cancelled() || !run.clean, result.is_err()).await;
     result.map(|mut r| {
@@ -266,7 +276,7 @@ pub async fn execute_first_chunk_pooled(
     .await;
     // 취소되어 실행을 버렸으면 연결 상태를 알 수 없다
     let cancelled = cancel_token.is_cancelled() || !run.clean;
-    let opened = run.result;
+    let opened = explain_cancel(target.kind, &target.sql, run.result);
 
     let sqls: Vec<&str> = target.pre.iter().map(String::as_str).chain(std::iter::once(target.sql.as_str())).collect();
     let (cursor, rows, done, db_time) = match opened {

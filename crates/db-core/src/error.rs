@@ -11,6 +11,14 @@ pub enum DbError {
     #[error("Cancelled by user")]
     Cancelled,
 
+    /// 취소했지만 "취소됨"만으로는 사실과 다를 수 있는 경우 (스스로 커밋하는 문장 등)
+    #[error("Cancelled by user. {0}")]
+    CancelledWithNote(String),
+
+    /// 커밋을 보냈지만 결과를 확인하지 못했다: 반영됐을 수도, 안 됐을 수도 있다
+    #[error("The commit could not be confirmed: {0}. Check the data before running this again")]
+    CommitUnknown(String),
+
     #[error("Driver not supported or not implemented: {0}")]
     UnsupportedDriver(String),
 

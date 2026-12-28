@@ -1,6 +1,6 @@
 import type { RunError, RunMark, TabState } from '../tabs/tabs';
 import { dropStoredCursors, markSessionCursor, openNewSlot } from '../tabs/resultSlots';
-import { cancelRun, newRunId, throwIfCancelled } from '../utils/runCancel';
+import { cancelRun, cancelledNotice, newRunId, throwIfCancelled, wasCancelled } from '../utils/runCancel';
 import type { DatabaseKind, GridContext, PoolStatus, QueryResult } from '../types';
 import { dbTimeOf } from '../types';
 import { postJson } from '../utils/api';
@@ -261,7 +261,23 @@ export function createQueryActions(
           history: true,
           extra_connection: extraConnection || undefined,
         }, controller.signal);
-        // 사용자가 취소했으면 결과·오류를 보여 주지 않고 조용히 끝낸다 (서버가 DB 쪽에서 문장을 멈춘 뒤 응답)
+        // 사용자가 취소했으면 결과를 보여 주지 않고 끝낸다 (서버가 DB 쪽에서 문장을 멈춘 뒤 응답).
+        // "취소됨"과 사실이 다르면(이미 반영됨, 이전 변경까지 롤백됨 등) 그것만 알린다
+        if (wasCancelled(controller) && res.ok) {
+          const first = (await res.json()).outcomes?.[0];
+          const notice = cancelledNotice(first, !!tabsRef.current?.find((x) => x.id === runTabId)?.txPending);
+          if (typeof first?.tx_pending === 'boolean') setTabTx(runTabId, { txPending: first.tx_pending });
+          const sql: string = first?.executed_sql ?? statements[i];
+          if (notice?.kind === 'finished') {
+            log({ kind: 'query', sql, ms: dbTimeOf(first.data), rows: 0, affected: notice.affected });
+            message.warning(t(txSession ? 'run.finishedBeforeCancelTx' : 'run.finishedBeforeCancel', { n: notice.affected }));
+          } else if (notice?.kind === 'sessionLost') {
+            message.warning(t('tx.sessionReset'));
+          } else if (notice) {
+            log({ kind: 'error', sql, error: notice.text });
+            setTabRunError(runTabId, [...errors, { title: t('run.cancelledTitle'), detail: notice.text, offset: offsetOf(i) }]);
+          }
+        }
         throwIfCancelled(controller);
 
         if (!res.ok) {

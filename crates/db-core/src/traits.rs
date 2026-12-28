@@ -11,6 +11,24 @@ pub trait CancelHandle: Send + Sync {
     /// 지금 실행 중인 문장을 취소해 달라고 DB 에 요청한다. 실행 중인 문장이 없으면 아무 일도 하지 않는다.
     /// 취소된 문장은 원래 실행 호출에서 오류로 끝난다.
     async fn cancel(&self) -> Result<(), DbError>;
+
+    /// 문장이 끝나 커밋을 보낸 뒤인지. 이때는 취소됐다고 알릴 수 없으므로 결과를 더 기다린다
+    fn is_committing(&self) -> bool {
+        false
+    }
+}
+
+/// 취소한 뒤 끝나기를 기다리지 못하고 버린 문장의 상태
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbandonedStatement {
+    /// 알 수 없다: 연결을 닫아야 한다
+    Unknown,
+    /// 아직 서버에서 실행 중이다. 끝나면 드라이버가 그 문장의 변경만 되돌린다
+    Running,
+    /// 끝났고 그 문장의 변경만 되돌렸다
+    Undone,
+    /// 문장이 스스로 트랜잭션을 끝낸 뒤여서 남은 변경을 모두 롤백했다
+    AllRolledBack,
 }
 
 /// 단일 데이터베이스 연결 인스턴스 인터페이스
@@ -20,6 +38,11 @@ pub trait DbConnection: Send + Sync {
     /// 그때 호출하는 쪽은 실행을 버리고 연결을 닫아서 멈춘다 (연결이 닫히면 DB 가 문장과 트랜잭션을 정리한다)
     fn cancel_handle(&self) -> Option<std::sync::Arc<dyn CancelHandle>> {
         None
+    }
+
+    /// 취소하면서 버린 문장이 지금 어떤 상태인지 (수동 커밋 세션이 그 전의 변경을 지킬 수 있는지 판단한다)
+    fn abandoned_statement(&self) -> AbandonedStatement {
+        AbandonedStatement::Unknown
     }
 
     /// 단일 쿼리 실행 (즉각 취소를 위한 CancellationToken 전달)

@@ -1498,6 +1498,12 @@ async fn tx_rollback(State(state): State<AppState>, Json(req): Json<TxRequest>) 
     };
     let mut s = session.lock().await;
     close_session_cursor(&state, &mut s);
+    if s.is_waiting_for_cancelled() {
+        // 취소한 문장이 서버에서 끝나지 않아 연결을 쓸 수 없다. 모두 버리기로 했으므로 세션을 닫는다 (문장이 끝나면 롤백된다)
+        drop(s);
+        state.tx.remove(&req.session_id);
+        return Json(TxResponse::CLOSED);
+    }
     match s.rollback().await {
         Ok(()) => Json(TxResponse { open: true, pending: false, error: None }),
         Err(e) => {

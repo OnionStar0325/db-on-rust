@@ -5,7 +5,7 @@
 //! - 세션이 닫히면(마지막 참조가 drop) 연결이 닫히고, 커밋하지 않은 변경은 DB 가 롤백한다.
 
 use db_core::{
-    ends_transaction_sql, is_read_only_sql, BufferedCursor, DataValue, DatabaseKind, DbConnection, DbError, QueryResult, RowCursor,
+    ends_transaction_sql, is_read_only_sql, AbandonedStatement, BufferedCursor, DataValue, DatabaseKind, DbConnection, DbError, QueryResult, RowCursor,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 use crate::cancel::run_cancellable;
-use crate::factory::{DriverFactory, QueryTarget};
+use crate::factory::{explain_cancel, DriverFactory, QueryTarget};
 
 pub struct TxSession {
     pub kind: DatabaseKind,
@@ -29,6 +29,10 @@ pub struct TxSession {
     in_flight: bool,
     /// 취소하면서 실행을 버려 연결 상태를 알 수 없음 (다시 쓰지 않고 닫는다)
     broken: bool,
+    /// 취소한 문장이 서버에서 아직 끝나지 않았을 수 있다. 끝나면 그 문장만 되돌려지므로, 그 전의 변경을 지키려고 세션을 남긴다
+    abandoned: bool,
+    /// 버린 문장이 Apply 의 문장이었다: 끝나면 그 Apply 전체를 되돌려야 한다
+    undo_apply_later: bool,
     /// 상태를 알 수 없던 이전 세션을 닫고 새로 연 세션인지 (다음 응답에서 한 번 알린다)
     reset_notice: bool,
 }
@@ -51,7 +55,7 @@ impl TxSession {
     /// 열린 트랜잭션은 건드리지 않는다. ping 오류(예: 실패한 트랜잭션 안)는 무시하고,
     /// 응답이 없어 ping 을 버렸으면 연결 상태를 알 수 없으므로 다음 사용 때 새로 연다
     pub async fn keepalive_ping(&mut self, timeout: Duration) -> bool {
-        if self.is_unusable() || self.cursor_id.is_some() {
+        if self.is_unusable() || self.abandoned || self.cursor_id.is_some() {
             return false;
         }
         match tokio::time::timeout(timeout, self.conn.ping()).await {
@@ -74,12 +78,48 @@ impl TxSession {
         self.conn.cancel_handle()
     }
 
-    /// 작업 끝: 취소하면서 실행을 버렸으면(clean=false) 세션을 못 쓰게 표시한다
+    /// 작업 끝: 취소하면서 실행을 버렸으면(clean=false) 세션을 못 쓰게 표시한다.
+    /// 그 전에 커밋하지 않은 변경이 있고 드라이버가 버린 문장만 되돌려 줄 수 있으면(Oracle) 세션을 남긴다
     fn end_work(&mut self, clean: bool) {
         self.in_flight = false;
         if !clean {
-            self.broken = true;
+            if self.pending && self.conn.abandoned_statement() != AbandonedStatement::Unknown {
+                self.abandoned = true;
+            } else {
+                self.broken = true;
+            }
         }
+    }
+
+    /// 취소한 문장이 서버에서 아직 실행 중인지 (잠금을 기다리는 중 등)
+    pub fn is_waiting_for_cancelled(&self) -> bool {
+        self.abandoned && self.conn.abandoned_statement() == AbandonedStatement::Running
+    }
+
+    /// 세션을 쓰기 전에: 버린 문장이 끝났는지 확인하고, 아직이면 기다리지 않고 오류를 돌려준다
+    async fn settle_abandoned(&mut self) -> Result<(), DbError> {
+        if !self.abandoned {
+            return Ok(());
+        }
+        match self.conn.abandoned_statement() {
+            AbandonedStatement::Running => return Err(DbError::TransactionError(STILL_WAITING.into())),
+            AbandonedStatement::AllRolledBack => self.pending = false,
+            AbandonedStatement::Undone if self.undo_apply_later => self.undo_apply(true).await?,
+            AbandonedStatement::Undone | AbandonedStatement::Unknown => {}
+        }
+        (self.abandoned, self.undo_apply_later) = (false, false);
+        Ok(())
+    }
+
+    /// 취소한 실행의 결과를 사실에 맞춘다
+    fn cancel_result<T>(&mut self, target: &QueryTarget, cancel: &CancellationToken, result: Result<T, DbError>) -> Result<T, DbError> {
+        if self.abandoned {
+            return Err(DbError::CancelledWithNote(STILL_WAITING.into()));
+        }
+        if result.is_err() && cancel.is_cancelled() && !self.broken && self.conn.abandoned_statement() == AbandonedStatement::AllRolledBack {
+            self.pending = false;
+        }
+        explain_cancel(self.kind, &target.sql, result)
     }
 
     /// 실행한 문장들로 대기 중인 변경 여부를 갱신한다 (실패한 쓰기도 트랜잭션 상태를 바꿀 수 있어 포함)
@@ -106,6 +146,7 @@ impl TxSession {
 
     /// 전체 결과를 한 번에 가져온다
     pub async fn execute(&mut self, target: &QueryTarget, cancel: CancellationToken) -> Result<QueryResult, DbError> {
+        self.settle_abandoned().await?;
         let start = Instant::now();
         let handle = self.begin_work();
         let run = run_cancellable(handle, &cancel, async {
@@ -117,8 +158,8 @@ impl TxSession {
         })
         .await;
         self.end_work(run.clean);
-        let result = run.result;
         self.track(&Self::sqls(target));
+        let result = self.cancel_result(target, &cancel, run.result);
         let connect = self.connect_time.take().unwrap_or_default();
         result.map(|mut r| {
             r.connect_time_ms = connect.as_millis() as u64;
@@ -134,6 +175,7 @@ impl TxSession {
         fetch_size: usize,
         cancel: CancellationToken,
     ) -> Result<(QueryResult, Option<Box<dyn RowCursor>>), DbError> {
+        self.settle_abandoned().await?;
         let start = Instant::now();
         let handle = self.begin_work();
         let kind = self.kind;
@@ -158,8 +200,8 @@ impl TxSession {
         })
         .await;
         self.end_work(run.clean);
-        let opened = run.result;
         self.track(&Self::sqls(target));
+        let opened = self.cancel_result(target, &cancel, run.result);
         let connect = self.connect_time.take().unwrap_or_default();
         let (cursor, mut result, db_time) = opened?;
         result.db_time_ms = db_time.as_millis() as u64;
@@ -169,6 +211,7 @@ impl TxSession {
     }
 
     pub async fn commit(&mut self) -> Result<(), DbError> {
+        self.settle_abandoned().await?;
         self.in_flight = true;
         let r = self.conn.commit().await;
         self.in_flight = false;
@@ -178,6 +221,7 @@ impl TxSession {
     }
 
     pub async fn rollback(&mut self) -> Result<(), DbError> {
+        self.settle_abandoned().await?;
         self.in_flight = true;
         let r = self.conn.rollback().await;
         self.in_flight = false;
@@ -257,6 +301,9 @@ impl TxSession {
     ) -> ApplyOutcome {
         let can_cancel = self.conn.cancel_handle().is_some();
         let mut done = Vec::new();
+        if let Err(e) = self.settle_abandoned().await {
+            return ApplyOutcome { statements: done, error: Some(e.to_string()) };
+        }
         let savepoint = match self.set_savepoint().await {
             Ok(s) => s,
             Err(e) => return ApplyOutcome { statements: done, error: Some(e.to_string()) },
@@ -272,7 +319,8 @@ impl TxSession {
                 let handle = self.conn.cancel_handle();
                 let r = run_cancellable(handle, cancel, self.conn.execute_statement(&sql, &params, cancel.clone())).await;
                 if !r.clean {
-                    self.broken = true;
+                    self.end_work(false);
+                    self.in_flight = true;
                 }
                 r.result
             } else {
@@ -309,6 +357,10 @@ impl TxSession {
             self.pending = true;
             return ApplyOutcome { statements: done, error: None };
         };
+        if self.abandoned {
+            self.undo_apply_later = true;
+            return ApplyOutcome { statements: done, error: Some(format!("{msg} {STILL_WAITING}")) };
+        }
         if self.broken {
             // 실행을 버린 연결은 되돌릴 수 없다: 세션을 닫으면 DB 가 트랜잭션 전체를 롤백한다
             self.pending = false;
@@ -331,6 +383,10 @@ impl TxSession {
         ApplyOutcome { statements: done, error: Some(error) }
     }
 }
+
+/// 취소한 문장이 서버에서 끝나지 않은 세션의 안내
+const STILL_WAITING: &str = "The server has not stopped the cancelled statement yet (it is probably waiting for another session's lock). \
+    It will be undone when it ends, and your earlier uncommitted changes are kept. Commit again after that, or roll back now to discard everything";
 
 const APPLY_SAVEPOINT: &str = "dbtool_apply";
 
@@ -422,6 +478,8 @@ impl TxSessions {
             connect_time: Some(start.elapsed()),
             in_flight: false,
             broken: false,
+            abandoned: false,
+            undo_apply_later: false,
             reset_notice: reset,
         }));
         // 동시에 같은 세션을 연 쪽이 있으면 먼저 들어간 것을 쓴다 (이쪽 연결은 닫힌다)
