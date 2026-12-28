@@ -466,7 +466,10 @@ impl DbConnection for PostgresConnection {
         let manual = self.manual;
 
         // 결과 집합이 있는 단일 조회문만 서버 커서를 쓴다. 나머지(DML, DDL, 다중 문장)는 실행 후 잘라서 돌려준다.
-        let described = if is_cursor_query(&body) { describe(&self.client, &body).await } else { None };
+        // 자동 커밋의 잠금 조회(FOR UPDATE 등)도 한 번에 읽는다: 커서를 열어 두면 끝까지 읽을 때까지 트랜잭션과 잠금이 남는다.
+        // 한 문장으로 실행하면 서버가 그 문장이 끝날 때(오류, 취소 포함) 트랜잭션을 끝낸다
+        let lock_and_release = !manual && db_core::is_postgres_locking_select(&body);
+        let described = if is_cursor_query(&body) && !lock_and_release { describe(&self.client, &body).await } else { None };
         if let Some(cols) = described.filter(|c| !c.is_empty()) {
             let name = format!("dbtool_cur_{}", CURSOR_SEQ.fetch_add(1, Ordering::Relaxed));
             // 수동 커밋 모드: 사용자 트랜잭션 안에서 연다 (없으면 BEGIN, 이미 있으면 서버 경고만).

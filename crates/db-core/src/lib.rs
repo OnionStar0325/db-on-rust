@@ -19,4 +19,4 @@ pub use error::DbError;
 pub use model::*;
 pub use q_quote::plain_q_quotes;
 pub use traits::{CancelHandle, DbConnection, DbDriver, SchemaProvider};
-pub use txsql::{ends_transaction_sql, is_dml_sql, is_oracle_locking_select, is_read_only_sql, is_transaction_control, oracle_lock_wait};
+pub use txsql::{ends_transaction_sql, is_dml_sql, is_oracle_locking_select, is_postgres_locking_select, is_read_only_sql, is_transaction_control, oracle_lock_wait};

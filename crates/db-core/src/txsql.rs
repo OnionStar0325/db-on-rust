@@ -99,6 +99,70 @@ pub fn oracle_lock_wait(sql: &str) -> Option<(&str, Option<u64>)> {
     (!line.contains("--")).then_some((&head[..cut], seconds))
 }
 
+/// PostgreSQL 의 행을 잠그는 조회인지: `FOR UPDATE`, `FOR NO KEY UPDATE`, `FOR SHARE`, `FOR KEY SHARE` (CTE 나 서브쿼리 안 포함).
+/// 문자열(`E'...'`, 달러 인용 포함), 따옴표 이름, 주석(중첩 포함) 안의 글자는 보지 않는다
+pub fn is_postgres_locking_select(sql: &str) -> bool {
+    let b = sql.as_bytes();
+    let is_name = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80;
+    // 최근 단어들. 식별자나 문자열이 끼면 빈 단어를 넣어 앞뒤가 이어지지 않게 한다
+    let mut recent = ["", "", "", ""];
+    let mut push = |w| {
+        recent = [recent[1], recent[2], recent[3], w];
+        let is = |i: usize, w: &str| recent[i].eq_ignore_ascii_case(w);
+        (is(2, "for") && (is(3, "update") || is(3, "share")))
+            || (is(1, "for") && is(2, "key") && is(3, "share"))
+            || (is(0, "for") && is(1, "no") && is(2, "key") && is(3, "update"))
+    };
+    let after = |from: usize, end: &str| sql.get(from..).and_then(|s| s.find(end)).map_or(b.len(), |k| from + k + end.len());
+    let mut i = 0;
+    while i < b.len() {
+        match (b[i], b.get(i + 1)) {
+            (b'-', Some(b'-')) => i = after(i, "\n"),
+            (b'/', Some(b'*')) => {
+                let mut depth = 1;
+                i += 2;
+                while i < b.len() && depth > 0 {
+                    match &b[i..b.len().min(i + 2)] {
+                        b"/*" => (depth, i) = (depth + 1, i + 2),
+                        b"*/" => (depth, i) = (depth - 1, i + 2),
+                        _ => i += 1,
+                    }
+                }
+            }
+            (quote @ (b'\'' | b'"'), _) => {
+                let escapes = quote == b'\'' && i > 0 && b[i - 1].eq_ignore_ascii_case(&b'e') && (i < 2 || !is_name(b[i - 2]));
+                i += 1;
+                while i < b.len() && b[i] != quote {
+                    i += if escapes && b[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 1;
+                push("");
+            }
+            (b'$', _) if i == 0 || !is_name(b[i - 1]) => {
+                let tag = b[i + 1..].iter().position(|&c| !is_name(c)).map(|k| i + 1 + k).filter(|&k| b[k] == b'$' && !b[i + 1].is_ascii_digit());
+                i = tag.map_or(i + 1, |t| after(t + 1, &sql[i..=t]));
+                push("");
+            }
+            (c, _) if is_name(c) => {
+                let from = i;
+                while i < b.len() && is_name(b[i]) {
+                    i += 1;
+                }
+                if push(&sql[from..i]) {
+                    return true;
+                }
+            }
+            (c, _) => {
+                if !c.is_ascii_whitespace() {
+                    push("");
+                }
+                i += 1;
+            }
+        }
+    }
+    false
+}
+
 /// 트랜잭션을 열거나 끝내거나 되돌리는 문장인지 (BEGIN/START/COMMIT/ROLLBACK/END/ABORT/RELEASE).
 /// 수동 커밋 모드에서 이런 문장 앞에는 트랜잭션을 새로 열지 않는다. SAVEPOINT 는 트랜잭션 안에서만 쓸 수 있으므로 해당하지 않는다
 /// (PostgreSQL 의 중단된 트랜잭션에서는 BEGIN 이 실패해 ROLLBACK TO SAVEPOINT 까지 막힌다).
@@ -140,6 +204,35 @@ mod tests {
             "call p()",
         ] {
             assert!(!is_read_only_sql(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn postgres_locking_selects() {
+        for sql in [
+            "SELECT * FROM t FOR UPDATE",
+            "select id from t for no key update of t nowait",
+            "SELECT * FROM t WHERE s = 'it''s' FOR\n/* a /* b */ c */ SHARE SKIP LOCKED",
+            "SELECT E'\\'' FROM t FOR KEY -- x\n SHARE;",
+            "WITH a AS (SELECT id FROM t FOR UPDATE) SELECT id FROM a",
+            "SELECT $1, $x$ it's $x$ FROM \"T\" FOR UPDATE",
+            "TABLE t FOR UPDATE",
+        ] {
+            assert!(is_postgres_locking_select(sql), "{sql}");
+        }
+        for sql in [
+            "SELECT * FROM t",
+            "SELECT 'x for update', E'\\' for update' FROM t",
+            "SELECT $$ for update $$, $q$ $$ for share $q$ FROM t",
+            "SELECT 1 FROM t -- for update",
+            "SELECT 1 /* a /* b */ for update */ FROM t",
+            "SELECT \"for update\", a AS \"for\", update FROM t",
+            "SELECT for_update, updated FROM t",
+            "SELECT substring(s FROM 1 FOR 2), share FROM t",
+            "SELECT 'unclosed for update",
+            "SELECT $a$ unclosed for update",
+        ] {
+            assert!(!is_postgres_locking_select(sql), "{sql}");
         }
     }
 
