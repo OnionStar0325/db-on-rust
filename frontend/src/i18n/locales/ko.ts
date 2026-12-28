@@ -51,6 +51,22 @@ export const ko = {
   'tx.sessionClosed': '장시간 활동이 없어 서버가 수동 커밋 세션을 닫았습니다. 커밋하지 않은 변경은 롤백되었습니다: {names}',
 
   // 하단 결과 패널
+  // 서버가 오류에 덧붙이는 안내 (utils/serverNotes.ts). en.ts 의 문장은 서버가 보내는 문장과 같아야 한다
+  'server.notCommitted': '커밋된 변경이 없습니다: {reason}. 커밋하지 않은 변경은 모두 롤백되었습니다.',
+  'server.commitUnknown': '커밋 결과를 확인하지 못했습니다: {reason}. 다시 실행하기 전에 데이터를 확인하세요.',
+  'server.lostBefore': '앞선 문장이 실패하거나 취소될 때 데이터베이스가 이미 트랜잭션을 롤백했습니다',
+  'server.abortedBefore': '이 트랜잭션의 앞선 문장이 실패했습니다',
+  'server.noAnswer': '데이터베이스가 응답하지 않았습니다',
+  'server.allRolledBack': '데이터베이스가 트랜잭션 전체를 롤백했습니다. 앞서 실행한 변경까지 커밋하지 않은 변경이 모두 사라졌습니다.',
+  'server.transactionEnded': '이 문장을 실행하는 동안 데이터베이스가 트랜잭션을 끝냈습니다. 그때까지 커밋하지 않은 변경은 사라졌습니다. 데이터를 확인하세요.',
+  'server.stillWaiting':
+    '취소한 문장이 서버에서 아직 멈추지 않았습니다(다른 세션의 잠금을 기다리는 것으로 보입니다). 문장이 끝나면 그 변경은 되돌리고, 앞서 실행한 커밋하지 않은 변경은 남깁니다. 그 뒤에 다시 커밋하거나, 지금 롤백해 모두 버리세요.',
+  'server.applyUndone': '이번 적용은 롤백했습니다. 트랜잭션의 앞선 변경은 남아 있습니다.',
+  'server.sessionClosed': '세션 연결을 닫았습니다. 이 콘솔에서 커밋하지 않은 변경은 모두 롤백되었습니다.',
+  'server.rolledBack': '롤백했습니다.',
+  'server.cancelled': '사용자가 취소했습니다',
+  'server.timedOut': '실행 시간 제한({n}초)을 넘겨 취소했습니다',
+
   'bottom.result': 'Result {n}: {table}',
   'bottom.resultNoTable': 'Result {n}',
   'result.extraConnTitle': '임시 커넥션 추가',

@@ -1,5 +1,6 @@
 import type { RunError, RunMark, TabState } from '../tabs/tabs';
 import { dropStoredCursors, markSessionCursor, openNewSlot } from '../tabs/resultSlots';
+import { localizeServerNote } from '../utils/serverNotes';
 import { cancelRun, cancelledNotice, isStopping, newRunId, throwIfCancelled, wasCancelled } from '../utils/runCancel';
 import type { DatabaseKind, GridContext, PoolStatus, QueryResult } from '../types';
 import { dbTimeOf } from '../types';
@@ -275,8 +276,9 @@ export function createQueryActions(
           } else if (notice?.kind === 'sessionLost') {
             message.warning(t('tx.sessionReset'));
           } else if (notice) {
-            log({ kind: 'error', sql, error: notice.text });
-            setTabRunError(runTabId, [...errors, { title: t('run.cancelledTitle'), detail: notice.text, offset: offsetOf(i) }]);
+            const detail = localizeServerNote(notice.text, t);
+            log({ kind: 'error', sql, error: detail });
+            setTabRunError(runTabId, [...errors, { title: t('run.cancelledTitle'), detail, offset: offsetOf(i) }]);
           }
         }
         throwIfCancelled(controller);
@@ -309,7 +311,7 @@ export function createQueryActions(
               affected: first.data.affected_rows,
             });
           } else {
-            failure = first?.error ?? t('ds.errUnknown');
+            failure = first?.error ? localizeServerNote(first.error, t) : t('ds.errUnknown');
             log({ kind: 'error', sql: executedSql, error: failure ?? '' });
           }
         }

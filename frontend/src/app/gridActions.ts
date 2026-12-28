@@ -2,6 +2,7 @@ import type { CellDiff, DataValue, RecordField, RowDiff } from '../types';
 import { postJson } from '../utils/api';
 import { valuesEqual } from '../utils/dataValue';
 import { dbKindFromUrl } from '../utils/dbKind';
+import { localizeServerNote } from '../utils/serverNotes';
 import { txModeOf } from './helpers';
 import type { QueryActions } from './queryActions';
 import type { AppState } from './state';
@@ -126,6 +127,7 @@ export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx' | 'dr
       tx_pending?: boolean;
       tx_reset?: boolean;
     };
+    if (data.error) data.error = localizeServerNote(data.error, t);
     if (txSession && typeof data.tx_pending === 'boolean') setTabTx(txSession, { txPending: data.tx_pending });
     // 세션에서 실행하면 서버가 세션의 결과 커서를 닫는다: 더 불러오기를 끈다
     if (txSession) dropSessionCursor();

@@ -4,6 +4,7 @@ import { CheckCircle2, CornerDownLeft, Play, Search, Trash2, XCircle } from 'luc
 import { useI18n } from '../i18n';
 import type { ConnectionProfile } from '../types';
 import { clearHistory, fetchHistory, HistoryEntry, historyTime, sqlOneLine } from '../utils/history';
+import { localizeServerNote } from '../utils/serverNotes';
 
 interface HistoryPanelProps {
   connections: ConnectionProfile[];
@@ -108,7 +109,7 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = ({ connections, current
               <span className="shrink-0 text-jb-muted">
                 {e.success
                   ? `${e.duration_ms} ms · ${e.rows !== undefined ? t('history.rows', { n: e.rows }) : t('history.affected', { n: e.affected ?? 0 })}`
-                  : <span className="text-jb-error" title={e.error}>{t('history.failed')}</span>}
+                  : <span className="text-jb-error" title={e.error && localizeServerNote(e.error, t)}>{t('history.failed')}</span>}
               </span>
               <span className="shrink-0 flex items-center opacity-0 group-hover:opacity-100 focus-within:opacity-100">
                 <button

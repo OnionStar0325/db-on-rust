@@ -1,4 +1,5 @@
 import { multiSessionId } from '../tabs/tabs';
+import { localizeServerNote } from '../utils/serverNotes';
 import { cancelledNotice, isStopping, newRunId, throwIfCancelled, wasCancelled } from '../utils/runCancel';
 import type { ConnectionProfile, MultiDbResult, QueryResult } from '../types';
 import { dbTimeOf } from '../types';
@@ -101,7 +102,7 @@ export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPend
         const notice = cancelledNotice(outcomes.get(c.id), !!tab?.multiTxPending[c.id]);
         if (!notice) return [];
         if (notice.kind === 'sessionLost') return [t('tx.sessionResetTarget', { name: c.name })];
-        const text = notice.kind === 'note' ? notice.text : t(manual ? 'run.finishedBeforeCancelTx' : 'run.finishedBeforeCancel', { n: notice.affected });
+        const text = notice.kind === 'note' ? localizeServerNote(notice.text, t) : t(manual ? 'run.finishedBeforeCancelTx' : 'run.finishedBeforeCancel', { n: notice.affected });
         return [`${c.name}: ${text}`];
       });
       if (lines.length > 0) message.warning(lines.join('\n'));
@@ -163,7 +164,7 @@ export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPend
             log({ kind: 'query', sql: executed, ms: dbTimeOf(o!.data!), rows: o!.data!.total_rows, affected: o!.data!.affected_rows });
             if (/^\s*(create|alter|drop|truncate|rename|comment)\b/i.test(p.statements[i])) ddlDone.add(p.c.id);
           } else {
-            const error = o?.error ?? t('ds.errUnknown');
+            const error = o?.error ? localizeServerNote(o.error, t) : t('ds.errUnknown');
             final.set(p.c.id, { data: null, error, sql: p.statements[i], truncated: false });
             log({ kind: 'error', sql: executed, error });
             if (mode !== 'script' || settings.exec.scriptStopOnError) stopped.add(p.c.id);

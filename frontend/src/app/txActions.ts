@@ -3,6 +3,7 @@ import type { TabState } from '../tabs/tabs';
 import { dropStoredCursors, isSessionCursor } from '../tabs/resultSlots';
 import type { TxMode } from '../types';
 import { postJson } from '../utils/api';
+import { localizeServerNote } from '../utils/serverNotes';
 import type { CursorActions } from './cursorActions';
 import { envBadgeOf, envNameOf, txModeOf } from './helpers';
 import type { AppState, TxResponse } from './state';
@@ -18,7 +19,8 @@ export function createTxActions(s: AppState & Pick<CursorActions, 'dropBuffer'>)
     try {
       const res = await postJson(`/api/tx/${action}`, body);
       if (!res.ok) return { open: true, pending: true, error: `HTTP ${res.status}` };
-      return await res.json();
+      const r = (await res.json()) as TxResponse;
+      return r.error ? { ...r, error: localizeServerNote(r.error, t) } : r;
     } catch (err) {
       return { open: true, pending: true, error: String(err) };
     }

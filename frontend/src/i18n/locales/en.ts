@@ -44,6 +44,23 @@ export const en: Record<MessageKey, string> = {
   'tx.multiRollbackFailed': 'Rollback failed: {names} ({ok}/{n} succeeded)',
   'tx.sessionClosed': 'The server closed the manual-commit session because this browser was inactive. Uncommitted changes were rolled back: {names}',
 
+  // Must match the sentences the server sends (utils/serverNotes.ts)
+  'server.notCommitted': 'Nothing was committed: {reason}. All uncommitted changes were rolled back',
+  'server.commitUnknown': 'The commit could not be confirmed: {reason}. Check the data before running this again',
+  'server.lostBefore': 'the database had already rolled back the transaction when an earlier statement failed or was cancelled',
+  'server.abortedBefore': 'an earlier statement in this transaction failed',
+  'server.noAnswer': 'the database did not answer',
+  'server.allRolledBack': 'The database rolled back the whole transaction: all uncommitted changes, including earlier ones, were discarded',
+  'server.transactionEnded':
+    'The database ended the transaction while running this statement: changes it had not committed by then were discarded. Check the data',
+  'server.stillWaiting':
+    "The server has not stopped the cancelled statement yet (it is probably waiting for another session's lock). It will be undone when it ends, and your earlier uncommitted changes are kept. Commit again after that, or roll back now to discard everything",
+  'server.applyUndone': 'This apply was rolled back; earlier changes in the transaction are kept.',
+  'server.sessionClosed': 'The session connection was closed; all uncommitted changes in this console were rolled back.',
+  'server.rolledBack': 'Rolled back.',
+  'server.cancelled': 'Cancelled by user',
+  'server.timedOut': 'Query timed out after {n} s and was cancelled',
+
   'bottom.result': 'Result {n}: {table}',
   'bottom.resultNoTable': 'Result {n}',
   'result.extraConnTitle': 'Open another connection',
