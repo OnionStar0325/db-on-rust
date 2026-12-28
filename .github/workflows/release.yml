@@ -3,7 +3,7 @@
 #   1. Cargo.toml 의 [workspace.package] version 을 올리고 커밋한다 (태그와 같아야 한다)
 #   2. git tag v0.2.0 && git push origin v0.2.0
 #
-# - 결과물: 플랫폼마다 압축 파일 하나 (웹 서버 db-server + 데스크톱 앱 db-on-rust), SHA256SUMS.txt
+# - 결과물: 플랫폼마다 압축 파일 하나 (웹 서버 db-server + 데스크톱 앱 db-on-rust), 사용 설명서 zip(오프라인용), SHA256SUMS.txt
 #   macOS 는 데스크톱 앱을 db-on-rust.app 번들로 .dmg 에 따로 담고, 압축 파일에는 웹 서버만 넣는다
 # - 태그에 '-' 가 있으면(v0.2.0-rc.1) 시험판(prerelease)으로 올린다
 # - Actions 탭의 "Run workflow"(workflow_dispatch)는 빌드만 하고 릴리스는 만들지 않는다 (결과물은 실행 기록의 Artifacts)
@@ -43,6 +43,15 @@ jobs:
             exit 1
           fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
+      # 인터넷 없이 보는 사용 설명서. 설명서가 가리키는 파일이 하나라도 없으면 여기서 실패해 릴리스를 만들지 않는다.
+      # 이름이 db-on-rust- 로 시작해야 release 작업이 내려받는다
+      - name: Package offline manual
+        run: python3 scripts/package-manual.py "dist/upload/db-on-rust-${{ steps.version.outputs.version }}-manual.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: db-on-rust-${{ steps.version.outputs.version }}-manual
+          path: dist/upload/*
+          if-no-files-found: error
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -217,14 +226,15 @@ jobs:
           cat > notes.md <<EOF
           📖 **사용 설명서**: https://${owner}.github.io/${repo}/manual/
 
-          | 플랫폼 | 파일 |
+          | 내려받을 것 | 파일 |
           |---|---|
           | Windows (x64) | \`db-on-rust-${VERSION}-x86_64-pc-windows-msvc.zip\` |
           | macOS (Apple Silicon) | 앱: \`db-on-rust-${VERSION}-aarch64-apple-darwin.dmg\` · 웹 서버: \`db-on-rust-${VERSION}-aarch64-apple-darwin.tar.gz\` |
           | macOS (Intel) | 앱: \`db-on-rust-${VERSION}-x86_64-apple-darwin.dmg\` · 웹 서버: \`db-on-rust-${VERSION}-x86_64-apple-darwin.tar.gz\` |
           | Linux (x64) | \`db-on-rust-${VERSION}-x86_64-unknown-linux-gnu.tar.gz\` |
+          | 사용 설명서 (오프라인, 한국어·영어) | \`db-on-rust-${VERSION}-manual.zip\` |
 
-          Windows·Linux 압축 파일에는 웹 서버(\`db-server\`)와 데스크톱 앱(\`db-on-rust\`)이 들어 있습니다. macOS는 \`.dmg\`를 열고 \`db-on-rust.app\`을 응용 프로그램 폴더로 끌어다 놓으며, 웹 서버는 \`.tar.gz\`에 있습니다. 실행 파일은 코드 서명하지 않아 Windows SmartScreen / macOS Gatekeeper 경고가 날 수 있습니다. 내려받은 파일은 \`SHA256SUMS.txt\` 로 확인합니다.
+          Windows·Linux 압축 파일에는 웹 서버(\`db-server\`)와 데스크톱 앱(\`db-on-rust\`)이 들어 있습니다. macOS는 \`.dmg\`를 열고 \`db-on-rust.app\`을 응용 프로그램 폴더로 끌어다 놓으며, 웹 서버는 \`.tar.gz\`에 있습니다. 오프라인 사용 설명서는 압축을 모두 푼 뒤 \`index.html\`을 브라우저로 엽니다. 실행 파일은 코드 서명하지 않아 Windows SmartScreen / macOS Gatekeeper 경고가 날 수 있습니다. 내려받은 파일은 \`SHA256SUMS.txt\` 로 확인합니다.
           EOF
           cat notes.md
       - uses: softprops/action-gh-release@v2

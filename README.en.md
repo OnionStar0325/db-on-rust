@@ -12,7 +12,7 @@ db-on-rust is a cross-platform database management tool built on Rust and the To
 > - Back up your data before any operation that changes it (Apply in the result grid, or running UPDATE, DELETE or DDL statements).
 > - This software is provided "as is". The authors are not responsible for data loss or outages caused by its use.
 
-- 📖 **User manual**: [https://onionstar0325.github.io/db-on-rust/manual/index.en.html](https://onionstar0325.github.io/db-on-rust/manual/index.en.html) (Korean: [index.html](https://onionstar0325.github.io/db-on-rust/manual/))
+- 📖 **User manual**: [https://onionstar0325.github.io/db-on-rust/manual/index.en.html](https://onionstar0325.github.io/db-on-rust/manual/index.en.html) (Korean: [index.html](https://onionstar0325.github.io/db-on-rust/manual/); to read it offline, get `db-on-rust-<version>-manual.zip` from Releases)
 - ⬇️ **Download**: [Releases](https://github.com/OnionStar0325/db-on-rust/releases/latest) (Windows, macOS, Linux)
 
 ![Editing two cells in the result grid, reviewing the UPDATE statements, and applying them to the database](docs/manual/video/grid-edit.gif)
@@ -69,7 +69,7 @@ db-on-rust/
 │   ├── FEATURES_GUIDE.md         # Implementation details of the main features
 │   └── MANUAL_GUIDE.md           # How to write the user manual (Korean; version tags and history)
 ├── frontend/                     # Web UI (React, Monaco editor, Vite)
-├── scripts/                      # Build scripts for the web and desktop builds
+├── scripts/                      # Scripts for the web and desktop builds and the offline manual
 ├── crates/
 │   ├── db-core/                  # Shared data model, traits and engines
 │   │   ├── src/traits.rs         # DbConnection, SchemaProvider

@@ -299,7 +299,7 @@
 <p class="offline-status" id="offline-status" role="status"></p>
 <p class="print-only">Edition of 2026-12-28</p>
 <p class="lead">A SQL client for multiple database systems, written in Rust. It connects to Oracle, SQL Server, MySQL/MariaDB, PostgreSQL and SQLite, runs SQL, and lets you edit results in a grid and apply the changes back to the database.</p>
-<p id="manual-offline">To read this manual without an internet connection, open it on the web and click <b>Offline copy</b> next to the title. You get a zip file with the Korean and English versions, the images and the videos. Extract all files, then open <code>index.html</code> (Korean) or <code>index.en.html</code> (English) in a browser. If any file fails to download, no zip is created and the names of the failed files are shown. <a class="since" href="#next" title="Changed in the next version (version history)">Next</a></p>
+<p id="manual-offline">To read this manual without an internet connection, open it on the web and click <b>Offline copy</b> next to the title. You get a zip file with the Korean and English versions, the images and the videos. Extract all files, then open <code>index.html</code> (Korean) or <code>index.en.html</code> (English) in a browser. If any file fails to download, no zip is created and the names of the failed files are shown. Each release also includes <a href="#download-manual">a zip of the manual for that version</a>. <a class="since" href="#next" title="Changed in the next version (version history)">Next</a></p>
 <div class="note"><p>The screenshots in this manual show the Korean UI. You can switch the UI to English from the language menu in the status bar.</p></div>
 
 <!-- ============================================================ 1 -->
@@ -399,6 +399,7 @@
   </tbody>
 </table></div>
 <ul>
+  <li id="download-manual">To read the manual without an internet connection, download <code>db-on-rust-&lt;version&gt;-manual.zip</code> from the same release. It contains the Korean and English versions, the images and the videos. Extract all files, then open <code>index.html</code> (Korean) or <code>index.en.html</code> (English) in a browser. <a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
   <li>You can verify the downloaded files with <code>SHA256SUMS.txt</code> (for example <code>sha256sum -c SHA256SUMS.txt --ignore-missing</code>).</li>
   <li>The executables are not code-signed. On Windows, click "More info → Run anyway" in SmartScreen. On macOS, the first time you open the app, right-click <code>db-on-rust.app</code> in Finder and choose Open, or remove the quarantine flag with <code>xattr -dr com.apple.quarantine /Applications/db-on-rust.app</code> (for the web server: <code>xattr -d com.apple.quarantine db-server</code>).</li>
   <li>Releases whose version has a suffix such as <code>-rc</code> are pre-releases.</li>
@@ -1367,7 +1368,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <p>What changed in each version. Each link in an entry jumps to the paragraph that describes the feature and highlights it. In the other direction, the version tag next to a feature (for example <a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a>) links here. Versions with <code>-rc</code> in the name are pre-releases.</p>
 <h3 id="next" class="ver-entry">Next version<span class="meta">In development</span></h3>
 <ul>
-  <li>Download the manual as an <a href="#manual-offline">offline copy</a> and read it without an internet connection.</li>
+  <li>Download the manual as an <a href="#manual-offline">offline copy</a> and read it without an internet connection. It is also available as <a href="#download-manual">a zip file in each release</a>.</li>
 </ul>
 <h3 id="v0.2.0-rc.27" class="ver-entry">v0.2.0-rc.27<span class="meta">2026-12-28</span></h3>
 <ul>

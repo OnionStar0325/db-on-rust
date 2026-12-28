@@ -12,7 +12,7 @@ Rust와 비동기 런타임(Tokio)으로 구동되는 크로스플랫폼 멀티 
 > - 데이터를 바꾸는 작업(그리드 편집 Apply, UPDATE/DELETE/DDL 실행) 전에는 백업을 권장합니다.
 > - 이 소프트웨어는 있는 그대로(AS IS) 제공되며, 사용으로 인한 데이터 손실이나 장애에 대해 책임지지 않습니다.
 
-- 📖 **사용 설명서**: [https://onionstar0325.github.io/db-on-rust/manual/](https://onionstar0325.github.io/db-on-rust/manual/)
+- 📖 **사용 설명서**: [https://onionstar0325.github.io/db-on-rust/manual/](https://onionstar0325.github.io/db-on-rust/manual/) (인터넷 없이 보려면 Releases의 `db-on-rust-<버전>-manual.zip`)
 - ⬇️ **내려받기**: [Releases](https://github.com/OnionStar0325/db-on-rust/releases/latest) (Windows, macOS, Linux)
 
 ![결과 그리드에서 셀 두 개를 고치고 UPDATE 문을 확인한 뒤 DB에 적용하는 화면](docs/manual/video/grid-edit.gif)
@@ -69,7 +69,7 @@ db-on-rust/
 │   ├── FEATURES_GUIDE.md         # 핵심 기능별 상세 구현 명세
 │   └── MANUAL_GUIDE.md           # 사용 설명서 작성 가이드 (버전 표시·버전 기록 포함)
 ├── frontend/                     # 웹 UI (React + Monaco 에디터, Vite)
-├── scripts/                      # 웹/데스크톱 빌드 스크립트
+├── scripts/                      # 웹/데스크톱 빌드, 오프라인 설명서 스크립트
 ├── crates/
 │   ├── db-core/                  # 공통 데이터 모델, 트레이트, 엔진
 │   │   ├── src/traits.rs         # DbConnection, SchemaProvider
