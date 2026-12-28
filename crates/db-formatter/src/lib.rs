@@ -71,8 +71,14 @@ impl SqlFormatter {
 
     /// 지정한 방언·모드로 포맷팅한다. 토큰화할 수 없는 SQL(닫히지 않은 문자열 등)은 그대로 돌려준다.
     pub fn format_with(&self, sql: &str, dialect: &dyn Dialect, mode: FormatMode) -> String {
+        self.format_as(sql, sql, dialect, mode)
+    }
+
+    /// `plain` 으로 토큰을 나눠 `sql` 을 포맷팅한다. `plain` 은 `sql` 과 글자 수와 줄이 같고, sqlparser 가 모르는
+    /// 리터럴(Oracle 의 `q'[It's]'`)만 보통 문자열로 바꾼 것이다. 결과에는 `sql` 의 글자가 그대로 나온다.
+    pub fn format_as(&self, sql: &str, plain: &str, dialect: &dyn Dialect, mode: FormatMode) -> String {
         let f = Fmt { cfg: &self.config };
-        let Some(tokens) = lexer::tokenize(sql, dialect) else {
+        let Some(tokens) = lexer::tokenize_as(sql, plain, dialect) else {
             return sql.to_string();
         };
         let nodes = build_tree(comments::attach(tokens));
@@ -197,7 +203,9 @@ fn write_tok(t: &Token, out: &mut String, binds: &mut Vec<String>) {
     let plain = t.text == "?"
         || t.text.strip_prefix('$').is_some_and(|r| r.chars().all(|c| c.is_ascii_digit()))
         || t.text.strip_prefix(':').is_some_and(|r| r.chars().all(|c| c.is_alphanumeric() || c == '_'));
-    if t.kind == Kind::Bind && !plain {
+    // q 따옴표(`q'[...]'`)는 sqlparser 가 `q` 와 문자열로 나눠 읽는다
+    let q_quote = t.kind == Kind::Str && t.text.trim_start_matches(['n', 'N']).starts_with(['q', 'Q']);
+    if (t.kind == Kind::Bind && !plain) || q_quote {
         out.push_str(&format!("{BIND_MARK}{}", binds.len()));
         binds.push(t.text.clone());
     } else {
@@ -1457,6 +1465,19 @@ mod ast_tests {
             ast("select /*+ index(t ix) */ a, /* c1 */ b from t where x != 1 /* c3 */ and y = 2"),
             "SELECT /*+ index(t ix) */ A\n     , /* c1 */ B\n  FROM T\n WHERE X <> 1 /* c3 */\n   AND Y = 2"
         );
+    }
+
+    #[test]
+    fn oracle_q_quotes_are_one_literal() {
+        let sql = "select q'[It's; from x]' s, nq'!a :b!' t from emp where ename = Q'{y}'; select 1 from dual";
+        let plain = "select '_[It_s; from x]' s, 'q_!a :b!' t from emp where ename = '_{y}'; select 1 from dual";
+        for mode in [FormatMode::Layout, FormatMode::Ast] {
+            let out = SqlFormatter::new(FormatterConfig::default()).format_as(sql, plain, &GenericDialect {}, mode);
+            for part in ["q'[It's; from x]' AS S", "nq'!a :b!' AS T", "ENAME = Q'{y}';", "SELECT 1"] {
+                assert!(out.contains(part), "{mode:?}: {part} in {out}");
+            }
+            assert_eq!(out.matches(';').count(), 2, "{out}");
+        }
     }
 
     #[test]

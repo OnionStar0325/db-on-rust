@@ -111,7 +111,13 @@ impl Offsets {
 
 /// sqlparser 로 토큰화한다. 토큰화에 실패하면(닫히지 않은 문자열 등) `None`.
 pub(crate) fn tokenize(src: &str, dialect: &dyn Dialect) -> Option<Vec<Token>> {
-    let spans = Tokenizer::new(dialect, src).tokenize_with_location().ok()?;
+    tokenize_as(src, src, dialect)
+}
+
+/// `plain` 으로 토큰 자리를 정하고 글자는 `src` 에서 자른다. `plain` 은 `src` 와 글자 수와 줄이 같고,
+/// sqlparser 가 모르는 리터럴(Oracle 의 q 따옴표)만 보통 문자열로 바꾼 것이다
+pub(crate) fn tokenize_as(src: &str, plain: &str, dialect: &dyn Dialect) -> Option<Vec<Token>> {
+    let spans = Tokenizer::new(dialect, plain).tokenize_with_location().ok()?;
     let chars: Vec<char> = src.chars().collect();
     let offsets = Offsets::new(&chars);
     let mut out: Vec<Token> = Vec::new();

@@ -1,5 +1,6 @@
 import { tokenize } from './sqlAliases';
 import type { SqlToken } from './sqlAliases';
+import { plainQQuotes } from './qQuote';
 import { statementAtOffset } from './sqlStatements';
 import type { SplitOptions } from './sqlStatements';
 
@@ -42,7 +43,7 @@ function candidates(sql: string, sel: TextRange, opts: SplitOptions): TextRange[
   const add = (start: number, end: number) => {
     if (end > start) out.push({ start, end });
   };
-  const tokens = tokenize(sql);
+  const tokens = tokenize(opts.plsql ? plainQQuotes(sql) : sql);
 
   // 1) 커서/선택이 들어 있는 토큰 (선택이 없으면 커서에 닿은 토큰, 이름을 먼저)
   const touching = tokens.filter((t) => t.start <= sel.start && sel.end <= t.end);

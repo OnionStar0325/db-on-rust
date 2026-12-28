@@ -1,4 +1,5 @@
 import { findAliases, nameAt, resolveAlias, routineRefAt, tableRefAt, tokenize } from './sqlAliases';
+import { plainQQuotes } from './qQuote';
 import { isDatepart } from './sqlDateparts';
 import type { SplitOptions } from './sqlStatements';
 
@@ -17,7 +18,7 @@ const refOf = (parts: string[]) => ({ schema: parts.length > 1 ? parts[parts.len
 
 /** start 에서 시작하는 이름이 날짜 부분인지 (SQL Server, MySQL, Oracle) */
 export const isDatepartAt = (sql: string, start: number, opts: SplitOptions): boolean => {
-  const tokens = tokenize(sql);
+  const tokens = tokenize(opts.plsql ? plainQQuotes(sql) : sql);
   return isDatepart(tokens, tokens.findIndex((t) => t.start === start), opts);
 };
 
@@ -26,10 +27,11 @@ export const cursorObjectKey = (o: CursorObject | null): string =>
   !o ? '' : o.type === 'column' ? `column|${o.column}|${o.tables.map((t) => `${t.schema ?? ''}.${t.name}`).join(',')}` : `${o.type}|${o.schema ?? ''}|${o.name}`;
 
 /**
- * sql 의 offset 위치 오브젝트. exclude 는 키워드·내장 함수 (대문자): 따옴표 없는 한 단어가 여기에 있으면 오브젝트가 아니다.
+ * text 의 offset 위치 오브젝트. exclude 는 키워드·내장 함수 (대문자): 따옴표 없는 한 단어가 여기에 있으면 오브젝트가 아니다.
  * opts 가 SQL Server, MySQL, Oracle 이면 날짜 부분(`DATEADD(day, ...)`, `INTERVAL 1 DAY` 의 day)도 오브젝트가 아니다
  */
-export const cursorObjectAt = (sql: string, offset: number, exclude: ReadonlySet<string> = new Set(), opts: SplitOptions = {}): CursorObject | null => {
+export const cursorObjectAt = (text: string, offset: number, exclude: ReadonlySet<string> = new Set(), opts: SplitOptions = {}): CursorObject | null => {
+  const sql = opts.plsql ? plainQQuotes(text) : text;
   const n = nameAt(sql, offset);
   if (n && isDatepartAt(sql, n.start, opts)) return null;
   const defs = findAliases(sql);

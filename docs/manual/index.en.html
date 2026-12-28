@@ -643,6 +643,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;token&gt;
   </tbody>
 </table></div>
 <p>A progress mark appears next to the line numbers of the running statement (spinning while it runs, green when it finishes). If it fails, the error and a mark on the failed statement stay below the editor. If a statement exceeds the query timeout (300 seconds by default), it is stopped in the database and reported as an error.</p>
+<p id="run-oracle-q">In Oracle, a statement is not split at a <code>;</code> or a <code>/</code> line inside a q-quoted string such as <code>q'[It's; ok]'</code>. The query after <code>WITH FUNCTION … END;</code> runs together with the function as one statement. SQL formatting leaves q-quoted strings as they are. <a class="since" href="#next" title="Changed in the next version (version history)">Next</a></p>
 <figure id="fig-27-run-error">
   <img src="img/27-run-error.png" alt="Error display: red wavy underline under a wrong column name and the error message below the editor" width="1190" height="520">
   <figcaption>Figure 5-1. A query error. The schema check underlines the wrong column name, and the error stays below the editor.</figcaption>
@@ -1393,6 +1394,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
   <li><a href="#check-mysql-unit">MySQL and MariaDB date units</a> are no longer reported as unknown columns (<code>MINUTE</code> in <code>TIMESTAMPDIFF(MINUTE, …)</code>) or syntax errors (<code>EXTRACT(YEAR_MONTH FROM …)</code>, <code>INTERVAL '1 2' DAY_HOUR</code>).</li>
   <li>Valid <a href="#check-oracle-syntax">Oracle-specific syntax</a> (<code>SYSTIMESTAMP</code>, <code>KEEP (DENSE_RANK …)</code>, <code>INSERT ALL</code>, <code>MERGE … WHERE</code>, <code>AS OF</code> and so on) is no longer reported as an error. <a href="#check-oracle-skip">Oracle statements with rare syntax</a>, such as <code>MODEL</code> or <code>XMLTABLE</code>, are left unchecked, and only those statements.</li>
   <li>In Oracle and PostgreSQL, <a href="#vars-json">the colon after a JSON key</a> (<code>JSON_OBJECT('id':empno)</code>) is no longer taken for a variable that needs a value.</li>
+  <li>Oracle statements are no longer cut inside <a href="#run-oracle-q">q-quoted strings</a> (<code>q'[It's; ok]'</code>), and SQL formatting no longer breaks these strings. Queries that start with <code>WITH FUNCTION</code> run as one statement.</li>
 </ul>
 <h3 id="v0.2.0-rc.27" class="ver-entry">v0.2.0-rc.27<span class="meta">2026-12-28</span></h3>
 <ul>

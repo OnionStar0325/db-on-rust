@@ -1,5 +1,6 @@
 import type { DatabaseKind } from '../types';
 import { postJson } from './api';
+import { qQuoteEnd } from './qQuote';
 
 export interface SqlStatement {
   text: string;
@@ -13,6 +14,8 @@ export interface SplitOptions {
   /**
    * Oracle PL/SQL 모드: `CREATE [OR REPLACE] PROCEDURE|FUNCTION|PACKAGE|TRIGGER|TYPE ...`, `DECLARE`, `BEGIN` 으로
    * 시작하는 문장은 안의 `;` 로 나누지 않고 `/` 만 있는 줄(SQL*Plus 방식)이나 스크립트 끝에서 끝난다.
+   * q 따옴표(`q'[It's; ok]'`) 안과 `WITH FUNCTION` 의 함수 본문에서도 나누지 않는다.
+   * 서버 검사의 `statements`(crates/db-server/src/oracle_syntax.rs)와 같은 자리에서 나눈다
    */
   plsql?: boolean;
   /**
@@ -44,6 +47,10 @@ const TSQL_HEAD = /^(create\s+(or\s+alter\s+)?(procedure|proc|function|trigger|v
 const GO_LINE = /^[ \t]*go[ \t]*(\r?\n|$)/i;
 
 const PLSQL_HEAD = /^(create\s+(or\s+replace\s+)?((non)?editionable\s+)?(procedure|function|package|trigger|type|library)\b|declare\b|begin\b)/i;
+/** 함수를 함께 정의하는 조회: 본문이 `END [이름];` 로 끝나고 SELECT 가 나올 때까지 한 문장이다 */
+const WITH_FUNCTION_HEAD = /^with\s+(function|procedure)\b/i;
+const QUERY_HEAD = /^(select\b|with\b|\()/i;
+const BLOCK_END = /(^|\s)end(\s+(?!(if|loop|case)\b)[\w$#]+)?\s*$/i;
 
 /**
  * 세미콜론 기준으로 SQL 스크립트를 문장 단위로 분리한다.
@@ -66,12 +73,24 @@ const scanStatements = (sql: string, opts: SplitOptions, onStatement: (s: SqlSta
   let hasCode = false;
   /** 현재 문장이 PL/SQL 블록인지 (첫 코드 글자에서 판정) */
   let inBlock = false;
+  /** `WITH FUNCTION` 본문 안: 지금 조각(`;` 사이)의 시작. 본문이 아니면 -1 */
+  let bodyPart = -1;
+  /** 바로 앞 조각이 `END;` 로 끝났는지 */
+  let bodyEnded = false;
   /** 현재 문장 구분자 (MySQL DELIMITER 로 바뀜) */
   let delim = ';';
   /** i 가 줄의 시작인지 ('/' 종료 줄 판정용) */
   const atLineStart = (k: number) => k === 0 || sql[k - 1] === '\n';
   const markCode = (k: number) => {
-    if (!hasCode && opts.plsql) inBlock = PLSQL_HEAD.test(sql.slice(k, k + 80));
+    if (!hasCode && opts.plsql) {
+      const head = sql.slice(k, k + 80);
+      inBlock = PLSQL_HEAD.test(head);
+      if (WITH_FUNCTION_HEAD.test(head)) bodyPart = k;
+    } else if (bodyEnded) {
+      // 함수 정의가 끝난 뒤의 첫 단어: 조회면 다음 `;` 에서 문장이 끝난다
+      bodyEnded = false;
+      bodyPart = QUERY_HEAD.test(sql.slice(k, k + 8)) ? -1 : k;
+    }
     if (!hasCode && opts.tsql) inBlock = TSQL_HEAD.test(sql.slice(k, k + 80));
     hasCode = true;
   };
@@ -83,6 +102,8 @@ const scanStatements = (sql: string, opts: SplitOptions, onStatement: (s: SqlSta
     if (text && hasCode) stopped = onStatement({ text, start: segStart + lead, end: segStart + lead + text.length });
     hasCode = false;
     inBlock = false;
+    bodyPart = -1;
+    bodyEnded = false;
   };
 
   while (i < sql.length && !stopped) {
@@ -90,6 +111,7 @@ const scanStatements = (sql: string, opts: SplitOptions, onStatement: (s: SqlSta
     const n = sql[i + 1];
     const goLine = opts.tsql && atLineStart(i) ? GO_LINE.exec(sql.slice(i, i + 16)) : null;
     const delimLine = opts.mysql && atLineStart(i) ? DELIMITER_LINE.exec(sql.slice(i, i + 64)) : null;
+    const quoteEnd = opts.plsql && (c === 'q' || c === 'Q' || c === 'n' || c === 'N') ? qQuoteEnd(sql, i) : -1;
     const dollar = opts.pg && c === '$' ? DOLLAR_TAG.exec(sql.slice(i, i + 64)) : null;
     if (delimLine) {
       // MySQL 구분자 변경 줄 (줄 자체는 문장에 넣지 않음)
@@ -97,6 +119,9 @@ const scanStatements = (sql: string, opts: SplitOptions, onStatement: (s: SqlSta
       delim = delimLine[1];
       i += delimLine[0].length;
       segStart = i;
+    } else if (quoteEnd > 0) {
+      markCode(i);
+      i = quoteEnd;
     } else if (dollar) {
       // PostgreSQL 달러 인용 본문: 같은 태그가 다시 나올 때까지 건너뛴다
       markCode(i);
@@ -127,6 +152,10 @@ const scanStatements = (sql: string, opts: SplitOptions, onStatement: (s: SqlSta
       push(i);
       i++;
       segStart = i;
+    } else if (bodyPart >= 0 && c === ';') {
+      bodyEnded = BLOCK_END.test(sql.slice(bodyPart, i));
+      bodyPart = i + 1;
+      i++;
     } else if (!inBlock && sql.startsWith(delim, i)) {
       push(i);
       i += delim.length;

@@ -10,6 +10,7 @@ import { EDITOR_FONT_FAMILY, EDITOR_FONT_MAX, EDITOR_FONT_MIN, EDITOR_FONT_SIZE 
 import { releaseConflictingMonacoKeys } from '../utils/monacoKeys';
 import { toMonacoSnippet } from '../settings/liveTemplate';
 import { registerSqlLanguage, routineExcludeFor, SQL_LANGUAGE_ID } from './sqlLanguage';
+import { plainQQuotes } from '../utils/qQuote';
 import { splitOptionsFor, statementAtOffset } from '../utils/sqlStatements';
 import { CursorObject, cursorObjectAt, isDatepartAt } from '../utils/cursorObject';
 import { nameOccurrences, nextOccurrence } from '../utils/sqlOccurrences';
@@ -702,7 +703,8 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
     const monaco = monacoRef.current;
 
     const editorKind = () => (connectionUrlRef.current ? dbKindFromUrl(connectionUrlRef.current) : 'custom');
-    // 커서가 있는 문장과 그 안의 상대 위치 (스크립트 전체가 아니라 문장 하나만 본다)
+    // 커서가 있는 문장과 그 안의 상대 위치 (스크립트 전체가 아니라 문장 하나만 본다).
+    // text 는 이름을 찾을 때 쓰고(Oracle 의 q 따옴표는 보통 문자열로 바꾼 것), 화면에는 원문 raw 를 보여 준다
     const statementAt = (model: any, position: any) => {
       const full: string = modelText(model);
       const offset: number = model.getOffsetAt(position);
@@ -710,7 +712,8 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
       const stmt = statementAtOffset(full, offset, splitOptionsFor(kind));
       const inside = stmt && offset >= stmt.start && offset <= stmt.end;
       const base = inside ? stmt!.start : 0;
-      return { text: inside ? stmt!.text : full, base, rel: offset - base };
+      const raw = inside ? stmt!.text : full;
+      return { text: kind === 'oracle' ? plainQQuotes(raw) : raw, raw, base, rel: offset - base };
     };
     const rangeOf = (model: any, base: number, start: number, end: number) => {
       const s = model.getPositionAt(base + start);
@@ -734,10 +737,10 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
       return pad === Infinity ? s : [lines[0], ...lines.slice(1).map((l) => l.slice(pad))].join('\n');
     };
     const code = (s: string) => '```' + SQL_LANGUAGE_ID + '\n' + s.replace(/```/g, "'''") + '\n```';
-    const aliasMarkdown = (def: AliasDef) =>
+    const aliasMarkdown = (def: AliasDef, raw: string) =>
       def.target.kind === 'table'
         ? tRef.current('editor.aliasTable', { alias: def.alias, table: def.target.text })
-        : `${tRef.current(def.cte ? 'editor.aliasCte' : 'editor.aliasInlineView', { alias: def.alias })}\n\n${code(dedent(def.target.text))}`;
+        : `${tRef.current(def.cte ? 'editor.aliasCte' : 'editor.aliasInlineView', { alias: def.alias })}\n\n${code(dedent(raw.slice(def.target.start, def.target.end)))}`;
 
     const definition = monaco.languages.registerDefinitionProvider(SQL_LANGUAGE_ID, {
       provideDefinition: (model: any, position: any) => {
@@ -779,16 +782,16 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
     const hover = monaco.languages.registerHoverProvider(SQL_LANGUAGE_ID, {
       provideHover: async (model: any, position: any) => {
         if (model !== editorRef.current?.getModel()) return null;
-        const { text, base, rel } = statementAt(model, position);
+        const { text, raw, base, rel } = statementAt(model, position);
         const hit = aliasAt(text, rel);
         if (!hit) return null;
-        return { range: rangeOf(model, base, hit.n.start, hit.n.end), contents: [{ value: aliasMarkdown(hit.def) }] };
+        return { range: rangeOf(model, base, hit.n.start, hit.n.end), contents: [{ value: aliasMarkdown(hit.def, raw) }] };
       },
     });
 
     // Ctrl+Q: 커서 위치 오브젝트의 정의 (테이블/뷰는 코멘트·인덱스도)
     quickDescribeRef.current = async (model: any, position: any): Promise<QuickViewContent> => {
-      const { text, rel } = statementAt(model, position);
+      const { text, raw, rel } = statementAt(model, position);
       const n = nameAt(text, rel);
       if (!n || isDatepartAt(text, n.start, splitOptionsFor(editorKind()))) return { message: tRef.current('editor.defNoObject') };
       const defs = findAliases(text);
@@ -797,7 +800,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
       const own = aliasAt(text, rel)?.def ?? null;
       const def = own ?? (viaQualifier && !defs.some((d) => d.target.kind === 'table' && d.target.parts?.join('.') === `${n.qualifier}.${n.name}`) ? viaQualifier : null);
       if (def && def.target.kind === 'subquery') {
-        return { lead: tRef.current(def.cte ? 'editor.aliasCte' : 'editor.aliasInlineView', { alias: def.alias }), code: dedent(def.target.text) };
+        return { lead: tRef.current(def.cte ? 'editor.aliasCte' : 'editor.aliasInlineView', { alias: def.alias }), code: dedent(raw.slice(def.target.start, def.target.end)) };
       }
       const parts = def ? def.target.parts! : n.qualifier ? [n.qualifier, n.name] : [n.name];
       const url = connectionUrlRef.current;

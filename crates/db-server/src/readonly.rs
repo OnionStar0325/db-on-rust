@@ -24,6 +24,9 @@ const WRITES: &[&str] = &[
 /// 토큰으로 나누지 못하는 문장은 `db_core::is_read_only_sql` 의 보수적인 판정을 따른다.
 pub fn is_read_only_statement(sql: &str, kind: DatabaseKind) -> bool {
     let dialect = dialect_for(kind);
+    // Oracle 의 q 따옴표 안의 단어와 `;` 도 보지 않는다
+    let plain = if kind == DatabaseKind::Oracle { db_core::plain_q_quotes(sql) } else { None };
+    let sql = plain.as_deref().unwrap_or(sql);
     let Ok(tokens) = Tokenizer::new(dialect.as_ref(), sql).tokenize() else {
         return db_core::is_read_only_sql(sql) || db_core::is_transaction_control(sql);
     };
@@ -51,6 +54,15 @@ mod tests {
 
     fn ro(sql: &str, kind: DatabaseKind) -> bool {
         is_read_only_statement(sql, kind)
+    }
+
+    #[test]
+    fn words_in_oracle_q_quotes_are_text() {
+        for sql in ["SELECT q'[It's; delete]' FROM dual", "SELECT q'[a 'b drop table' ]' FROM dual"] {
+            assert!(ro(sql, DatabaseKind::Oracle), "{sql}");
+        }
+        assert!(!ro("SELECT q'[a'b]' FROM dual; DELETE FROM t", DatabaseKind::Oracle));
+        assert!(!ro("SELECT q'[a 'b delete' ]' FROM t", DatabaseKind::Mysql));
     }
 
     #[test]

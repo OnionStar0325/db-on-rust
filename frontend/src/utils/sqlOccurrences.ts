@@ -1,5 +1,6 @@
 import { findAliases, isName, tokenize, unquoteName } from './sqlAliases';
 import { isDatepart } from './sqlDateparts';
+import { plainQQuotes } from './qQuote';
 import { statementAtOffset } from './sqlStatements';
 import type { SplitOptions } from './sqlStatements';
 
@@ -23,7 +24,8 @@ export const nameOccurrences = (sql: string, start: number, end: number, opts: S
   if (end <= start) return null;
   const stmt = statementAtOffset(sql, start, opts);
   if (!stmt || start < stmt.start || end > stmt.end) return null;
-  const text = sql.slice(stmt.start, stmt.end);
+  const raw = sql.slice(stmt.start, stmt.end);
+  const text = opts.plsql ? plainQQuotes(raw) : raw;
   const base = stmt.start;
   const tokens = tokenize(text);
   const selIdx = tokens.findIndex((t) => t.start + base === start && t.end + base === end && isName(t));

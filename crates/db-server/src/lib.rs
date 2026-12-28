@@ -960,7 +960,11 @@ async fn format_sql(
         _ => FormatMode::Layout,
     };
     let formatted = match payload.kind {
-        Some(kind) => state.formatter.format_with(&payload.sql, validate::dialect_for(kind).as_ref(), mode),
+        Some(kind) => {
+            // sqlparser 는 Oracle 의 q 따옴표를 모른다
+            let plain = if kind == DatabaseKind::Oracle { db_core::plain_q_quotes(&payload.sql) } else { None };
+            state.formatter.format_as(&payload.sql, plain.as_deref().unwrap_or(&payload.sql), validate::dialect_for(kind).as_ref(), mode)
+        }
         None => state.formatter.format_with(&payload.sql, &sqlparser::dialect::GenericDialect {}, mode),
     };
     Json(FormatResponse { formatted })
@@ -1646,6 +1650,7 @@ async fn grid_context(
     Json(req): Json<GridContextRequest>,
 ) -> Json<GridContextResponse> {
     let masked = state.binder.lock().unwrap().mask_variables(&req.sql, req.kind);
+    let masked = if req.kind == DatabaseKind::Oracle { db_core::plain_q_quotes(&masked).unwrap_or(masked) } else { masked };
     let none = GridContextResponse { table: None, schema: None, primary_keys: vec![] };
 
     // 동기 블록: 파서/방언 객체(Send 아님)가 await 지점을 넘지 않도록 분리

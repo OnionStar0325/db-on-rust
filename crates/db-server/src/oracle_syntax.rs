@@ -207,7 +207,8 @@ impl<'a> Stmt<'a> {
     }
 }
 
-/// 토큰을 문장으로 나눈다: [시작, 끝) 토큰 번호 (`;` 제외). `WITH FUNCTION` 의 함수 본문은 그 뒤의 SELECT 까지 한 문장
+/// 토큰을 문장으로 나눈다: [시작, 끝) 토큰 번호 (`;` 제외). `WITH FUNCTION` 은 `END [이름];` 뒤의 SELECT 까지 한 문장.
+/// 실행할 때의 `splitStatements`(frontend/src/utils/sqlStatements.ts)와 같은 자리에서 나눈다
 fn statements(tokens: &[TokenWithSpan]) -> Vec<(usize, usize)> {
     let mut parts = Vec::new();
     let mut from = 0;
@@ -231,12 +232,21 @@ fn statements(tokens: &[TokenWithSpan]) -> Vec<(usize, usize)> {
             .collect()
     };
     let head = |p, k: usize, options: &[&str]| words(p).get(k).is_some_and(|w| options.iter().any(|o| w.eq_ignore_ascii_case(o)));
+    // 함수 본문의 끝: `END` 나 `END 이름` (`END IF`, `END LOOP`, `END CASE` 는 아니다)
+    let ends_block = |(a, b): (usize, usize)| {
+        let mut last = tokens[a..b].iter().rev().filter(|t| !matches!(t.token, Token::Whitespace(_))).map(|t| match &t.token {
+            Token::Word(w) if w.quote_style.is_none() => w.value.to_ascii_uppercase(),
+            _ => String::new(),
+        });
+        let (name, end) = (last.next().unwrap_or_default(), last.next().unwrap_or_default());
+        name == "END" || (end == "END" && !name.is_empty() && !matches!(name.as_str(), "IF" | "LOOP" | "CASE"))
+    };
     let mut out: Vec<(usize, usize)> = Vec::with_capacity(parts.len());
     let mut i = 0;
     while i < parts.len() {
         let mut part = parts[i];
         if head(part, 0, &["WITH"]) && head(part, 1, &["FUNCTION", "PROCEDURE"]) {
-            if let Some(j) = (i + 1..parts.len()).find(|&j| head(parts[j], 0, &["SELECT", "WITH", "("])) {
+            if let Some(j) = (i + 1..parts.len()).find(|&j| head(parts[j], 0, &["SELECT", "WITH", "("]) && ends_block(parts[j - 1])) {
                 part.1 = parts[j].1;
                 i = j;
             }
