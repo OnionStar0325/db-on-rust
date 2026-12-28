@@ -196,13 +196,16 @@ impl VariableBinder {
 }
 
 /// JSON 을 만드는 함수에서 키와 값을 나누는 콜론의 바이트 위치 (`JSON_OBJECT('id':empno)`).
-/// 서버가 받는 자리만 본다 (Oracle 26ai, PostgreSQL 18 에서 확인):
+/// 서버가 받는 자리만 본다 (Oracle 26ai, PostgreSQL 18, SQL Server 2025 에서 확인):
 /// - Oracle: `JSON_OBJECT(...)`, `JSON {...}`. 키가 문자열이나 `)` 로 끝날 때만. 이름 뒤의 `:x` 는 Oracle 도 변수로 읽는다
-/// - PostgreSQL: `JSON_OBJECT(...)`, `JSON_OBJECTAGG(...)`. `::` 는 형 변환이다
+/// - PostgreSQL, SQL Server: `JSON_OBJECT(...)`, `JSON_OBJECTAGG(...)`. 키는 이름이나 식이어도 된다.
+///   `::` 는 PostgreSQL 에서는 형 변환이고, SQL Server 는 이 자리에서 받지 않는다
 fn json_key_colons(sql: &str, kind: DatabaseKind) -> BTreeSet<usize> {
     let mut found = BTreeSet::new();
     let oracle = kind == DatabaseKind::Oracle;
-    if !(oracle || kind == DatabaseKind::Postgres) || !sql.contains(':') || !sql.as_bytes().windows(4).any(|w| w.eq_ignore_ascii_case(b"json")) {
+    let postgres = kind == DatabaseKind::Postgres;
+    let mssql = kind == DatabaseKind::Mssql;
+    if !(oracle || postgres || mssql) || !sql.contains(':') || !sql.as_bytes().windows(4).any(|w| w.eq_ignore_ascii_case(b"json")) {
         return found;
     }
     // 길이가 같은 글자로만 바꾸므로 위치가 그대로다
@@ -254,7 +257,7 @@ fn json_key_colons(sql: &str, kind: DatabaseKind) -> BTreeSet<usize> {
             }
             b'\'' => {
                 // PostgreSQL 의 E'...' 는 역슬래시로 이스케이프한다
-                let escapes = !oracle && prev == Prev::Name && word.eq_ignore_ascii_case("e") && b[i - 1].eq_ignore_ascii_case(&b'e');
+                let escapes = postgres && prev == Prev::Name && word.eq_ignore_ascii_case("e") && b[i - 1].eq_ignore_ascii_case(&b'e');
                 i += 1;
                 while i < b.len() && (b[i] != b'\'' || b.get(i + 1) == Some(&b'\'')) {
                     i += if b[i] == b'\'' || (escapes && b[i] == b'\\') { 2 } else { 1 };
@@ -267,7 +270,16 @@ fn json_key_colons(sql: &str, kind: DatabaseKind) -> BTreeSet<usize> {
                 prev = Prev::Name;
                 word = "";
             }
-            b'$' if !oracle && (next == b'$' || next.is_ascii_alphabetic() || next == b'_') && !(prev == Prev::Name && is_name(b[i - 1])) => {
+            b'[' if mssql => {
+                // 대괄호 이름 `[it's]`. 안의 `]` 는 `]]` 로 쓴다
+                i = until(i + 1, "]");
+                while b.get(i) == Some(&b']') {
+                    i = until(i + 1, "]");
+                }
+                prev = Prev::Name;
+                word = "";
+            }
+            b'$' if postgres && (next == b'$' || next.is_ascii_alphabetic() || next == b'_') && !(prev == Prev::Name && is_name(b[i - 1])) => {
                 // 달러 인용 `$tag$ ... $tag$`. 아니면 변수 `$name` 이다
                 let tag = b[i + 1..].iter().position(|&c| !is_name(c) || c == b'$').map(|k| i + 1 + k).filter(|&k| b[k] == b'$');
                 i = match tag {
@@ -459,7 +471,7 @@ mod json_key_tests {
 
     #[test]
     fn json_keys_are_not_variables() {
-        // (SQL, Oracle, PostgreSQL)
+        // (SQL, Oracle, PostgreSQL. SQL Server 는 PostgreSQL 과 같다)
         for (sql, oracle, pg) in [
             ("JSON_OBJECT('id':empno)", "", ""),
             ("json_object ('id' :empno, 'n':ename)", "", ""),
@@ -485,6 +497,15 @@ mod json_key_tests {
         ] {
             assert_eq!(vars(sql, DatabaseKind::Oracle), oracle, "Oracle {sql}");
             assert_eq!(vars(sql, DatabaseKind::Postgres), pg, "PostgreSQL {sql}");
+            assert_eq!(vars(sql, DatabaseKind::Mssql), pg, "SQL Server {sql}");
+        }
+        for (sql, expected) in [
+            ("SELECT JSON_OBJECT([it's] :id, N'a':b, @k :c, \"d\" :e, [x]]y] :z) WHERE id = :id", "id"),
+            ("SELECT JSON_OBJECT('a':b NULL ON NULL), JSON_OBJECTAGG(name :v) FROM t WHERE x = :x", "x"),
+            ("SELECT JSON_OBJECT('a':geography::Point(:lat, :lon, 4326)), [json_object]('b' :c)", "c lat lon"),
+            ("SELECT dbo.JSON_OBJECT('id':x), JSON_ARRAY('a' :b), [t:x]", "b x"),
+        ] {
+            assert_eq!(vars(sql, DatabaseKind::Mssql), expected, "SQL Server {sql}");
         }
         assert_eq!(vars("SELECT JSON{'id':empno, 'b' : :v} FROM emp WHERE x = :w", DatabaseKind::Oracle), "v w");
         assert_eq!(vars("JSON_OBJECT(q'[it's]':empno)", DatabaseKind::Oracle), "");
@@ -512,7 +533,7 @@ mod json_key_tests {
             }
         }
         // 이 문법을 받지 않는 DB 에서는 전과 같다
-        for kind in [DatabaseKind::Mysql, DatabaseKind::Mssql, DatabaseKind::Sqlite, DatabaseKind::Custom] {
+        for kind in [DatabaseKind::Mysql, DatabaseKind::Sqlite, DatabaseKind::Custom] {
             assert_eq!(vars("JSON_OBJECT('id':empno)", kind), "empno");
         }
     }
