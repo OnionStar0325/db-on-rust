@@ -116,17 +116,39 @@ pub fn oracle_lock_wait(sql: &str) -> Option<(&str, Option<u64>)> {
 /// PostgreSQL 의 행을 잠그는 조회인지: `FOR UPDATE`, `FOR NO KEY UPDATE`, `FOR SHARE`, `FOR KEY SHARE` (CTE 나 서브쿼리 안 포함).
 /// 문자열(`E'...'`, 달러 인용 포함), 따옴표 이름, 주석(중첩 포함) 안의 글자는 보지 않는다
 pub fn is_postgres_locking_select(sql: &str) -> bool {
+    let w = postgres_words(sql);
+    let is = |i: usize, word: &str| w.get(i).is_some_and(|x| x.eq_ignore_ascii_case(word));
+    (0..w.len()).filter(|&i| is(i, "for")).any(|i| {
+        let i = i + 1;
+        is(i, "update") || is(i, "share") || (is(i, "key") && is(i + 1, "share")) || (is(i, "no") && is(i + 1, "key") && is(i + 2, "update"))
+    })
+}
+
+/// PostgreSQL: 앞에 세이브포인트를 둘 수 없는 글인지. 트랜잭션을 열거나 끝내거나 세이브포인트를 다루는 문장이 (여러 문장 중 하나라도) 있으면
+/// 앱의 세이브포인트가 사라지거나 사용자의 것을 지우고, `SET TRANSACTION` 과 스냅샷 내보내기는 세이브포인트 안에서 실패한다
+pub fn postgres_controls_transaction(sql: &str) -> bool {
+    let words = postgres_words(sql);
+    words.iter().any(|w| w.eq_ignore_ascii_case("pg_export_snapshot"))
+        || words.split(|w| *w == ";").any(|s| {
+            let is = |i: usize, word: &str| s.get(i).is_some_and(|x| x.eq_ignore_ascii_case(word));
+            ["begin", "start", "commit", "end", "rollback", "abort", "savepoint", "release", "set"].iter().any(|k| is(0, k))
+                || (is(0, "prepare") && is(1, "transaction"))
+        })
+}
+
+/// PostgreSQL: 커밋하는 문장인지. 앞선 오류로 중단된 트랜잭션이면 서버는 이런 문장을 받고 성공처럼 답하면서 롤백한다
+pub fn is_postgres_commit(sql: &str) -> bool {
+    let w = postgres_words(sql);
+    let is = |i: usize, word: &str| w.get(i).is_some_and(|x| x.eq_ignore_ascii_case(word));
+    is(0, "commit") || is(0, "end") || is(0, "prepare") && is(1, "transaction")
+}
+
+/// PostgreSQL 글의 단어들. 문자열(`E'...'`, 달러 인용 포함), 따옴표 이름, 주석(중첩 포함) 안은 보지 않는다.
+/// 문자열, 이름, 기호 자리에는 빈 단어를 넣어 앞뒤가 이어지지 않게 하고, 문장 끝은 `;` 다
+fn postgres_words(sql: &str) -> Vec<&str> {
     let b = sql.as_bytes();
     let is_name = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80;
-    // 최근 단어들. 식별자나 문자열이 끼면 빈 단어를 넣어 앞뒤가 이어지지 않게 한다
-    let mut recent = ["", "", "", ""];
-    let mut push = |w| {
-        recent = [recent[1], recent[2], recent[3], w];
-        let is = |i: usize, w: &str| recent[i].eq_ignore_ascii_case(w);
-        (is(2, "for") && (is(3, "update") || is(3, "share")))
-            || (is(1, "for") && is(2, "key") && is(3, "share"))
-            || (is(0, "for") && is(1, "no") && is(2, "key") && is(3, "update"))
-    };
+    let mut words = Vec::new();
     let after = |from: usize, end: &str| sql.get(from..).and_then(|s| s.find(end)).map_or(b.len(), |k| from + k + end.len());
     let mut i = 0;
     while i < b.len() {
@@ -150,31 +172,33 @@ pub fn is_postgres_locking_select(sql: &str) -> bool {
                     i += if escapes && b[i] == b'\\' { 2 } else { 1 };
                 }
                 i += 1;
-                push("");
+                words.push("");
             }
             (b'$', _) if i == 0 || !is_name(b[i - 1]) => {
                 let tag = b[i + 1..].iter().position(|&c| !is_name(c)).map(|k| i + 1 + k).filter(|&k| b[k] == b'$' && !b[i + 1].is_ascii_digit());
                 i = tag.map_or(i + 1, |t| after(t + 1, &sql[i..=t]));
-                push("");
+                words.push("");
             }
             (c, _) if is_name(c) => {
                 let from = i;
                 while i < b.len() && is_name(b[i]) {
                     i += 1;
                 }
-                if push(&sql[from..i]) {
-                    return true;
-                }
+                words.push(&sql[from..i]);
+            }
+            (b';', _) => {
+                words.push(";");
+                i += 1;
             }
             (c, _) => {
                 if !c.is_ascii_whitespace() {
-                    push("");
+                    words.push("");
                 }
                 i += 1;
             }
         }
     }
-    false
+    words
 }
 
 /// 트랜잭션을 열거나 끝내거나 되돌리는 문장인지 (BEGIN/START/COMMIT/ROLLBACK/END/ABORT/RELEASE).
@@ -247,6 +271,33 @@ mod tests {
             "SELECT $a$ unclosed for update",
         ] {
             assert!(!is_postgres_locking_select(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn postgres_transaction_control_in_a_text() {
+        for sql in [
+            "COMMIT",
+            "/* a /* b */ */ begin",
+            "UPDATE t SET a = 1; -- x\n commit",
+            "SELECT ';' ; SAVEPOINT a; SELECT 1",
+            "ROLLBACK TO a",
+            "release a",
+            "SET TRANSACTION READ ONLY",
+            "PREPARE TRANSACTION 'x'",
+            "SELECT pg_export_snapshot()",
+        ] {
+            assert!(postgres_controls_transaction(sql), "{sql}");
+        }
+        for sql in [
+            "UPDATE t SET a = 1",
+            "SELECT 1; SELECT '; commit; '; SELECT $$; commit; $$ -- ; commit",
+            "DO $x$ BEGIN PERFORM 1; END; $x$",
+            "SELECT CASE WHEN a THEN 1 END, \"commit\" FROM t; DELETE FROM t",
+            "PREPARE p AS SELECT 1",
+            "CALL p()",
+        ] {
+            assert!(!postgres_controls_transaction(sql), "{sql}");
         }
     }
 

@@ -20,6 +20,6 @@ pub use model::*;
 pub use q_quote::plain_q_quotes;
 pub use traits::{AbandonedStatement, CancelHandle, DbConnection, DbDriver, SchemaProvider};
 pub use txsql::{
-    ends_transaction_sql, is_dml_sql, is_oracle_locking_select, is_postgres_locking_select, is_query_sql, is_read_only_sql, is_transaction_control,
+    ends_transaction_sql, is_dml_sql, is_oracle_locking_select, is_postgres_commit, is_postgres_locking_select, postgres_controls_transaction, is_query_sql, is_read_only_sql, is_transaction_control,
     oracle_lock_wait, oracle_undoable,
 };

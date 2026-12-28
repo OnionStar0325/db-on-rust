@@ -57,7 +57,7 @@ where
         match tokio::time::timeout_at(wait.min(deadline), &mut fut).await {
             Ok(Ok(v)) => return Cancellable { result: Ok(v), clean: true },
             // 사실을 더 알려 주는 오류는 그대로 둔다
-            Ok(Err(e @ (DbError::CancelledWithNote(_) | DbError::CommitUnknown(_)))) => return Cancellable { result: Err(e), clean: true },
+            Ok(Err(e @ (DbError::CancelledWithNote(_) | DbError::CommitUnknown(_) | DbError::RolledBack(_)))) => return Cancellable { result: Err(e), clean: true },
             Ok(Err(_)) => return Cancellable { result: Err(DbError::Cancelled), clean: true },
             Err(_) if tokio::time::Instant::now() >= deadline && handle.is_committing() => {
                 if commit_seen {

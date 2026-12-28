@@ -13,7 +13,7 @@ use db_core::{
     RoutineMeta, RoutineParam, RowCursor, RowData, SchemaProvider, SequenceMeta, TableMeta,
 };
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio_postgres::types::Type;
@@ -199,7 +199,7 @@ impl DbDriver for PostgresDriver {
             .parse::<Config>()
             .map(|c| !matches!(c.get_ssl_mode(), tokio_postgres::config::SslMode::Disable))
             .unwrap_or(true);
-        let cancel = Arc::new(PgCancel { token: client.cancel_token(), tls });
+        let cancel = Arc::new(PgCancel { token: client.cancel_token(), tls, hold: Default::default(), sent: Default::default(), sending: Default::default() });
         Ok(Box::new(PostgresConnection { client, manual: false, cancel, prepared: HashMap::new() }))
     }
 
@@ -291,11 +291,15 @@ fn convert_row(row: &tokio_postgres::SimpleQueryRow, cols: &[(String, Type)]) ->
 }
 
 async fn run_query(client: &Client, sql: &str) -> Result<QueryResult, DbError> {
-    let start = Instant::now();
     let described = describe(client, sql).await;
+    run_described(client, sql, described).await
+}
+
+async fn run_described(client: &Client, sql: &str, described: Option<Vec<(String, Type)>>) -> Result<QueryResult, DbError> {
+    let start = Instant::now();
     let messages = client.simple_query(sql).await.map_err(qerr)?;
 
-    let mut columns: Vec<(String, Type)> = described.clone().unwrap_or_default();
+    let mut columns: Vec<(String, Type)> = described.unwrap_or_default();
     let mut rows = Vec::new();
     let mut affected = 0u64;
     for msg in &messages {
@@ -337,34 +341,221 @@ pub struct PostgresConnection {
 /// 연결마다 보관하는 준비된 문장 수. 넘으면 비우고 다시 쌓는다 (서버 쪽 문장은 drop 될 때 닫힌다)
 const PG_PREPARED_MAX: usize = 64;
 
-/// PostgreSQL 취소 요청: 서버에 새 연결을 열어 이 세션(백엔드 PID)의 실행 중인 문장을 멈추게 한다.
-/// 연결은 그대로 쓸 수 있다 (트랜잭션 안이었다면 그 트랜잭션은 오류 상태가 되어 롤백해야 한다)
+/// PostgreSQL 취소 요청: 서버에 새 연결을 열어 이 세션(백엔드 PID)의 실행 중인 문장을 멈추게 한다. 연결은 그대로 쓸 수 있다.
+/// 요청은 그때 실행 중인 문장이 무엇이든 멈추므로, 세이브포인트를 걸고 푸는 동안에는 보내지 않는다
 struct PgCancel {
     token: tokio_postgres::CancelToken,
     tls: bool,
+    hold: AtomicBool,
+    /// 요청을 보낸 적이 있다: 신호가 문장이 끝난 뒤에 늦게 닿을 수 있다
+    sent: AtomicBool,
+    /// 보내는 중인 요청. 기다리다 그만둬도 요청은 계속 가므로 여기에 남겨 두고 끝까지 확인한다
+    sending: tokio::sync::Mutex<Option<tokio::task::JoinHandle<Result<(), DbError>>>>,
 }
 
 #[async_trait]
 impl CancelHandle for PgCancel {
     async fn cancel(&self) -> Result<(), DbError> {
-        let res = if self.tls {
-            self.token.cancel_query(tls_connector()?).await
-        } else {
-            self.token.cancel_query(tokio_postgres::NoTls).await
+        let mut sending = self.sending.lock().await;
+        if self.hold.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.sent.store(true, Ordering::SeqCst);
+        let request = sending.get_or_insert_with(|| {
+            let (token, tls) = (self.token.clone(), self.tls);
+            tokio::spawn(async move {
+                let res = if tls { token.cancel_query(tls_connector()?).await } else { token.cancel_query(tokio_postgres::NoTls).await };
+                res.map_err(|e| DbError::QueryError(format!("cancel request failed: {e}")))
+            })
+        });
+        let res = request.await.unwrap_or(Ok(()));
+        *sending = None;
+        res
+    }
+}
+
+/// 요청이 서버에 도착한 뒤 신호가 문장에 닿을 때까지 넉넉히 기다리는 문장
+const LATE_CANCEL: &str = "SELECT pg_sleep(0.1)";
+
+impl PgCancel {
+    /// 이제부터 취소 요청을 보내지 않고, 보내던 요청은 다 갈 때까지 기다린다
+    async fn stop(&self) {
+        self.hold.store(true, Ordering::SeqCst);
+        let mut sending = self.sending.lock().await;
+        if let Some(request) = sending.as_mut() {
+            if tokio::time::timeout(Duration::from_secs(5), &mut *request).await.is_err() {
+                request.abort();
+            }
+        }
+        *sending = None;
+    }
+
+    /// 새 작업을 시작한다: 앞 작업의 요청이 이 작업을 멈추지 않게 정리하고 취소를 받는다
+    async fn ready(&self) {
+        self.stop().await;
+        self.sent.store(false, Ordering::SeqCst);
+        self.allow();
+    }
+
+    fn allow(&self) {
+        self.hold.store(false, Ordering::SeqCst);
+    }
+}
+
+const SAVEPOINT: &str = "SAVEPOINT dbtool_cancel";
+
+/// 수동 커밋의 문장 하나를 감싼 세이브포인트: 취소하면(시간 제한 포함) 그 문장만 되돌리고 앞선 변경은 남긴다.
+/// 문장이 스스로 실패했을 때는 건드리지 않는다 (트랜잭션이 중단되는 PostgreSQL 의 동작 그대로)
+struct Guard {
+    client: Arc<Client>,
+    cancel: Arc<PgCancel>,
+    token: CancellationToken,
+}
+
+impl Guard {
+    /// 문장을 되돌리고 세이브포인트는 남겨 둔다
+    async fn undo(&self) -> Result<(), DbError> {
+        self.client.simple_query("ROLLBACK TO SAVEPOINT dbtool_cancel").await.map(|_| ()).map_err(qerr)
+    }
+
+    /// 문장이 끝났다: 세이브포인트를 푼다. 취소됐으면 먼저 되돌린다
+    async fn finish<T>(self, result: Result<T, DbError>) -> Result<T, DbError> {
+        self.cancel.stop().await;
+        let late = result.is_ok() && self.cancel.sent.swap(false, Ordering::SeqCst);
+        // 취소가 닿기 전에 끝난 문장: 늦은 신호가 다음 문장(커밋 등)을 멈추지 않게 세이브포인트 안에서 받아 낸다
+        let result = match result {
+            Ok(v) if late => self.client.simple_query(LATE_CANCEL).await.map(|_| v).map_err(qerr),
+            r => r,
         };
-        res.map_err(|e| DbError::QueryError(format!("cancel request failed: {e}")))
+        match result {
+            Ok(v) => self.client.simple_query("RELEASE SAVEPOINT dbtool_cancel").await.map(|_| v).map_err(qerr),
+            Err(_) if self.token.is_cancelled() => {
+                match self.client.simple_query("ROLLBACK TO SAVEPOINT dbtool_cancel; RELEASE SAVEPOINT dbtool_cancel").await {
+                    Ok(_) => Err(DbError::Cancelled),
+                    Err(e) => Err(DbError::CancelledWithNote(format!("The statement could not be undone ({}). Roll back the transaction", qerr(e)))),
+                }
+            }
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// 트랜잭션이 앞선 오류로 중단된 상태 (서버는 이때 COMMIT 을 받아도 성공처럼 답하고 롤백한다)
+fn is_aborted(e: &tokio_postgres::Error) -> bool {
+    e.code() == Some(&tokio_postgres::error::SqlState::IN_FAILED_SQL_TRANSACTION)
+}
+
+impl PostgresConnection {
+    /// 수동 커밋 모드에서 문장을 시작한다: 필요하면 트랜잭션을 열고 (PostgreSQL 에는 세션 단위 autocommit 설정이 없다)
+    /// 그 문장만 되돌릴 수 있게 세이브포인트를 건다. 조회 문장은 트랜잭션을 열지 않으며(`begin` 이면 연다), 트랜잭션이 없으면 None 이다
+    async fn guard(&self, sql: &str, begin: bool, token: &CancellationToken) -> Result<Option<Guard>, DbError> {
+        self.cancel.ready().await;
+        self.cancel.stop().await;
+        let begin = begin || !db_core::is_read_only_sql(sql);
+        let set = if begin { self.client.simple_query(&format!("BEGIN; {SAVEPOINT}")).await } else { self.client.simple_query(SAVEPOINT).await };
+        let guard = match set {
+            Ok(_) => Some(Guard { client: self.client.clone(), cancel: self.cancel.clone(), token: token.clone() }),
+            Err(e) if e.code() == Some(&tokio_postgres::error::SqlState::NO_ACTIVE_SQL_TRANSACTION) => None,
+            Err(e) => return Err(qerr(e)),
+        };
+        self.cancel.allow();
+        if !token.is_cancelled() {
+            return Ok(guard);
+        }
+        match guard {
+            Some(g) => g.finish(Err(DbError::Cancelled)).await,
+            None => Err(DbError::Cancelled),
+        }
+    }
+
+    /// 트랜잭션을 다루는 문장(세이브포인트로 감쌀 수 없다)을 그대로 실행한다. 직접 쓴 COMMIT 도 롤백됐으면 성공이라고 하지 않는다
+    async fn run_control(&self, sql: &str) -> Result<QueryResult, DbError> {
+        if !db_core::is_transaction_control(sql) && (!db_core::is_read_only_sql(sql) || is_cursor_query(sql)) {
+            self.client.simple_query("BEGIN").await.map_err(qerr)?;
+        }
+        self.run_commit(sql).await?;
+        // 여러 문장은 prepare 할 수 없고, 열린 트랜잭션에서 실패한 prepare 는 그 트랜잭션을 중단시킨다
+        run_described(&self.client, sql, None).await
+    }
+
+    /// `sql` 이 커밋하는 문장이면 서버가 커밋할 수 있는 상태인지 먼저 확인한다.
+    /// 중단된 트랜잭션이면 롤백하고 오류를 돌려준다
+    async fn run_commit(&self, sql: &str) -> Result<(), DbError> {
+        if db_core::is_postgres_commit(sql) {
+            if let Err(e) = self.client.simple_query("SELECT 1").await {
+                return Err(self.not_committed(e).await);
+            }
+        }
+        Ok(())
+    }
+
+    /// 커밋하다 받은 오류를 사실대로 바꾼다
+    async fn not_committed(&self, e: tokio_postgres::Error) -> DbError {
+        if is_aborted(&e) {
+            return match self.client.simple_query("ROLLBACK").await {
+                Ok(_) => DbError::RolledBack("an earlier statement in this transaction failed".into()),
+                Err(e) => DbError::TransactionError(e.to_string()),
+            };
+        }
+        match qerr(e) {
+            DbError::QueryError(m) if !self.client.is_closed() => DbError::RolledBack(m),
+            e => DbError::CommitUnknown(e.to_string()),
+        }
     }
 }
 
 impl PostgresConnection {
-    /// 수동 커밋 모드면 트랜잭션을 연다 (PostgreSQL 에는 세션 단위 autocommit 설정이 없다).
-    /// 조회 문장과 트랜잭션 제어 문장(COMMIT, ROLLBACK TO SAVEPOINT 등)은 트랜잭션을 열지 않는다.
-    async fn ensure_tx(&self, sql: &str) -> Result<(), DbError> {
-        if self.manual && !db_core::is_read_only_sql(sql) && !db_core::is_transaction_control(sql) {
-            self.client.simple_query("BEGIN").await.map_err(qerr)?;
+    async fn run_statement(&mut self, sql: &str, params: &[BoundValue]) -> Result<u64, DbError> {
+        if !params.is_empty() {
+            // 바인드 변수 ($1, $2 ...): 서버가 문맥에서 정한 파라미터 타입에 값을 텍스트 형식으로 보낸다.
+            // 리터럴을 쓸 때처럼 서버가 대상 컬럼 타입으로 해석한다 (정수·숫자·날짜·JSON·bytea 모두 같은 방법)
+            // 같은 SQL 은 처음 한 번만 준비하고 그 뒤에는 준비된 문장으로 실행만 한다 (여러 행을 고친 Apply 등)
+            let stmt = match self.prepared.get(sql) {
+                Some(s) => s.clone(),
+                None => {
+                    let s = self.client.prepare(sql).await.map_err(qerr)?;
+                    if self.prepared.len() >= PG_PREPARED_MAX {
+                        self.prepared.clear();
+                    }
+                    self.prepared.insert(sql.to_string(), s.clone());
+                    s
+                }
+            };
+            let values: Vec<PgText> = params.iter().map(|p| PgText(pg_text_param(&p.value))).collect();
+            let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = values.iter().map(|v| v as &(dyn tokio_postgres::types::ToSql + Sync)).collect();
+            let result = self.client.execute(&stmt, &refs).await.map_err(qerr);
+            // 실패하면(테이블이 바뀌어 준비 문장이 무효 등) 다음에 다시 준비하도록 버린다
+            if result.is_err() {
+                self.prepared.remove(sql);
+            }
+            return result;
         }
-        Ok(())
+        let msgs = self.client.simple_query(sql).await.map_err(qerr)?;
+        Ok(msgs
+            .iter()
+            .filter_map(|m| match m {
+                SimpleQueryMessage::CommandComplete(n) => Some(*n),
+                _ => None,
+            })
+            .sum())
     }
+}
+
+/// 세이브포인트 안에서 실행한다. 여러 문장이라 prepare 가 실패하면 중단된 트랜잭션을 세이브포인트로 되살린 뒤 실행한다
+async fn run_guarded(guard: Guard, sql: &str) -> Result<QueryResult, DbError> {
+    let result = async {
+        let described = describe(&guard.client, sql).await;
+        if described.is_none() {
+            // 취소가 prepare(잠금을 기다릴 수 있다)를 멈춘 것이면 실행하지 않는다
+            if guard.token.is_cancelled() {
+                return Err(DbError::Cancelled);
+            }
+            guard.undo().await?;
+        }
+        run_described(&guard.client, sql, described).await
+    }
+    .await;
+    guard.finish(result).await
 }
 
 static CURSOR_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -380,6 +571,8 @@ pub struct PgCursor {
     finished: bool,
     /// 커서가 연 트랜잭션인지 (수동 커밋 모드에서는 사용자 트랜잭션 안에서 열리므로 COMMIT 하지 않는다)
     own_tx: bool,
+    /// 수동 커밋 모드: 문장의 세이브포인트. 첫 페이지까지 읽어야 문장을 실행한 것이므로 그때 푼다
+    guard: Option<Guard>,
 }
 
 impl PgCursor {
@@ -406,6 +599,16 @@ impl RowCursor for PgCursor {
     }
 
     async fn fetch(&mut self, n: usize) -> Result<(Vec<RowData>, bool), DbError> {
+        let page = self.fetch_page(n).await;
+        match self.guard.take() {
+            Some(g) => g.finish(page).await,
+            None => page,
+        }
+    }
+}
+
+impl PgCursor {
+    async fn fetch_page(&mut self, n: usize) -> Result<(Vec<RowData>, bool), DbError> {
         let n = n.max(1);
         let mut out: Vec<RowData> = Vec::new();
         if let Some(p) = self.pending.take() {
@@ -449,44 +652,50 @@ impl DbConnection for PostgresConnection {
         &mut self,
         sql: &str,
         _params: &[BoundValue],
-        _cancel_token: CancellationToken,
+        token: CancellationToken,
     ) -> Result<QueryResult, DbError> {
-        self.ensure_tx(sql).await?;
-        run_query(&self.client, sql).await
+        self.cancel.ready().await;
+        if !self.manual {
+            self.run_commit(sql).await?;
+            return run_query(&self.client, sql).await;
+        }
+        if db_core::postgres_controls_transaction(sql) {
+            return self.run_control(sql).await;
+        }
+        match self.guard(sql, false, &token).await? {
+            Some(g) => run_guarded(g, sql).await,
+            None => run_query(&self.client, sql).await,
+        }
     }
 
     async fn open_cursor(
         &mut self,
         sql: &str,
         params: &[BoundValue],
-        cancel_token: CancellationToken,
+        token: CancellationToken,
     ) -> Result<Box<dyn RowCursor>, DbError> {
         let body = sql.trim().trim_end_matches(';').trim().to_string();
-        self.ensure_tx(sql).await?;
         let manual = self.manual;
-
         // 결과 집합이 있는 단일 조회문만 서버 커서를 쓴다. 나머지(DML, DDL, 다중 문장)는 실행 후 잘라서 돌려준다.
         // 자동 커밋의 잠금 조회(FOR UPDATE 등)도 한 번에 읽는다: 커서를 열어 두면 끝까지 읽을 때까지 트랜잭션과 잠금이 남는다.
         // 한 문장으로 실행하면 서버가 그 문장이 끝날 때(오류, 취소 포함) 트랜잭션을 끝낸다
         let lock_and_release = !manual && db_core::is_postgres_locking_select(&body);
-        let described = if is_cursor_query(&body) && !lock_and_release { describe(&self.client, &body).await } else { None };
+        if !is_cursor_query(&body) || lock_and_release || manual && db_core::postgres_controls_transaction(sql) {
+            return Ok(Box::new(db_core::BufferedCursor::from_result(self.execute_query(sql, params, token).await?)));
+        }
+        self.cancel.ready().await;
+        let mut guard = if manual { self.guard(sql, false, &token).await? } else { None };
+        let described = describe(&self.client, &body).await;
         if let Some(cols) = described.filter(|c| !c.is_empty()) {
             let name = format!("dbtool_cur_{}", CURSOR_SEQ.fetch_add(1, Ordering::Relaxed));
-            // 수동 커밋 모드: 사용자 트랜잭션 안에서 연다 (없으면 BEGIN, 이미 있으면 서버 경고만).
-            // DECLARE 가 실패해도 그 트랜잭션이 깨지지 않게 세이브포인트로 감싼다
-            let declared = async {
-                self.client.simple_query("BEGIN").await?;
-                if manual {
-                    self.client.simple_query("SAVEPOINT dbtool_cursor").await?;
-                }
-                self.client.simple_query(&format!("DECLARE {name} NO SCROLL CURSOR FOR {body}")).await
+            // 수동 커밋 모드: 사용자 트랜잭션 안에서 연다 (없으면 연다)
+            if !manual {
+                self.client.simple_query("BEGIN").await.map_err(qerr)?;
+            } else if guard.is_none() {
+                guard = self.guard(sql, true, &token).await?;
             }
-            .await;
-            match declared {
+            match self.client.simple_query(&format!("DECLARE {name} NO SCROLL CURSOR FOR {body}")).await {
                 Ok(_) => {
-                    if manual {
-                        let _ = self.client.simple_query("RELEASE SAVEPOINT dbtool_cursor").await;
-                    }
                     return Ok(Box::new(PgCursor {
                         client: Arc::clone(&self.client),
                         meta: meta_of(&cols),
@@ -495,25 +704,33 @@ impl DbConnection for PostgresConnection {
                         pending: None,
                         finished: false,
                         own_tx: !manual,
+                        guard,
                     }));
                 }
+                // 데이터를 바꾸는 CTE 등 커서로 못 여는 문장: 되돌리고 일반 실행으로 대체
                 Err(e) => {
-                    // 데이터를 바꾸는 CTE 등 커서로 못 여는 문장: 트랜잭션을 정리하고 일반 실행으로 대체
-                    if manual {
-                        let _ = self.client.simple_query("ROLLBACK TO SAVEPOINT dbtool_cursor").await;
-                        let _ = self.client.simple_query("RELEASE SAVEPOINT dbtool_cursor").await;
-                    } else {
-                        let _ = self.client.simple_query("ROLLBACK").await;
+                    let closed = e.as_db_error().is_none();
+                    if closed || token.is_cancelled() {
+                        let e = Err(qerr(e));
+                        return match guard {
+                            Some(g) => g.finish(e).await,
+                            None => {
+                                let _ = self.client.simple_query("ROLLBACK").await;
+                                e
+                            }
+                        };
                     }
-                    if e.as_db_error().is_none() {
-                        return Err(qerr(e));
+                    match &guard {
+                        Some(g) => g.undo().await?,
+                        None => drop(self.client.simple_query("ROLLBACK").await),
                     }
                 }
             }
         }
-
-        let _ = (params, cancel_token);
-        let result = run_query(&self.client, sql).await?;
+        let result = match guard {
+            Some(g) => run_guarded(g, sql).await?,
+            None => run_query(&self.client, sql).await?,
+        };
         Ok(Box::new(db_core::BufferedCursor::from_result(result)))
     }
 
@@ -521,49 +738,41 @@ impl DbConnection for PostgresConnection {
         &mut self,
         sql: &str,
         params: &[BoundValue],
-        _cancel_token: CancellationToken,
+        token: CancellationToken,
     ) -> Result<u64, DbError> {
-        self.ensure_tx(sql).await?;
-        if !params.is_empty() {
-            // 바인드 변수 ($1, $2 ...): 서버가 문맥에서 정한 파라미터 타입에 값을 텍스트 형식으로 보낸다.
-            // 리터럴을 쓸 때처럼 서버가 대상 컬럼 타입으로 해석한다 (정수·숫자·날짜·JSON·bytea 모두 같은 방법)
-            // 같은 SQL 은 처음 한 번만 준비하고 그 뒤에는 준비된 문장으로 실행만 한다 (여러 행을 고친 Apply 등)
-            let stmt = match self.prepared.get(sql) {
-                Some(s) => s.clone(),
-                None => {
-                    let s = self.client.prepare(sql).await.map_err(qerr)?;
-                    if self.prepared.len() >= PG_PREPARED_MAX {
-                        self.prepared.clear();
-                    }
-                    self.prepared.insert(sql.to_string(), s.clone());
-                    s
-                }
-            };
-            let values: Vec<PgText> = params.iter().map(|p| PgText(pg_text_param(&p.value))).collect();
-            let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = values.iter().map(|v| v as &(dyn tokio_postgres::types::ToSql + Sync)).collect();
-            let result = self.client.execute(&stmt, &refs).await.map_err(qerr);
-            // 실패하면(테이블이 바뀌어 준비 문장이 무효 등) 다음에 다시 준비하도록 버린다
-            if result.is_err() {
-                self.prepared.remove(sql);
-            }
-            return result;
+        self.cancel.ready().await;
+        self.cancel.stop().await;
+        if self.manual && !db_core::is_read_only_sql(sql) && !db_core::is_transaction_control(sql) {
+            self.client.simple_query("BEGIN").await.map_err(qerr)?;
         }
-        let msgs = self.client.simple_query(sql).await.map_err(qerr)?;
-        Ok(msgs
-            .iter()
-            .filter_map(|m| match m {
-                SimpleQueryMessage::CommandComplete(n) => Some(*n),
-                _ => None,
-            })
-            .sum())
+        // 금방 끝나는 설정, 세이브포인트 문장은 멈추지 않는다: 멈추면 트랜잭션 전체가 중단된다
+        if !(self.manual && db_core::postgres_controls_transaction(sql)) {
+            self.cancel.allow();
+        }
+        let result = self.run_statement(sql, params).await;
+        // 부른 쪽이 세이브포인트로 되돌리거나 커밋하기 전에 늦은 취소 신호를 받아 낸다
+        if self.manual && token.is_cancelled() && result.is_ok() {
+            self.cancel.stop().await;
+            if self.cancel.sent.swap(false, Ordering::SeqCst) {
+                self.client.simple_query(LATE_CANCEL).await.map_err(qerr)?;
+            }
+        }
+        result
     }
 
     async fn begin_transaction(&mut self) -> Result<(), DbError> {
         self.client.simple_query("BEGIN").await.map(|_| ()).map_err(|e| DbError::TransactionError(e.to_string()))
     }
 
+    /// 중단된 트랜잭션의 COMMIT 은 서버가 롤백하고도 성공처럼 답하므로, 같은 요청 안에서 먼저 `SELECT 1` 로 확인한다
     async fn commit(&mut self) -> Result<(), DbError> {
-        self.client.simple_query("COMMIT").await.map(|_| ()).map_err(|e| DbError::TransactionError(e.to_string()))
+        if self.client.is_closed() {
+            return Err(DbError::TransactionError("the connection to the server is closed".into()));
+        }
+        match self.client.simple_query("SELECT 1; COMMIT").await {
+            Ok(_) => Ok(()),
+            Err(e) => Err(self.not_committed(e).await),
+        }
     }
 
     async fn rollback(&mut self) -> Result<(), DbError> {

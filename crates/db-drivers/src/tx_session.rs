@@ -215,9 +215,11 @@ impl TxSession {
         self.in_flight = true;
         let r = self.conn.commit().await;
         self.in_flight = false;
-        r?;
-        self.pending = false;
-        Ok(())
+        // 서버가 모두 롤백했으면 커밋은 실패지만 남은 변경도 없다
+        if matches!(r, Ok(()) | Err(DbError::RolledBack(_))) {
+            self.pending = false;
+        }
+        r
     }
 
     pub async fn rollback(&mut self) -> Result<(), DbError> {

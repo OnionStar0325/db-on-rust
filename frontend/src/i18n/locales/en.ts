@@ -40,7 +40,7 @@ export const en: Record<MessageKey, string> = {
   'tx.commitFailed': 'Commit failed',
   'tx.rollbackFailed': 'Rollback failed',
   'tx.confirmMultiCommit': 'COMMIT on {n} target DBs. Targets that require confirmation: {env}\nThere is no atomic commit across DBs, so only some may commit. Continue?',
-  'tx.multiCommitFailed': 'Commit failed: {names} ({ok}/{n} succeeded). Failed targets keep their uncommitted changes. Committed targets cannot be undone.',
+  'tx.multiCommitFailed': 'Commit failed: {names} ({ok}/{n} succeeded). See below for the state of each failed target. Committed targets cannot be undone.',
   'tx.multiRollbackFailed': 'Rollback failed: {names} ({ok}/{n} succeeded)',
   'tx.sessionClosed': 'The server closed the manual-commit session because this browser was inactive. Uncommitted changes were rolled back: {names}',
 

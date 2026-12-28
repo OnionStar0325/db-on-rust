@@ -19,6 +19,10 @@ pub enum DbError {
     #[error("The commit could not be confirmed: {0}. Check the data before running this again")]
     CommitUnknown(String),
 
+    /// 커밋하려 했지만 서버가 트랜잭션을 모두 롤백했다 (앞선 문장의 오류로 중단된 트랜잭션, 커밋할 때 걸린 제약 조건 등)
+    #[error("Nothing was committed: {0}. All uncommitted changes were rolled back")]
+    RolledBack(String),
+
     #[error("Driver not supported or not implemented: {0}")]
     UnsupportedDriver(String),
 

@@ -46,7 +46,7 @@ export const ko = {
   'tx.commitFailed': '커밋 실패',
   'tx.rollbackFailed': '롤백 실패',
   'tx.confirmMultiCommit': '대상 {n}개 DB에 COMMIT합니다. 확인이 필요한 환경이 포함되어 있습니다: {env}\nDB 간 분산 커밋(원자적 커밋)은 지원하지 않아 일부 DB만 커밋될 수 있습니다. 계속할까요?',
-  'tx.multiCommitFailed': '커밋 실패: {names} (성공 {ok}/{n}). 실패한 대상은 커밋하지 않은 상태로 남아 있습니다. 이미 커밋된 대상은 되돌릴 수 없습니다.',
+  'tx.multiCommitFailed': '커밋 실패: {names} (성공 {ok}/{n}). 실패한 대상의 상태는 아래 내용을 확인하세요. 이미 커밋된 대상은 되돌릴 수 없습니다.',
   'tx.multiRollbackFailed': '롤백 실패: {names} (성공 {ok}/{n})',
   'tx.sessionClosed': '장시간 활동이 없어 서버가 수동 커밋 세션을 닫았습니다. 커밋하지 않은 변경은 롤백되었습니다: {names}',
 
