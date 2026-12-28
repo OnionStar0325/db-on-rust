@@ -7,15 +7,16 @@
 
 use serde::Serialize;
 use sqlparser::ast::{
-    Expr, GroupByExpr, Ident, ObjectName, OrderBy, OrderByKind, Query, Select, SelectItem, SetExpr, Statement,
+    DateTimeField, Expr, ExtractSyntax, GroupByExpr, Ident, Interval, ObjectName, OrderBy, OrderByKind, Query, Select, SelectItem, SetExpr, Statement,
     TableFactor, Visit, Visitor,
 };
 use sqlparser::dialect::{
     Dialect, GenericDialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect,
 };
-use sqlparser::keywords::ALL_KEYWORDS;
-use sqlparser::parser::Parser;
+use sqlparser::keywords::{Keyword, ALL_KEYWORDS};
+use sqlparser::parser::{Parser, ParserError};
 use sqlparser::tokenizer::{Token, Tokenizer};
+use std::any::TypeId;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 
@@ -86,7 +87,8 @@ pub fn validate_full(sql: &str, kind: DatabaseKind, schema: Option<&Schema>, nam
     if kind == DatabaseKind::Oracle && contains_plsql(sql) {
         return vec![];
     }
-    let dialect = dialect_for(kind);
+    // MySQL 은 파서가 모르는 날짜 단위(`YEAR_MONTH` 등)를 더한 방언으로 검사한다
+    let dialect = if kind == DatabaseKind::Mysql { Box::new(MySqlWithUnits(MySqlDialect {})) } else { dialect_for(kind) };
     // SQL 파서가 모르는 시퀀스 DDL 은 공백으로 지우고 나머지 문장만 검사한다 (줄/칸 위치는 그대로)
     let masked = mask_sequence_ddl(sql, dialect.as_ref());
     let sql = masked.as_deref().unwrap_or(sql);
@@ -139,6 +141,142 @@ fn parse_and_check(sql: &str, dialect: &dyn Dialect, kind: DatabaseKind, schema:
             markers
         }
         Err(err) => syntax_markers(sql, dialect, &err.to_string(), schema),
+    }
+}
+
+// ---------------------------------------------------------------- MySQL 날짜 단위
+
+/// 모든 자리에서 받는 단순 단위. `SQL_TSI_` 를 붙인 이름은 MICROSECOND 만 빼고 받는다
+const MYSQL_UNITS: &[&str] = &[
+    "microsecond", "second", "minute", "hour", "day", "week", "month", "quarter", "year", "sql_tsi_second", "sql_tsi_minute",
+    "sql_tsi_hour", "sql_tsi_day", "sql_tsi_week", "sql_tsi_month", "sql_tsi_quarter", "sql_tsi_year",
+];
+
+/// `INTERVAL 식 단위` 와 `EXTRACT(단위 FROM 식)` 에서만 받는 복합 단위
+const MYSQL_COMPOUND_UNITS: &[&str] = &[
+    "second_microsecond", "minute_microsecond", "minute_second", "hour_microsecond", "hour_second", "hour_minute",
+    "day_microsecond", "day_second", "day_minute", "day_hour", "year_month",
+];
+
+/// `INTERVAL` / `EXTRACT` 의 단위 가운데 파서가 모르는 것 (복합 단위와 `SQL_TSI_` 이름)
+fn mysql_extra_unit(token: &Token) -> bool {
+    let Token::Word(w) = token else { return false };
+    let lower = w.value.to_lowercase();
+    w.quote_style.is_none()
+        && (MYSQL_COMPOUND_UNITS.contains(&lower.as_str()) || (lower.starts_with("sql_tsi_") && MYSQL_UNITS.contains(&lower.as_str())))
+}
+
+/// sqlparser 의 MySQL 방언에 복합 단위를 더한 것. 단위가 문법에 맞는 자리에 있을 때만 받고, 나머지는 모두 원래 방언에 맡긴다.
+/// SQL 을 바꾸지 않으므로 같은 문장의 다른 구문 오류와 그 위치는 그대로다.
+/// sqlparser 를 올리면 `MySqlDialect` 가 재정의한 메서드가 아래에 모두 있는지 확인한다
+#[derive(Debug)]
+struct MySqlWithUnits(MySqlDialect);
+
+impl MySqlWithUnits {
+    /// `EXTRACT(단위 FROM 식)`
+    fn parse_extract(parser: &mut Parser) -> Result<Expr, ParserError> {
+        parser.next_token();
+        parser.expect_token(&Token::LParen)?;
+        let field = DateTimeField::Custom(parser.parse_identifier()?);
+        parser.expect_keyword(Keyword::FROM)?;
+        let expr = Box::new(parser.parse_expr()?);
+        parser.expect_token(&Token::RParen)?;
+        Ok(Expr::Extract { field, syntax: ExtractSyntax::From, expr })
+    }
+
+    /// `INTERVAL 식 단위`. 단위가 파서가 아는 것이거나 없으면 None (원래 방언이 다시 읽는다)
+    fn parse_interval(parser: &mut Parser) -> Result<Option<Expr>, ParserError> {
+        parser.maybe_parse(|p| {
+            p.next_token();
+            let value = Box::new(p.parse_expr()?);
+            if !mysql_extra_unit(&p.peek_token_ref().token) {
+                return p.expected("compound unit", p.peek_token());
+            }
+            let unit = p.parse_identifier()?;
+            Ok(Expr::Interval(Interval {
+                value,
+                leading_field: Some(DateTimeField::Custom(unit)),
+                leading_precision: None,
+                last_field: None,
+                fractional_seconds_precision: None,
+            }))
+        })
+    }
+}
+
+impl Dialect for MySqlWithUnits {
+    /// 파서가 방언을 물으면 MySQL 이라고 답한다
+    fn dialect(&self) -> TypeId {
+        TypeId::of::<MySqlDialect>()
+    }
+
+    fn parse_prefix(&self, parser: &mut Parser) -> Option<Result<Expr, ParserError>> {
+        let keyword = match &parser.peek_token_ref().token {
+            Token::Word(w) => w.keyword,
+            _ => return None,
+        };
+        match keyword {
+            Keyword::EXTRACT => {
+                let is_extra = parser.peek_nth_token_ref(1).token == Token::LParen
+                    && mysql_extra_unit(&parser.peek_nth_token_ref(2).token)
+                    && matches!(&parser.peek_nth_token_ref(3).token, Token::Word(w) if w.keyword == Keyword::FROM);
+                is_extra.then(|| Self::parse_extract(parser))
+            }
+            Keyword::INTERVAL => Self::parse_interval(parser).transpose(),
+            _ => None,
+        }
+    }
+
+    fn is_identifier_start(&self, ch: char) -> bool {
+        self.0.is_identifier_start(ch)
+    }
+    fn is_identifier_part(&self, ch: char) -> bool {
+        self.0.is_identifier_part(ch)
+    }
+    fn is_delimited_identifier_start(&self, ch: char) -> bool {
+        self.0.is_delimited_identifier_start(ch)
+    }
+    fn identifier_quote_style(&self, identifier: &str) -> Option<char> {
+        self.0.identifier_quote_style(identifier)
+    }
+    fn supports_string_literal_backslash_escape(&self) -> bool {
+        self.0.supports_string_literal_backslash_escape()
+    }
+    fn supports_numeric_prefix(&self) -> bool {
+        self.0.supports_numeric_prefix()
+    }
+    fn parse_infix(&self, parser: &mut Parser, expr: &Expr, precedence: u8) -> Option<Result<Expr, ParserError>> {
+        self.0.parse_infix(parser, expr, precedence)
+    }
+    fn parse_statement(&self, parser: &mut Parser) -> Option<Result<Statement, ParserError>> {
+        self.0.parse_statement(parser)
+    }
+    fn require_interval_qualifier(&self) -> bool {
+        self.0.require_interval_qualifier()
+    }
+    fn supports_limit_comma(&self) -> bool {
+        self.0.supports_limit_comma()
+    }
+    fn supports_create_table_select(&self) -> bool {
+        self.0.supports_create_table_select()
+    }
+    fn supports_insert_set(&self) -> bool {
+        self.0.supports_insert_set()
+    }
+    fn supports_user_host_grantee(&self) -> bool {
+        self.0.supports_user_host_grantee()
+    }
+    fn is_table_factor_alias(&self, explicit: bool, kw: &Keyword, parser: &mut Parser) -> bool {
+        self.0.is_table_factor_alias(explicit, kw, parser)
+    }
+    fn supports_table_hints(&self) -> bool {
+        self.0.supports_table_hints()
+    }
+    fn requires_single_line_comment_whitespace(&self) -> bool {
+        self.0.requires_single_line_comment_whitespace()
+    }
+    fn supports_match_against(&self) -> bool {
+        self.0.supports_match_against()
     }
 }
 
@@ -763,11 +901,14 @@ const MSSQL_TABLE_HINTS: &[&str] = &[
     "forcescan", "keepidentity", "keepdefaults", "ignore_constraints", "ignore_triggers", "snapshot",
 ];
 
+/// 날짜 부분 표: (이름, 그 이름을 첫째 인수로 받는 함수)
+type Dateparts = &'static [(&'static [&'static str], &'static [&'static str])];
+
 /// SQL Server 날짜 부분: (전체 이름과 약어, 받는 함수). Microsoft Learn 의 함수별 datepart 표를 따른다
 /// (https://learn.microsoft.com/sql/t-sql/functions/datepart-transact-sql 등). 표에 없는 조합은 지금처럼 컬럼으로 본다
 /// (DATETRUNC 의 weekday 등). DATEPART 의 w 와 DATEDIFF_BIG 의 weekday·dw·w 는 문서 표에 없지만 서버가 받으므로 넣었다
 /// (SQL Server 2025 에서 함수와 날짜 부분의 모든 조합을 실행해 확인). 편집기의 `MSSQL_DATEPARTS`(frontend/src/utils/sqlDateparts.ts)와 같게 유지한다
-const MSSQL_DATEPARTS: &[(&[&str], &[&str])] = &[
+const MSSQL_DATEPARTS: Dateparts = &[
     (
         &[
             "year", "yy", "yyyy", "quarter", "qq", "q", "month", "mm", "m", "day", "dd", "d", "week", "wk", "ww", "hour", "hh",
@@ -785,9 +926,27 @@ const MSSQL_DATEPARTS: &[(&[&str], &[&str])] = &[
     (&["tzoffset", "tz"], &["datename", "datepart"]),
 ];
 
-/// SQL Server 날짜 함수의 첫째 인수에 쓴 날짜 부분 (`DATEADD(day, 1, x)` 의 day). 컬럼이 아니라 키워드다.
+/// MySQL 날짜 함수의 첫째 인수에 쓰는 단위와 날짜 형식. MySQL 설명서를 따르고
+/// (https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html) MySQL 26.10 에서 모든 조합을 실행해 확인했다.
+/// `SQL_TSI_MICROSECOND` 와 복합 단위(`DAY_HOUR` 등)는 서버가 거절하므로 지금처럼 컬럼으로 본다.
+/// 편집기의 `MYSQL_DATEPARTS`(frontend/src/utils/sqlDateparts.ts)와 같게 유지한다
+const MYSQL_DATEPARTS: Dateparts = &[
+    (MYSQL_UNITS, &["timestampdiff", "timestampadd"]),
+    (&["date", "time", "datetime", "timestamp"], &["get_format"]),
+];
+
+/// DB 종류별 날짜 부분 표
+fn dateparts_for(kind: DatabaseKind) -> Dateparts {
+    match kind {
+        DatabaseKind::Mssql => MSSQL_DATEPARTS,
+        DatabaseKind::Mysql => MYSQL_DATEPARTS,
+        _ => &[],
+    }
+}
+
+/// 날짜 함수의 첫째 인수에 쓴 날짜 부분 (`DATEADD(day, 1, x)`, `TIMESTAMPDIFF(DAY, a, b)` 의 day). 컬럼이 아니라 키워드다.
 /// 스키마를 붙인 함수(`dbo.DATEADD`), 따옴표를 쓴 이름(`[day]`), 한정자가 붙은 이름(`t.day`)은 아니다
-fn mssql_datepart(f: &sqlparser::ast::Function) -> Option<&Ident> {
+fn datepart(f: &sqlparser::ast::Function, dateparts: Dateparts) -> Option<&Ident> {
     use sqlparser::ast::{FunctionArg, FunctionArgExpr, FunctionArguments};
     let [name] = f.name.0.as_slice() else { return None };
     let name = name.as_ident().filter(|i| i.quote_style.is_none())?.value.to_lowercase();
@@ -795,7 +954,7 @@ fn mssql_datepart(f: &sqlparser::ast::Function) -> Option<&Ident> {
     let Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::Identifier(part)))) = list.args.first() else { return None };
     let lower = part.value.to_lowercase();
     let known = part.quote_style.is_none()
-        && MSSQL_DATEPARTS.iter().any(|(parts, functions)| parts.contains(&lower.as_str()) && functions.contains(&name.as_str()));
+        && dateparts.iter().any(|(parts, functions)| parts.contains(&lower.as_str()) && functions.contains(&name.as_str()));
     known.then_some(part)
 }
 
@@ -844,7 +1003,9 @@ struct Frame {
 struct Collector {
     /// 테이블 힌트(`WITH (NOLOCK, INDEX(ix))`) 안 식별자의 위치: 컬럼 검사에서 뺀다
     hint_idents: HashSet<(u64, u64)>,
-    /// SQL Server 날짜 함수의 날짜 부분(`DATEADD(day, ...)` 의 day) 위치: SQL Server 면 컬럼 검사에서 뺀다
+    /// 검사하는 DB 의 날짜 부분 표
+    dateparts: Dateparts,
+    /// 날짜 함수의 날짜 부분(`DATEADD(day, ...)` 의 day) 위치: 컬럼 검사에서 뺀다
     datepart_idents: HashSet<(u64, u64)>,
     /// 쿼리 내 CTE 이름
     ctes: HashSet<String>,
@@ -954,6 +1115,7 @@ impl Default for Collector {
     fn default() -> Self {
         Collector {
             hint_idents: HashSet::new(),
+            dateparts: &[],
             datepart_idents: HashSet::new(),
             ctes: HashSet::new(),
             select_aliases: HashSet::new(),
@@ -1226,7 +1388,7 @@ impl Visitor for Collector {
                 }
             }
             Expr::Function(f) => {
-                if let Some(id) = mssql_datepart(f) {
+                if let Some(id) = datepart(f, self.dateparts) {
                     self.datepart_idents.insert(span_key(id));
                 }
             }
@@ -1528,7 +1690,7 @@ fn check_schema(statements: &[Statement], schema: &Schema, names: &Names, kind: 
             continue;
         }
 
-        let mut c = Collector::default();
+        let mut c = Collector { dateparts: dateparts_for(kind), ..Collector::default() };
         let _ = stmt.visit(&mut c);
 
         // 1) 존재하지 않는 테이블
@@ -1578,7 +1740,7 @@ fn check_schema(statements: &[Statement], schema: &Schema, names: &Names, kind: 
             if ids.first().is_some_and(|id| c.hint_idents.contains(&span_key(id))) {
                 continue;
             }
-            if kind == DatabaseKind::Mssql && ids.first().is_some_and(|id| c.datepart_idents.contains(&span_key(id))) {
+            if ids.first().is_some_and(|id| c.datepart_idents.contains(&span_key(id))) {
                 continue;
             }
             // 따옴표 식별자는 문자열 리터럴일 수 있어 제외 (SQLite/MySQL)
@@ -1914,6 +2076,195 @@ mod tests {
         for kind in [DatabaseKind::Oracle, DatabaseKind::Mysql, DatabaseKind::Postgres, DatabaseKind::Sqlite] {
             assert_eq!(marked(kind, "SELECT DATEDIFF(day, at) FROM ev"), vec!["Unknown column 'day'"], "{kind:?}");
             assert_eq!(marked(kind, "SELECT DATEDIFF(day, at) FROM cal"), Vec::<String>::new(), "{kind:?}");
+        }
+    }
+
+    /// TIMESTAMPDIFF, TIMESTAMPADD 가 받는 단위와 받지 않는 단위 (MySQL 26.10 에서 확인한 조합)
+    const MYSQL_UNITS: &str = "microsecond second minute hour day week month quarter year sql_tsi_second sql_tsi_minute sql_tsi_hour sql_tsi_day sql_tsi_week sql_tsi_month sql_tsi_quarter sql_tsi_year";
+    const MYSQL_COMPOUND: &str = "second_microsecond minute_microsecond minute_second hour_microsecond hour_second hour_minute day_microsecond day_second day_minute day_hour year_month";
+    const MYSQL_NOT_UNITS: &str = "sql_tsi_microsecond sql_tsi_frac_second sql_tsi_day_hour frac_second month_day year_day dayofyear_x foo";
+
+    fn my(sql: &str) -> Vec<String> {
+        marked(DatabaseKind::Mysql, sql)
+    }
+
+    /// (줄, 시작 칸, 끝 칸)
+    fn my_at(sql: &str) -> Vec<(u64, u64, u64)> {
+        validate(sql, DatabaseKind::Mysql, None).into_iter().map(|m| (m.line, m.start_col, m.end_col)).collect()
+    }
+
+    #[test]
+    fn mysql_units_accepted_by_each_function() {
+        let formats = "date time datetime timestamp";
+        let all: Vec<&str> = [MYSQL_UNITS, MYSQL_COMPOUND, MYSQL_NOT_UNITS, formats].iter().flat_map(|s| s.split(' ')).collect();
+        for (f, accepted, rest) in [
+            ("TIMESTAMPDIFF", MYSQL_UNITS, "at, until"),
+            ("TIMESTAMPADD", MYSQL_UNITS, "1, at"),
+            ("GET_FORMAT", formats, "'ISO'"),
+        ] {
+            for unit in &all {
+                for name in [unit.to_string(), unit.to_uppercase()] {
+                    let sql = format!("SELECT {f}({name}, {rest}) FROM ev");
+                    let want = if accepted.split(' ').any(|u| u == *unit) { vec![] } else { vec![format!("Unknown column '{name}'")] };
+                    assert_eq!(my(&sql), want, "{sql}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mysql_units_in_interval_and_extract() {
+        for unit in MYSQL_UNITS.split(' ').chain(MYSQL_COMPOUND.split(' ')) {
+            for u in [unit.to_string(), unit.to_uppercase()] {
+                for e in [
+                    format!("EXTRACT({u} FROM at)"),
+                    format!("DATE_ADD(at, INTERVAL 1 {u})"),
+                    format!("DATE_SUB(at, INTERVAL '1:1' {u})"),
+                    format!("ADDDATE(at, INTERVAL id {u})"),
+                    format!("SUBDATE(at, INTERVAL -1 {u})"),
+                    format!("at + INTERVAL (1 + 1) {u}"),
+                    format!("at - INTERVAL 1 + 1 {u} - INTERVAL 1 {u}"),
+                    format!("INTERVAL 1 {u} + at"),
+                    format!("COUNT(*) OVER (ORDER BY at RANGE BETWEEN INTERVAL 1 {u} PRECEDING AND INTERVAL 2 {u} FOLLOWING)"),
+                ] {
+                    let sql = format!("SELECT {e} FROM ev");
+                    assert_eq!(my(&sql), Vec::<String>::new(), "{sql}");
+                }
+            }
+        }
+        for unit in MYSQL_NOT_UNITS.split(' ') {
+            for sql in [format!("SELECT EXTRACT({unit} FROM at) FROM ev"), format!("SELECT at + INTERVAL 1 {unit} FROM ev")] {
+                assert_eq!(my(&sql).len(), 1, "{sql}");
+            }
+        }
+    }
+
+    #[test]
+    fn mysql_units_in_any_clause_and_layout() {
+        for sql in [
+            "SELECT timestampDiff (\n  /* unit */ Minute -- c\n , at, until) FROM ev",
+            "SELECT extract(\n  /* unit */ Year_Month # c\n FROM at) FROM ev",
+            "SELECT at + INTERVAL\n '1 2' /* c */\n day_hour AS t FROM ev",
+            "SELECT TIMESTAMPADD(DAY, TIMESTAMPDIFF(DAY, at, until), DATE_ADD(at, INTERVAL EXTRACT(DAY_HOUR FROM until) HOUR_MINUTE)) FROM ev",
+            "SELECT DATE_ADD(at, INTERVAL CASE WHEN id = 1 THEN '1:1' ELSE '2:2' END HOUR_MINUTE) FROM ev",
+            "SELECT DATE_ADD(at, INTERVAL (SELECT MAX(c.day) FROM cal c) YEAR_MONTH) FROM ev",
+            "SELECT e.id FROM ev e WHERE TIMESTAMPDIFF(HOUR, e.at, e.until) > 1 AND e.at > NOW() - INTERVAL '1 1' DAY_HOUR ORDER BY EXTRACT(YEAR_MONTH FROM e.at)",
+            "SELECT e.id FROM ev e JOIN cal c ON c.at = TIMESTAMPADD(DAY, 1, e.at) AND EXTRACT(YEAR_MONTH FROM c.at) = 202601",
+            "WITH x AS (SELECT TIMESTAMPADD(MINUTE, 1, at) AS t FROM ev) SELECT TIMESTAMPDIFF(DAY, x.t, NOW()), EXTRACT(DAY_HOUR FROM x.t) FROM x",
+            "SELECT id FROM ev WHERE EXISTS (SELECT 1 FROM cal c WHERE TIMESTAMPDIFF(SECOND, c.at, ev.at) = EXTRACT(DAY_SECOND FROM ev.at))",
+            "SELECT EXTRACT(YEAR_MONTH FROM at), COUNT(*) FROM ev GROUP BY EXTRACT(YEAR_MONTH FROM at) HAVING MIN(TIMESTAMPDIFF(DAY, at, until)) > 1",
+            "SELECT DATE_FORMAT(at, GET_FORMAT(DATE, 'EUR')) FROM ev UNION ALL SELECT at FROM ev",
+            "UPDATE ev SET at = at + INTERVAL '1:1' HOUR_MINUTE WHERE TIMESTAMPDIFF(DAY, at, until) = 0",
+            "DELETE FROM ev WHERE at < NOW() - INTERVAL '1-1' YEAR_MONTH",
+            "INSERT INTO ev (id, at) SELECT id, at + INTERVAL '1 1' DAY_HOUR FROM ev",
+            "INSERT INTO ev (id, at) VALUES (1, NOW() + INTERVAL '1 1' DAY_HOUR)",
+            "CREATE VIEW v AS SELECT EXTRACT(YEAR_MONTH FROM at) AS ym FROM ev",
+            "CREATE TABLE n (at DATETIME, ym INT GENERATED ALWAYS AS (EXTRACT(YEAR_MONTH FROM at)) STORED, CHECK (at > '2020-01-01' + INTERVAL '1-1' YEAR_MONTH))",
+        ] {
+            assert_eq!(my(sql), Vec::<String>::new(), "{sql}");
+        }
+    }
+
+    #[test]
+    fn mysql_unit_names_elsewhere_are_still_columns() {
+        for (sql, want) in [
+            // 진짜 컬럼과 없는 컬럼
+            ("SELECT day, month FROM cal WHERE day = 1 ORDER BY month", vec![]),
+            ("SELECT minute FROM ev", vec!["Unknown column 'minute'"]),
+            ("SELECT TIMESTAMPDIFF(DAY, at, until) FROM ev WHERE day = 1", vec!["Unknown column 'day'"]),
+            ("SELECT TIMESTAMPADD(DAY, day, at) FROM cal", vec![]),
+            ("SELECT TIMESTAMPADD(DAY, day, at) FROM ev", vec!["Unknown column 'day'"]),
+            ("SELECT TIMESTAMPDIFF(DAY, nope, nada) FROM ev", vec!["Unknown column 'nope'", "Unknown column 'nada'"]),
+            ("SELECT at + INTERVAL day DAY_HOUR FROM ev", vec!["Unknown column 'day'"]),
+            ("SELECT EXTRACT(YEAR_MONTH FROM nope) FROM ev", vec!["Unknown column 'nope'"]),
+            ("SELECT year_month FROM ev", vec!["Unknown column 'year_month'"]),
+            // 따옴표·한정자·식은 단위가 아니다
+            ("SELECT TIMESTAMPDIFF(`minute`, at, until) FROM ev", vec!["Unknown column 'minute'"]),
+            ("SELECT TIMESTAMPDIFF(ev.day, at, until) FROM ev", vec!["Unknown column 'day' in table 'ev'"]),
+            ("SELECT TIMESTAMPDIFF((day), at, until) FROM ev", vec!["Unknown column 'day'"]),
+            // 모르는 단위, 다른 함수
+            ("SELECT TIMESTAMPDIFF(foo, at, until) FROM ev", vec!["Unknown column 'foo'"]),
+            ("SELECT DATEDIFF(day, at) FROM ev", vec!["Unknown column 'day'"]),
+            ("SELECT DATEADD(day, 1, at) FROM ev", vec!["Unknown column 'day'"]),
+            ("SELECT x.TIMESTAMPDIFF(day, at, until) FROM ev", vec!["Unknown column 'day'"]),
+            ("SELECT DATE(date), DAY(day) FROM ev", vec!["Unknown column 'date'", "Unknown column 'day'"]),
+        ] {
+            assert_eq!(my(sql), want, "{sql}");
+        }
+    }
+
+    #[test]
+    fn mysql_compound_units_do_not_hide_syntax_errors() {
+        // 복합 단위가 있는 문장의 다른 구문 오류: 같은 자리에 DAY 를 쓴 문장과 같은 오류가 원래 위치에 나온다
+        for (sql, at) in [
+            ("SELECT EXTRACT(YEAR_MONTH FROM at),\n  FROM ev WHERE", (2, 8, 10)),
+            ("SELECT EXTRACT(YEAR_MONTH FROM at until) FROM ev", (1, 35, 40)),
+            ("SELECT at + INTERVAL 1 DAY_HOUR\nFROM ev WHERE id = = 1", (2, 20, 21)),
+            ("SELECT DATE_ADD(at, INTERVAL 1 DAY_HOUR 5) FROM ev", (1, 41, 42)),
+            ("SELECT DATE_ADD(at, INTERVAL (id id) DAY_HOUR) FROM ev", (1, 34, 36)),
+            ("SELECT at + INTERVAL EXTRACT(DAY_HOUR FROM at at) DAY_HOUR FROM ev", (1, 47, 49)),
+        ] {
+            assert_eq!(my_at(sql), vec![at], "{sql}");
+            let all = |s: &str| validate(s, DatabaseKind::Mysql, None).into_iter().map(|m| (m.line, m.start_col, m.end_col, m.message)).collect::<Vec<_>>();
+            assert_eq!(all(sql), all(&sql.replace("YEAR_MONTH", "DAY       ").replace("DAY_HOUR", "DAY     ")), "{sql}");
+        }
+        // 단위 자리가 아니거나 문법에 맞지 않는 복합 단위는 그대로 오류 (구문 오류 또는 없는 컬럼)
+        for sql in [
+            "SELECT EXTRACT(YEAR_MONTH, at) FROM ev",
+            "SELECT EXTRACT(`year_month` FROM at) FROM ev",
+            "SELECT at + INTERVAL 1 `day_hour` FROM ev",
+            "SELECT at + INTERVAL 1 DAY_HOUR(2) FROM ev",
+            "SELECT at + INTERVAL 1 SECOND_MICROSECOND(2) FROM ev",
+            "SELECT at + INTERVAL 1 DAY_HOUR TO DAY FROM ev",
+            "SELECT at + INTERVAL DAY_HOUR FROM ev",
+            "SELECT at + INTERVAL 1 FROM ev",
+            "SELECT DATE_ADD(at, 1 DAY_HOUR) FROM ev",
+            "SELECT at + INTERVAL 1 foo FROM ev",
+        ] {
+            assert_eq!(my(sql).len(), 1, "{sql}");
+        }
+        // 뒤에 오는 문장의 위치도 그대로
+        assert_eq!(my_at("SELECT NOW() + INTERVAL '1 1' DAY_HOUR;\nSELECT 1 +;"), my_at("SELECT NOW() + INTERVAL '1 1' DAY     ;\nSELECT 1 +;"));
+    }
+
+    #[test]
+    fn mysql_dialect_with_units_parses_like_the_original() {
+        for sql in [
+            "SELECT `a b`, 'it\\'s', \"x\", @v, 1st FROM t # c\n WHERE a DIV 2 = 1 AND b REGEXP 'x' LIMIT 1, 2",
+            "SELECT * FROM t USE INDEX (ix) STRAIGHT_JOIN u ON t.id = u.id WHERE MATCH (a) AGAINST ('x' IN BOOLEAN MODE)",
+            "LOCK TABLES t READ, u AS v WRITE; UNLOCK TABLES",
+            "INSERT INTO t SET a = 1, b = 2 ON DUPLICATE KEY UPDATE a = 3",
+            "CREATE TABLE t2 (id INT AUTO_INCREMENT PRIMARY KEY) ENGINE=InnoDB SELECT 1 AS id",
+            "GRANT SELECT ON d.* TO 'u'@'%'",
+            "SELECT 1--1, a--b\nFROM t",
+            "SELECT NOW() + INTERVAL 1 + 1 DAY, EXTRACT(DAY FROM a), INTERVAL '1' SECOND (2, 3), MAX(`interval`) FROM t",
+            "SELECT a + INTERVAL b + INTERVAL 1 DAY HOUR FROM t",
+            // 구문 오류: 메시지와 위치도 같다
+            "SELECT NOW() + INTERVAL 1 foo",
+            "SELECT NOW() + INTERVAL",
+            "SELECT INTERVAL(1, 2, 3)",
+            "SELECT DATE_ADD(a, INTERVAL (1 2) DAY)",
+            "SELECT EXTRACT(foo FROM a)",
+            "SELECT EXTRACT(DAY a)",
+            "SELECT * FROM t WHERE",
+            "SELECT * FROM t STRAIGHT_JOIN",
+        ] {
+            let parse = |d: &dyn Dialect| Parser::parse_sql(d, sql).map_err(|e| e.to_string());
+            assert_eq!(parse(&MySqlWithUnits(MySqlDialect {})), parse(&MySqlDialect {}), "{sql}");
+        }
+    }
+
+    #[test]
+    fn mysql_units_leave_other_databases_unchanged() {
+        for kind in [DatabaseKind::Oracle, DatabaseKind::Mssql, DatabaseKind::Postgres, DatabaseKind::Sqlite] {
+            for (f, unit) in [("TIMESTAMPDIFF", "day"), ("TIMESTAMPADD", "day"), ("GET_FORMAT", "date")] {
+                let sql = format!("SELECT {f}({unit}, at) FROM ev");
+                assert_eq!(marked(kind, &sql), vec![format!("Unknown column '{unit}'")], "{kind:?}");
+            }
+        }
+        for kind in [DatabaseKind::Mssql, DatabaseKind::Sqlite] {
+            assert_eq!(marked(kind, "SELECT EXTRACT(YEAR_MONTH FROM at) FROM ev").len(), 1, "{kind:?}");
+            assert_eq!(marked(kind, "SELECT at + INTERVAL '1' DAY_HOUR + 1 FROM ev").len(), 1, "{kind:?}");
         }
     }
 

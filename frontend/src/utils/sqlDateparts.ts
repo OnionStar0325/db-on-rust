@@ -1,4 +1,5 @@
 import type { SqlToken } from './sqlAliases';
+import type { SplitOptions } from './sqlStatements';
 
 const COMMON =
   'YEAR YY YYYY QUARTER QQ Q MONTH MM M DAY DD D WEEK WK WW HOUR HH MINUTE MI N SECOND SS S MILLISECOND MS';
@@ -23,9 +24,88 @@ const MSSQL_DATEPARTS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
  * i 번째 토큰이 SQL Server 날짜 함수의 날짜 부분인지 (`DATEADD(day, 1, x)` 의 day). 컬럼 이름이 아니라 키워드다.
  * `dbo.DATEADD(...)`, `[day]`, `t.day` 는 아니다. SQL Server 문장에서만 부른다
  */
-export const isMssqlDatepart = (tokens: SqlToken[], i: number): boolean => {
+export const isMssqlDatepart = (tokens: SqlToken[], i: number): boolean => isFirstArgument(tokens, i, MSSQL_DATEPARTS);
+
+/** i 번째 토큰이 names 의 함수가 첫째 인수로 받는 이름인지 (따옴표·한정자 없이 이름 하나만 쓴 것) */
+const isFirstArgument = (tokens: SqlToken[], i: number, names: ReadonlyMap<string, ReadonlySet<string>>): boolean => {
   const [part, open, fn] = [tokens[i], tokens[i - 1], tokens[i - 2]];
   if (part?.type !== 'word' || open?.text !== '(' || fn?.type !== 'word' || tokens[i - 3]?.text === '.') return false;
   if (tokens[i + 1]?.text !== ',' && tokens[i + 1]?.text !== ')') return false;
-  return !!MSSQL_DATEPARTS.get(fn.text.toUpperCase())?.has(part.text.toUpperCase());
+  return !!names.get(fn.text.toUpperCase())?.has(part.text.toUpperCase());
 };
+
+const MYSQL_UNITS: ReadonlySet<string> = new Set(
+  `MICROSECOND SECOND MINUTE HOUR DAY WEEK MONTH QUARTER YEAR SQL_TSI_SECOND SQL_TSI_MINUTE SQL_TSI_HOUR SQL_TSI_DAY
+  SQL_TSI_WEEK SQL_TSI_MONTH SQL_TSI_QUARTER SQL_TSI_YEAR`.split(/\s+/),
+);
+
+/**
+ * MySQL 날짜 함수별 첫째 인수에 쓰는 단위와 날짜 형식 (대문자). MySQL 26.10 에서 모든 조합을 실행해 확인했다.
+ * 서버 검사의 `MYSQL_DATEPARTS`(crates/db-server/src/validate.rs)와 같게 유지한다
+ */
+const MYSQL_DATEPARTS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ['TIMESTAMPDIFF', MYSQL_UNITS],
+  ['TIMESTAMPADD', MYSQL_UNITS],
+  ['GET_FORMAT', new Set(['DATE', 'TIME', 'DATETIME', 'TIMESTAMP'])],
+]);
+
+/** `INTERVAL 식 단위` 와 `EXTRACT(단위 FROM 식)` 의 단위: 복합 단위도 받는다 */
+const MYSQL_INTERVAL_UNITS: ReadonlySet<string> = new Set([
+  ...MYSQL_UNITS,
+  ...`SECOND_MICROSECOND MINUTE_MICROSECOND MINUTE_SECOND HOUR_MICROSECOND HOUR_SECOND HOUR_MINUTE DAY_MICROSECOND
+  DAY_SECOND DAY_MINUTE DAY_HOUR YEAR_MONTH`.split(/\s+/),
+]);
+
+/** 바로 뒤에 식이 이어지는 단어: 그 뒤의 이름은 단위가 아니라 식의 일부다 (`INTERVAL CASE WHEN x THEN day ...`) */
+const EXPECTS_OPERAND = new Set([
+  'INTERVAL', 'CASE', 'WHEN', 'THEN', 'ELSE', 'AND', 'OR', 'XOR', 'NOT', 'DIV', 'MOD', 'LIKE', 'REGEXP', 'RLIKE', 'BETWEEN', 'IN', 'IS',
+  'BINARY', 'COLLATE', 'ESCAPE', 'AS',
+]);
+/** 식 안에 올 수 없는 단어: 여기까지 INTERVAL 이 없으면 단위 자리가 아니다 */
+const CLAUSES = new Set(['SELECT', 'FROM', 'WHERE', 'GROUP', 'ORDER', 'BY', 'HAVING', 'LIMIT', 'ON', 'SET', 'VALUES', 'AS', 'UNION']);
+
+const upper = (t: SqlToken | undefined) => (t?.type === 'word' ? t.text.toUpperCase() : '');
+const isPunct = (t: SqlToken | undefined, text: string) => t?.type === 'punct' && t.text === text;
+
+/** i 번째 토큰이 `INTERVAL 식 단위` 의 단위 자리인지 (INTERVAL 뒤 같은 괄호 깊이에서 식이 끝난 다음 첫 단위) */
+const isIntervalUnit = (tokens: SqlToken[], i: number): boolean => {
+  const endsOperand = (k: number) => {
+    const t = tokens[k];
+    return !!t && (t.type === 'punct' ? t.text === ')' : !EXPECTS_OPERAND.has(upper(t)));
+  };
+  const isUnit = (k: number) => MYSQL_INTERVAL_UNITS.has(upper(tokens[k])) && endsOperand(k - 1) && !isPunct(tokens[k + 1], '.') && !isPunct(tokens[k + 1], '(');
+  if (!isUnit(i)) return false;
+  let list = false; // 바로 앞 괄호가 쉼표가 든 목록인지: `INTERVAL(1, 2) day` 는 함수 호출이다
+  for (let k = i - 1; k >= 0; k--) {
+    const t = tokens[k];
+    if (isPunct(t, ')')) {
+      list = false;
+      let depth = 1;
+      while (depth > 0 && --k >= 0) {
+        if (isPunct(tokens[k], ')')) depth++;
+        else if (isPunct(tokens[k], '(')) depth--;
+        else if (depth === 1 && isPunct(tokens[k], ',')) list = true;
+      }
+      continue;
+    }
+    if (upper(t) === 'INTERVAL') return !isPunct(tokens[k - 1], '.') && !list;
+    if (isPunct(t, '(') || isPunct(t, ',') || isPunct(t, ';') || CLAUSES.has(upper(t)) || isUnit(k)) return false;
+    list = false;
+  }
+  return false;
+};
+
+/**
+ * i 번째 토큰이 MySQL 날짜 단위인지: `TIMESTAMPDIFF(DAY, a, b)`, `GET_FORMAT(DATE, 'ISO')`, `EXTRACT(DAY FROM x)`,
+ * `x + INTERVAL 1 DAY`. 컬럼 이름이 아니라 키워드다. MySQL 문장에서만 부른다
+ */
+export const isMysqlDatepart = (tokens: SqlToken[], i: number): boolean => {
+  if (isFirstArgument(tokens, i, MYSQL_DATEPARTS)) return true;
+  if (!MYSQL_INTERVAL_UNITS.has(upper(tokens[i]))) return false;
+  const extract = isPunct(tokens[i - 1], '(') && upper(tokens[i - 2]) === 'EXTRACT' && !isPunct(tokens[i - 3], '.') && upper(tokens[i + 1]) === 'FROM';
+  return extract || isIntervalUnit(tokens, i);
+};
+
+/** i 번째 토큰이 그 DB 의 날짜 부분인지. 날짜 부분을 따로 보지 않는 DB 는 언제나 false */
+export const isDatepart = (tokens: SqlToken[], i: number, opts: SplitOptions): boolean =>
+  opts.tsql ? isMssqlDatepart(tokens, i) : opts.mysql ? isMysqlDatepart(tokens, i) : false;

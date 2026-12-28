@@ -790,7 +790,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
     quickDescribeRef.current = async (model: any, position: any): Promise<QuickViewContent> => {
       const { text, rel } = statementAt(model, position);
       const n = nameAt(text, rel);
-      if (!n || (editorKind() === 'mssql' && isDatepartAt(text, n.start))) return { message: tRef.current('editor.defNoObject') };
+      if (!n || isDatepartAt(text, n.start, splitOptionsFor(editorKind()))) return { message: tRef.current('editor.defNoObject') };
       const defs = findAliases(text);
       // `e.name` 의 컬럼 위면 e 가 가리키는 테이블, 별칭 위면 그 정의
       const viaQualifier = n.qualifier ? resolveAlias(text, n.qualifier, rel, defs) : null;

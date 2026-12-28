@@ -1,5 +1,5 @@
 import { findAliases, isName, tokenize, unquoteName } from './sqlAliases';
-import { isMssqlDatepart } from './sqlDateparts';
+import { isDatepart } from './sqlDateparts';
 import { statementAtOffset } from './sqlStatements';
 import type { SplitOptions } from './sqlStatements';
 
@@ -16,7 +16,7 @@ export interface Occurrence {
  *    별칭이 없는 테이블은 테이블 이름이 별칭이다 (`FROM EMP` 의 EMP, `EMP.ID` 의 EMP)
  *  - 그 밖의 이름(컬럼명, 테이블명, 키워드)은 같은 이름의 이름 토큰 전체 (한정자는 상관없음, 대소문자 무시).
  *    별칭으로 쓰인 같은 이름, 이름의 일부(DEPT_ID2), 문자열과 주석은 제외
- *  - SQL Server 날짜 함수의 날짜 부분(`DATEADD(day, ...)` 의 day)은 같은 날짜 부분끼리만 (이름이 같은 컬럼과 섞지 않는다)
+ *  - SQL Server·MySQL 의 날짜 부분(`DATEADD(day, ...)`, `INTERVAL 1 DAY` 의 day)은 같은 날짜 부분끼리만 (이름이 같은 컬럼과 섞지 않는다)
  * 이름 하나 전체가 아닌 선택이면 null (호출하는 쪽이 문자 단위로 처리한다). 결과는 문서 순서이고 선택 자신도 들어 있다
  */
 export const nameOccurrences = (sql: string, start: number, end: number, opts: SplitOptions = {}): Occurrence[] | null => {
@@ -40,11 +40,10 @@ export const nameOccurrences = (sql: string, start: number, end: number, opts: S
 
   const key = keyOf(selIdx);
   const alias = isAliasRef(selIdx);
-  const isDatepart = (i: number) => !!opts.tsql && isMssqlDatepart(tokens, i);
-  const datepart = isDatepart(selIdx);
+  const datepart = isDatepart(tokens, selIdx, opts);
   const out: Occurrence[] = [];
   tokens.forEach((t, i) => {
-    if (!isName(t) || keyOf(i) !== key || isAliasRef(i) !== alias || isDatepart(i) !== datepart) return;
+    if (!isName(t) || keyOf(i) !== key || isAliasRef(i) !== alias || isDatepart(tokens, i, opts) !== datepart) return;
     out.push({ start: t.start + base, end: t.end + base });
   });
   return out;

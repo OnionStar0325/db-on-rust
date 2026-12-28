@@ -1,5 +1,5 @@
 import { findAliases, nameAt, resolveAlias, routineRefAt, tableRefAt, tokenize } from './sqlAliases';
-import { isMssqlDatepart } from './sqlDateparts';
+import { isDatepart } from './sqlDateparts';
 import type { SplitOptions } from './sqlStatements';
 
 /**
@@ -15,10 +15,10 @@ export type CursorObject =
 
 const refOf = (parts: string[]) => ({ schema: parts.length > 1 ? parts[parts.length - 2] : null, name: parts[parts.length - 1] });
 
-/** start 에서 시작하는 이름이 SQL Server 날짜 함수의 날짜 부분인지 */
-export const isDatepartAt = (sql: string, start: number): boolean => {
+/** start 에서 시작하는 이름이 날짜 부분인지 (SQL Server, MySQL) */
+export const isDatepartAt = (sql: string, start: number, opts: SplitOptions): boolean => {
   const tokens = tokenize(sql);
-  return isMssqlDatepart(tokens, tokens.findIndex((t) => t.start === start));
+  return isDatepart(tokens, tokens.findIndex((t) => t.start === start), opts);
 };
 
 /** 같은 오브젝트인지 (커서가 움직여도 같은 오브젝트면 트리를 다시 맞추지 않는다) */
@@ -27,7 +27,7 @@ export const cursorObjectKey = (o: CursorObject | null): string =>
 
 /**
  * sql 의 offset 위치 오브젝트. exclude 는 키워드·내장 함수 (대문자): 따옴표 없는 한 단어가 여기에 있으면 오브젝트가 아니다.
- * opts.tsql 이면 날짜 함수의 날짜 부분(`DATEADD(day, ...)` 의 day)도 오브젝트가 아니다
+ * opts 가 SQL Server 나 MySQL 이면 날짜 부분(`DATEADD(day, ...)`, `INTERVAL 1 DAY` 의 day)도 오브젝트가 아니다
  */
 export const cursorObjectAt = (sql: string, offset: number, exclude: ReadonlySet<string> = new Set(), opts: SplitOptions = {}): CursorObject | null => {
   const defs = findAliases(sql);
@@ -36,7 +36,7 @@ export const cursorObjectAt = (sql: string, offset: number, exclude: ReadonlySet
   const routine = routineRefAt(sql, offset, exclude, defs);
   if (routine) return { type: 'routine', ...refOf(routine.parts) };
   const n = nameAt(sql, offset);
-  if (!n || (opts.tsql && isDatepartAt(sql, n.start))) return null;
+  if (!n || isDatepartAt(sql, n.start, opts)) return null;
   const tableOf = (alias: string) => {
     const def = resolveAlias(sql, alias, offset, defs);
     return def && def.target.kind === 'table' && def.target.parts ? refOf(def.target.parts) : null;
