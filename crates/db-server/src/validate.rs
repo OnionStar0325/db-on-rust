@@ -1678,6 +1678,12 @@ const BUILTIN_IDENTS: &[&str] = &[
 /// Oracle 계층 쿼리(CONNECT BY) 의사 컬럼
 const ORACLE_HIERARCHY_IDENTS: &[&str] = &["level", "connect_by_isleaf", "connect_by_iscycle"];
 
+/// Oracle: 한정자 없이 쓰는 값 (함수 호출에 괄호가 없다)
+const ORACLE_BUILTIN_IDENTS: &[&str] = &["systimestamp", "sessiontimezone", "dbtimezone", "uid", "ora_invoking_user", "ora_invoking_userid"];
+
+/// Oracle 의사 컬럼: 테이블 별칭을 붙여도 된다 (`e.ORA_ROWSCN`)
+const ORACLE_PSEUDO_COLUMNS: &[&str] = &["ora_rowscn", "object_value"];
+
 fn check_schema(statements: &[Statement], schema: &Schema, names: &Names, kind: DatabaseKind) -> Vec<Marker> {
     let mut markers = Vec::new();
 
@@ -1749,7 +1755,10 @@ fn check_schema(statements: &[Statement], schema: &Schema, names: &Names, kind: 
             }
             let lname = last.value.to_lowercase();
             if BUILTIN_IDENTS.contains(&lname.as_str())
-                || (kind == DatabaseKind::Oracle && ids.len() == 1 && ORACLE_HIERARCHY_IDENTS.contains(&lname.as_str()))
+                || (kind == DatabaseKind::Oracle
+                    && (ORACLE_PSEUDO_COLUMNS.contains(&lname.as_str())
+                        || (ids.len() == 1
+                            && (ORACLE_HIERARCHY_IDENTS.contains(&lname.as_str()) || ORACLE_BUILTIN_IDENTS.contains(&lname.as_str())))))
             {
                 continue;
             }
@@ -1955,6 +1964,21 @@ mod tests {
         // 옵션이 꺼져 있거나 SQL Server 가 아니면 검사하지 않는다
         assert!(validate("SELECT * FROM users", DatabaseKind::Mssql, None).is_empty());
         assert!(validate_with("SELECT * FROM users", DatabaseKind::Postgres, None, Checks { nolock: true }).is_empty());
+    }
+
+    #[test]
+    fn oracle_values_without_parentheses_are_not_columns() {
+        let check = |kind: DatabaseKind, sql: &str| validate(sql, kind, Some(&schema())).into_iter().map(|m| m.message).collect::<Vec<_>>();
+        for name in ["SYSTIMESTAMP", "sessiontimezone", "DBTIMEZONE", "UID", "ORA_INVOKING_USER", "ORA_INVOKING_USERID", "ORA_ROWSCN", "OBJECT_VALUE"] {
+            let sql = format!("SELECT id FROM users WHERE name = {name}");
+            assert!(check(DatabaseKind::Oracle, &sql).is_empty(), "{name}");
+            for kind in [DatabaseKind::Mssql, DatabaseKind::Mysql, DatabaseKind::Postgres, DatabaseKind::Sqlite] {
+                assert_eq!(check(kind, &sql), [format!("Unknown column '{name}'")], "{kind:?}");
+            }
+        }
+        // 의사 컬럼만 별칭을 붙일 수 있다
+        assert!(check(DatabaseKind::Oracle, "SELECT u.ORA_ROWSCN FROM users u").is_empty());
+        assert_eq!(check(DatabaseKind::Oracle, "SELECT u.systimestamp FROM users u"), ["Unknown column 'systimestamp' in table 'users'"]);
     }
 
     #[test]
