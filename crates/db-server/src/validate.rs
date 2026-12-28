@@ -90,7 +90,12 @@ pub fn validate_full(sql: &str, kind: DatabaseKind, schema: Option<&Schema>, nam
         return vec![];
     }
     // MySQL 은 파서가 모르는 날짜 단위(`YEAR_MONTH` 등)를 더한 방언으로 검사한다
-    let dialect = if kind == DatabaseKind::Mysql { Box::new(MySqlWithUnits(MySqlDialect {})) } else { dialect_for(kind) };
+    let dialect: Box<dyn Dialect> = match kind {
+        DatabaseKind::Mysql => Box::new(MySqlWithUnits(MySqlDialect {})),
+        // SQL Server 는 문장을 시작하는 예약어를 별칭으로 읽지 않는 방언으로 검사한다
+        DatabaseKind::Mssql => Box::new(mssql_syntax::TSqlDialect(MsSqlDialect {})),
+        _ => dialect_for(kind),
+    };
     // Oracle: q 따옴표와 `/` 줄을 파서가 아는 모양으로 바꾸고, 드문 문법이 든 문장은 공백으로 지운다 (줄/칸 위치는 그대로)
     let prepared = if kind == DatabaseKind::Oracle { oracle_syntax::prepare(sql) } else { None };
     let sql = prepared.as_deref().unwrap_or(sql);
@@ -128,12 +133,12 @@ pub fn validate_full(sql: &str, kind: DatabaseKind, schema: Option<&Schema>, nam
 
 fn parse_and_check(sql: &str, dialect: &dyn Dialect, kind: DatabaseKind, schema: Option<&Schema>, names: Option<&Names>, checks: Checks) -> Vec<Marker> {
     // Oracle 고유 문법은 토큰을 파서가 받는 모양으로 바꿔 읽는다
-    let mut oracle_words = HashSet::new();
+    let mut known_words = if kind == DatabaseKind::Mssql { mssql_syntax::control_words() } else { HashSet::new() };
     let mut outputs = Vec::new();
     let parsed = if kind == DatabaseKind::Oracle {
         Tokenizer::new(dialect, sql).tokenize_with_location().map_err(ParserError::from).and_then(|tokens| {
             let r = oracle_syntax::rewrite(tokens);
-            oracle_words = r.words;
+            known_words = r.words;
             let dialect = if r.versioned { &oracle_syntax::OracleVersioned } else { dialect };
             Parser::new(dialect).with_tokens_with_locations(r.tokens).parse_statements()
         })
@@ -147,6 +152,11 @@ fn parse_and_check(sql: &str, dialect: &dyn Dialect, kind: DatabaseKind, schema:
             cut_insert_alias(&mut tokens);
             Parser::new(dialect).with_tokens_with_locations(tokens).parse_statements()
         })
+    } else if kind == DatabaseKind::Postgres {
+        Tokenizer::new(dialect, sql).tokenize_with_location().map_err(ParserError::from).and_then(|mut tokens| {
+            plain_lock_strengths(&mut tokens);
+            Parser::new(dialect).with_tokens_with_locations(tokens).parse_statements()
+        })
     } else {
         Parser::parse_sql(dialect, sql)
     };
@@ -156,7 +166,7 @@ fn parse_and_check(sql: &str, dialect: &dyn Dialect, kind: DatabaseKind, schema:
             // Oracle 에는 이 문법이 없으므로 구문 오류로 본다
             if kind == DatabaseKind::Oracle {
                 if let Some(err) = limit_by_error(sql, dialect, &statements) {
-                    return syntax_markers(sql, dialect, &err, schema, &oracle_words);
+                    return syntax_markers(sql, dialect, &err, schema, &known_words);
                 }
             }
             let mut markers = match schema {
@@ -168,7 +178,25 @@ fn parse_and_check(sql: &str, dialect: &dyn Dialect, kind: DatabaseKind, schema:
             }
             markers
         }
-        Err(err) => syntax_markers(sql, dialect, &err.to_string(), schema, &oracle_words),
+        Err(err) => syntax_markers(sql, dialect, &err.to_string(), schema, &known_words),
+    }
+}
+
+// ---------------------------------------------------------------- PostgreSQL 잠금 절
+
+/// 파서가 모르는 잠금 세기 `FOR NO KEY UPDATE`, `FOR KEY SHARE` 를 `FOR UPDATE`, `FOR SHARE` 로 바꾼다
+fn plain_lock_strengths(tokens: &mut Vec<TokenWithSpan>) {
+    tokens.retain(|t| !matches!(t.token, Token::Whitespace(_)));
+    let is = |t: Option<&TokenWithSpan>, w: &str| matches!(t.map(|t| &t.token), Some(Token::Word(x)) if x.quote_style.is_none() && x.value.eq_ignore_ascii_case(w));
+    let mut i = 0;
+    while i < tokens.len() {
+        let at = |k: usize| tokens.get(i + k);
+        if is(at(0), "for") && is(at(1), "no") && is(at(2), "key") && is(at(3), "update") {
+            tokens.drain(i + 1..i + 3);
+        } else if is(at(0), "for") && is(at(1), "key") && is(at(2), "share") {
+            tokens.remove(i + 1);
+        }
+        i += 1;
     }
 }
 
@@ -239,6 +267,9 @@ fn mysql_extra_unit(token: &Token) -> bool {
 /// sqlparser 를 올리면 `MySqlDialect` 가 재정의한 메서드가 아래에 모두 있는지 확인한다
 #[derive(Debug)]
 struct MySqlWithUnits(MySqlDialect);
+
+/// 대입 `:=` 은 우선순위가 가장 낮다 (`OR` 보다 아래)
+const MYSQL_ASSIGNMENT: u8 = 2;
 
 impl MySqlWithUnits {
     /// `EXTRACT(단위 FROM 식)`
@@ -314,7 +345,17 @@ impl Dialect for MySqlWithUnits {
         self.0.supports_numeric_prefix()
     }
     fn parse_infix(&self, parser: &mut Parser, expr: &Expr, precedence: u8) -> Option<Result<Expr, ParserError>> {
+        // `@x := 식`: 값은 오른쪽 식이다
+        if parser.peek_token_ref().token == Token::Assignment {
+            parser.next_token();
+            return Some(parser.parse_subexpr(MYSQL_ASSIGNMENT - 1));
+        }
         self.0.parse_infix(parser, expr, precedence)
+    }
+    fn get_next_precedence(&self, parser: &Parser) -> Option<Result<u8, ParserError>> {
+        let assigns = parser.peek_token_ref().token == Token::Assignment
+            && matches!(&parser.get_current_token().token, Token::Word(w) if w.value.starts_with('@') && !w.value.starts_with("@@"));
+        assigns.then_some(Ok(MYSQL_ASSIGNMENT))
     }
     fn parse_statement(&self, parser: &mut Parser) -> Option<Result<Statement, ParserError>> {
         self.0.parse_statement(parser)
@@ -2174,6 +2215,10 @@ fn check_schema(statements: &[Statement], outputs: &[(usize, mssql_syntax::Outpu
                 continue;
             }
             let lname = last.value.to_lowercase();
+            // MySQL 변수 `@x`, `@@session.sql_mode`
+            if kind == DatabaseKind::Mysql && ids.first().is_some_and(|id| id.quote_style.is_none() && id.value.starts_with('@')) {
+                continue;
+            }
             // SQL Server 변수 `@x`, 시스템 함수 `@@ROWCOUNT`, 괄호 없는 함수 `SYSTEM_USER`
             if kind == DatabaseKind::Mssql
                 && ids.len() == 1
@@ -2563,7 +2608,6 @@ mod tests {
             ("UPDATE users SET name = 'x' OUTPUT WHERE id = 1", "1:29 Expected: end of statement, found: OUTPUT"),
             ("UPDATE users SET name = 'x' OUTPUT (SELECT 1) WHERE id = 1", "1:37 Subqueries are not allowed in the OUTPUT clause"),
             ("UPDATE users SET name = 'x' OUTPUT n = inserted.id", "1:38 Expected: AS for a column alias in the OUTPUT clause, found: ="),
-            ("UPDATE users SET name = 'x' OUTPUT inserted.id SELECT 1", "1:48 Expected: end of statement, found: SELECT"),
             ("SELECT id OUTPUT inserted.id FROM users", "1:18 Expected: end of statement, found: inserted"),
         ] {
             assert_eq!(mssql_marks(sql), [expected], "{sql}");
@@ -2617,6 +2661,124 @@ mod tests {
         // 다른 DB 는 그대로다
         assert_eq!(marks("SELECT id FROM #t", DatabaseKind::Postgres).len(), 1);
         assert_eq!(marks("SELECT system_user FROM users", DatabaseKind::Mysql), ["1:8 Unknown column 'system_user'"]);
+    }
+
+    #[test]
+    fn mssql_control_flow() {
+        for sql in [
+            "IF 1 = 1 SELECT id FROM users; ELSE SELECT name FROM users",
+            "IF @@ROWCOUNT = 0 PRINT 'none' ELSE IF 1 = 2 PRINT N'b' ELSE BEGIN PRINT 'c'; SELECT id FROM users END",
+            "DECLARE @i INT = 0\nWHILE @i < 3\nBEGIN\n SET @i += 1\n IF @i = 2 CONTINUE\n IF @i > 5 BREAK\n UPDATE users SET name = 'x' WHERE id = @i\n PRINT 'row ' + CAST(@i AS VARCHAR(10))\nEND\nSELECT id FROM users",
+            "BEGIN TRY\n BEGIN TRAN\n UPDATE users SET name = 'x' WHERE id = 1\n DELETE FROM log WHERE id = 1\n COMMIT TRAN\nEND TRY\nBEGIN CATCH\n IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;\n DECLARE @m NVARCHAR(4000) = ERROR_MESSAGE()\n RAISERROR(@m, 16, 1) WITH NOWAIT;\n THROW;\nEND CATCH\nSELECT id FROM users",
+            "BEGIN TRY SELECT 1 END TRY BEGIN CATCH END CATCH",
+            "BEGIN TRAN t1 WITH MARK 'x' SAVE TRAN s SELECT 1 ROLLBACK TRAN s COMMIT TRANSACTION t1 WITH (DELAYED_DURABILITY = ON)",
+            "BEGIN TRANSACTION; UPDATE users SET name = 'x'; COMMIT; BEGIN DISTRIBUTED TRAN COMMIT WORK",
+            "IF 1 = 1 WITH c AS (SELECT id FROM users) DELETE c OUTPUT deleted.id; ELSE RETURN",
+            "IF 1 = 1 MERGE users t USING log s ON t.id = s.id WHEN MATCHED THEN DELETE; ELSE SELECT 1",
+            "DECLARE c CURSOR LOCAL FAST_FORWARD FOR SELECT id FROM users\nOPEN c\nFETCH NEXT FROM c INTO @id\nWHILE @@FETCH_STATUS = 0\nBEGIN\n PRINT @id\n FETCH NEXT FROM c INTO @id\nEND\nCLOSE c DEALLOCATE c",
+            "lbl: SELECT 1 WAITFOR DELAY '00:00:01' GOTO lbl",
+            "UPDATE users SET name = 'a' IF @@ERROR <> 0 GOTO err COMMIT RETURN\nerr:\nROLLBACK other: SELECT 1",
+            // `GO` 와 배치 전체를 쓰는 정의
+            "CREATE PROCEDURE p @a INT AS BEGIN SELECT 1; IF @a = 1 RETURN 1 END\nGO\nSELECT id FROM users\ngo 5",
+        ] {
+            assert_eq!(mssql_marks(sql), Vec::<String>::new(), "{sql}");
+        }
+        for (sql, expected) in [
+            // 안에 든 문장과 조건식은 그대로 검사한다
+            ("IF 1 = 1 SELECT nope FROM users", "1:17 Unknown column 'nope'"),
+            ("IF 1 = 2 PRINT 'x' ELSE SELECT id FROM nope", "1:40 Unknown table 'nope'"),
+            ("IF EXISTS (SELECT 1 FROM users WHERE nope = 1) PRINT 'x'", "1:38 Unknown column 'nope'"),
+            ("WHILE (SELECT COUNT(*) FROM nope) > 0\nBEGIN\n DELETE FROM users\nEND", "1:29 Unknown table 'nope'"),
+            ("BEGIN TRY\n UPDATE users SET name = 'x' WHERE nope = 1\nEND TRY\nBEGIN CATCH\n THROW\nEND CATCH", "2:36 Unknown column 'nope'"),
+            ("BEGIN TRY SELECT 1 END TRY BEGIN CATCH DELETE FROM log WHERE nope = 1 END CATCH", "1:62 Unknown column 'nope'"),
+            ("BEGIN TRAN UPDATE users SET name = 'x' OUTPUT inserted.nope COMMIT", "1:56 Unknown column 'nope' in table 'users'"),
+            ("PRINT 'a' SELECT nope FROM users", "1:18 Unknown column 'nope'"),
+            ("DECLARE c CURSOR FOR SELECT nope FROM users OPEN c", "1:29 Unknown column 'nope'"),
+            ("SELECT 1\nGO\nSELECT nope FROM users", "3:8 Unknown column 'nope'"),
+            // 구문 오류
+            ("IF 1 = 1 SELECT id FROM users WHERE id = = 1", "1:42 Expected: an expression, found: ="),
+            ("IF = 1 SELECT 1", "1:4 Expected: an expression, found: ="),
+            ("IF 1 = 1; SELECT 1", "1:9 Expected: a statement, found: ;"),
+            ("IF 1 = 1 SELECT 1 SELECT 2 ELSE SELECT 3", "1:28 Expected: a statement, found: ELSE"),
+            ("WHILE 1 = 1 BEGIN SELECT 1", "1:26 Expected: END, found: EOF"),
+            ("BEGIN END", "1:7 Expected: a statement, found: END"),
+            ("SELECT 1 END", "1:10 Expected: a statement, found: END"),
+            ("BEGIN TRY SELECT 1 END TRY; BEGIN CATCH END CATCH", "1:27 Expected: BEGIN CATCH, found: ;"),
+            ("BEGIN SELECT 1\nGO\nEND", "2:1 Expected: END, found: GO"),
+            ("SAVE TRAN", "1:6 Expected: a savepoint name, found: EOF"),
+            ("COMMIT foo", "1:8 Expected: end of statement, found: foo"),
+            ("PRINT", "1:1 Expected: an expression, found: EOF"),
+        ] {
+            assert_eq!(mssql_marks(sql), [expected], "{sql}");
+        }
+        // 깊은 글도 스택을 넘지 않는다. `ELSE IF` 는 깊이로 세지 않는다
+        let nested = |n: usize| format!("{}SELECT {}1{}{}", "IF 1 = 1 BEGIN ".repeat(n), "(".repeat(20), ")".repeat(20), " END".repeat(n));
+        assert_eq!(mssql_marks(&nested(12)), Vec::<String>::new());
+        assert_eq!(mssql_marks(&format!("{}SELECT 1", "IF 1 = 1 PRINT 'a' ELSE ".repeat(500))), Vec::<String>::new());
+        let deep = nested(5000);
+        assert_eq!(mssql_marks(&deep).len(), 1);
+    }
+
+    #[test]
+    fn mssql_statements_without_semicolons() {
+        for sql in [
+            "SELECT id FROM users u UPDATE users SET name = 'x' DELETE FROM users WHERE id = 1 INSERT INTO users (id) VALUES (1) SELECT 1",
+            "INSERT INTO users (id) SELECT id FROM log UNION ALL SELECT id FROM users SELECT 1",
+            "INSERT INTO users (id) SELECT id FROM log INSERT INTO users DEFAULT VALUES INSERT INTO users (id) EXEC p SELECT 1",
+            "UPDATE users SET name = 'x' OUTPUT inserted.id SELECT 1",
+            "UPDATE users SET name = 'x' OUTPUT inserted.id UPDATE log SET id = 1 OUTPUT deleted.id INTO @t (id) SELECT id FROM log",
+            "UPDATE users SET name = 'x' OUTPUT CASE WHEN inserted.id = 1 THEN 1 ELSE 2 END AS c WHERE id = 1 SELECT id FROM log",
+            "DELETE users OUTPUT deleted.id WHERE id = 1 DELETE u FROM users u JOIN log l ON l.id = u.id DELETE log DECLARE @a INT",
+            "UPDATE users SET name = 'x' OPTION (RECOMPILE) SELECT id FROM users OPTION (MAXDOP 1) DELETE FROM log",
+            "DECLARE @x INT WITH c AS (SELECT id FROM users) SELECT id FROM c SET NOCOUNT ON SELECT 1",
+            "CREATE TABLE #t (id INT) INSERT INTO #t VALUES (1) SELECT id FROM #t DROP TABLE #t TRUNCATE TABLE users SELECT 1",
+            "SELECT id FROM users ORDER BY id OFFSET 0 ROWS FETCH NEXT 5 ROWS ONLY SELECT 1 FETCH NEXT FROM c",
+            "ALTER TABLE users ADD CONSTRAINT fk FOREIGN KEY (id) REFERENCES log (id) ON DELETE CASCADE ON UPDATE NO ACTION SELECT 1",
+            "SELECT id AS [update], name AS \"delete\" FROM users AS [merge]",
+            "SELECT CASE WHEN id = 1 THEN 'a' ELSE 'b' END FROM users SELECT u.id FROM users u WITH (NOLOCK) SELECT 1",
+        ] {
+            assert_eq!(mssql_marks(sql), Vec::<String>::new(), "{sql}");
+        }
+        for (sql, expected) in [
+            ("SELECT id FROM users SELECT nope FROM users", "1:29 Unknown column 'nope'"),
+            ("SELECT nope FROM users UPDATE users SET name = 'x'", "1:8 Unknown column 'nope'"),
+            ("SELECT id FROM users DELETE FROM nope", "1:34 Unknown table 'nope'"),
+            ("SELECT id FROM users zz yy SELECT 1", "1:25 Expected: end of statement, found: yy"),
+            ("SELECT id FROM users WHRE id = 1 SELECT 1", "1:22 Unknown keyword 'WHRE'. Did you mean WHERE?"),
+            // `;` 이 꼭 있어야 하는 자리 (Msg 319, 10713)
+            ("SELECT 1 WITH c AS (SELECT 1 AS a) SELECT a FROM c", "1:10 Expected: end of statement, found: WITH"),
+            ("MERGE users t USING log s ON t.id = s.id WHEN MATCHED THEN DELETE SELECT 1", "1:67 Expected: WHEN, found: SELECT"),
+        ] {
+            assert_eq!(mssql_marks(sql), [expected], "{sql}");
+        }
+        // 다른 DB 는 그대로다
+        assert_eq!(marks("SELECT id FROM users SELECT 1", DatabaseKind::Postgres).len(), 1);
+    }
+
+    #[test]
+    fn postgres_lock_strengths_and_mysql_assignments() {
+        use DatabaseKind::{Mysql, Postgres};
+        for (sql, kind) in [
+            ("SELECT id FROM users FOR NO KEY UPDATE; SELECT id FROM users u FOR KEY SHARE OF u SKIP LOCKED", Postgres),
+            ("WITH a AS (SELECT id FROM users FOR NO KEY UPDATE NOWAIT) SELECT id FROM a FOR UPDATE", Postgres),
+            ("SELECT @x := id FROM users", Mysql),
+            ("SELECT @x := @x + 1 AS n, (@y := id > 1 OR name = 'x'), IF(@a := 1, 2, 3) FROM users WHERE (@z := id) > 1", Mysql),
+            ("SELECT @a := @b := 1", Mysql),
+            ("SELECT @x, @@sql_mode, @@session.sql_mode FROM users WHERE id > @x", Mysql),
+        ] {
+            assert_eq!(marks(sql, kind), Vec::<String>::new(), "{sql}");
+        }
+        for (sql, kind, expected) in [
+            ("SELECT nope FROM users FOR NO KEY UPDATE", Postgres, "1:8 Unknown column 'nope'"),
+            ("SELECT id FROM nope FOR KEY SHARE", Postgres, "1:16 Unknown table 'nope'"),
+            ("SELECT id FROM users FOR NO UPDATE", Postgres, "1:26 Expected: one of UPDATE or SHARE, found: NO"),
+            ("SELECT id FROM users FOR KEY UPDATE", Postgres, "1:26 Expected: one of UPDATE or SHARE, found: KEY"),
+            ("SELECT @x := nope FROM users", Mysql, "1:14 Unknown column 'nope'"),
+            ("SELECT @x := = id FROM users", Mysql, "1:14 Expected: an expression, found: ="),
+            ("SELECT id := 1 FROM users", Mysql, "1:11 Expected: end of statement, found: :="),
+        ] {
+            assert_eq!(marks(sql, kind), [expected], "{sql}");
+        }
     }
 
     #[test]

@@ -5,15 +5,18 @@
 //! - `WITH ... DELETE`, `WITH ... MERGE`.
 //! - `OPTION (힌트)`: 아는 힌트로만 된 문장 끝의 절을 떼어 낸다.
 //! - `EXEC`: 매개변수의 `OUTPUT`, `EXEC (식)`, `@r = 프로시저`. `INSERT ... EXEC` 는 `INSERT ... SELECT 1; EXEC ...` 로 나눈다.
-//! - `DECLARE @t TABLE (...)`, `@x += 1`, `FETCH NEXT @n ROWS`. `DECLARE`, `SET`, `EXEC` 뒤에는 `;` 없이 다음 문장이 와도 된다.
+//! - `DECLARE @t TABLE (...)`, `DECLARE c CURSOR FOR ...`, `@x += 1`, `FETCH NEXT @n ROWS`.
+//! - 제어문(`IF`, `WHILE`, `BEGIN ... END`, `TRY/CATCH`, `PRINT`, 트랜잭션), `GO` 줄, `;` 없이 이어 쓴 문장.
 //!
 //! 토큰은 자기 위치를 그대로 가지므로, 문장의 다른 구문 오류는 전과 같은 자리에 표시된다.
 
 use sqlparser::ast::{ObjectName, Query, SelectItem, SetExpr, Statement, With};
-use sqlparser::dialect::Dialect;
+use sqlparser::dialect::{Dialect, MsSqlDialect};
 use sqlparser::keywords::Keyword;
 use sqlparser::parser::{IsOptional, Parser, ParserError};
 use sqlparser::tokenizer::{Token, TokenWithSpan, Tokenizer};
+use std::any::TypeId;
+use std::collections::HashSet;
 
 /// `OUTPUT 항목, ... [INTO 테이블 [(컬럼, ...)]]`
 pub(crate) struct Output {
@@ -40,15 +43,18 @@ fn error_at(message: &str, t: &TokenWithSpan) -> ParserError {
 }
 
 /// 문장들과, 문장마다의 OUTPUT 절 (문장 번호, 절)
+#[allow(clippy::type_complexity)]
 pub(crate) fn parse(sql: &str, dialect: &dyn Dialect) -> Result<(Vec<Statement>, Vec<(usize, Output)>), ParserError> {
     let tokens = Tokenizer::new(dialect, sql).tokenize_with_location()?;
-    let tokens: Vec<_> = tokens.into_iter().filter(|t| !matches!(t.token, Token::Whitespace(_))).collect();
+    let mut tokens: Vec<_> = tokens.into_iter().filter(|t| !matches!(t.token, Token::Whitespace(_))).collect();
+    mark_go(&mut tokens);
     let (tokens, outputs, failed) = split(tokens, dialect);
     let parsed = parse_statements(dialect, tokens, outputs);
     match (parsed, failed) {
         // OUTPUT 절 안의 오류는 그 절보다 앞선 오류가 없을 때만 알린다
         (Err(e), Some((at, clause))) => Err(if location(&e).is_some_and(|p| p < at) { e } else { clause }),
         (Ok(_), Some((_, clause))) => Err(clause),
+        (Err(ParserError::ParserError(m)), None) => Err(ParserError::ParserError(m.replace("found: \u{1d}", "found: GO"))),
         (parsed, None) => parsed,
     }
 }
@@ -57,55 +63,438 @@ fn location(e: &ParserError) -> Option<Pos> {
     crate::validate::parse_location(&e.to_string())
 }
 
-/// `Parser::parse_statements` 와 같고, `WITH ... DELETE / MERGE` 를 더 받는다
+/// sqlparser 의 SQL Server 방언에, 새 문장을 시작하는 예약어는 별칭이 아니라는 규칙을 더한 것 (`FROM users UPDATE ...`).
+/// sqlparser 를 올리면 `MsSqlDialect` 가 재정의한 메서드가 아래에 모두 있는지 확인한다
+#[derive(Debug)]
+pub(crate) struct TSqlDialect(pub MsSqlDialect);
+
+impl Dialect for TSqlDialect {
+    /// 파서가 방언을 물으면 SQL Server 라고 답한다
+    fn dialect(&self) -> TypeId {
+        TypeId::of::<MsSqlDialect>()
+    }
+    fn is_select_item_alias(&self, explicit: bool, kw: &Keyword, parser: &mut Parser) -> bool {
+        self.0.is_select_item_alias(explicit, kw, parser) && (explicit || !is_reserved_start(parser.get_current_token()))
+    }
+    fn is_table_factor_alias(&self, explicit: bool, kw: &Keyword, parser: &mut Parser) -> bool {
+        self.0.is_table_factor_alias(explicit, kw, parser) && (explicit || !is_reserved_start(parser.get_current_token()))
+    }
+    fn is_delimited_identifier_start(&self, ch: char) -> bool {
+        self.0.is_delimited_identifier_start(ch)
+    }
+    fn is_identifier_start(&self, ch: char) -> bool {
+        self.0.is_identifier_start(ch)
+    }
+    fn is_identifier_part(&self, ch: char) -> bool {
+        self.0.is_identifier_part(ch)
+    }
+    fn convert_type_before_value(&self) -> bool {
+        self.0.convert_type_before_value()
+    }
+    fn supports_outer_join_operator(&self) -> bool {
+        self.0.supports_outer_join_operator()
+    }
+    fn supports_connect_by(&self) -> bool {
+        self.0.supports_connect_by()
+    }
+    fn supports_eq_alias_assignment(&self) -> bool {
+        self.0.supports_eq_alias_assignment()
+    }
+    fn supports_try_convert(&self) -> bool {
+        self.0.supports_try_convert()
+    }
+    fn supports_boolean_literals(&self) -> bool {
+        self.0.supports_boolean_literals()
+    }
+    fn supports_named_fn_args_with_colon_operator(&self) -> bool {
+        self.0.supports_named_fn_args_with_colon_operator()
+    }
+    fn supports_named_fn_args_with_expr_name(&self) -> bool {
+        self.0.supports_named_fn_args_with_expr_name()
+    }
+    fn supports_named_fn_args_with_rarrow_operator(&self) -> bool {
+        self.0.supports_named_fn_args_with_rarrow_operator()
+    }
+    fn supports_start_transaction_modifier(&self) -> bool {
+        self.0.supports_start_transaction_modifier()
+    }
+    fn supports_end_transaction_modifier(&self) -> bool {
+        self.0.supports_end_transaction_modifier()
+    }
+    fn supports_set_stmt_without_operator(&self) -> bool {
+        self.0.supports_set_stmt_without_operator()
+    }
+    fn supports_timestamp_versioning(&self) -> bool {
+        self.0.supports_timestamp_versioning()
+    }
+}
+
+/// `GO` 줄. 파서가 받는 곳이 없는 토큰이라 앞 문장은 반드시 여기서 끝난다
+const GO: Token = Token::Char('\u{1d}');
+
+/// 혼자 한 줄을 쓰는 `GO [횟수]` 를 [`GO`] 토큰으로 바꾼다
+fn mark_go(tokens: &mut Vec<TokenWithSpan>) {
+    let line = |t: &TokenWithSpan| t.span.start.line;
+    let mut i = 0;
+    while i < tokens.len() {
+        let first = i == 0 || tokens[i - 1].span.end.line < line(&tokens[i]);
+        if first && word(tokens.get(i)) == "GO" {
+            let count = tokens.get(i + 1).is_some_and(|n| matches!(n.token, Token::Number(..)) && line(n) == line(&tokens[i]));
+            let next = i + 1 + count as usize;
+            if tokens.get(next).is_none_or(|n| n.token == Token::EOF || line(n) > line(&tokens[i])) {
+                tokens[i].token = GO;
+                tokens.drain(i + 1..next);
+            }
+        }
+        i += 1;
+    }
+}
+
+/// 문장들을 차례로 읽는다. `Parser::parse_statements` 에 T-SQL 의 제어문과 `;` 없이 이어 쓴 문장, `GO` 를 더한 것
+#[allow(clippy::type_complexity)]
 fn parse_statements(
     dialect: &dyn Dialect,
     tokens: Vec<TokenWithSpan>,
     outputs: Vec<(Pos, Output)>,
 ) -> Result<(Vec<Statement>, Vec<(usize, Output)>), ParserError> {
     let mut parser = Parser::new(dialect).with_tokens_with_locations(tokens);
-    let mut outputs = outputs.into_iter().peekable();
-    let (mut statements, mut found) = (Vec::new(), Vec::new());
-    let mut delimited = true;
+    let mut script = Script { dialect, outputs: outputs.into_iter().peekable(), statements: Vec::new(), found: Vec::new(), depth: 0 };
+    let mut before = Before::Delimiter;
     loop {
-        while parser.consume_token(&Token::SemiColon) {
-            delimited = true;
+        while parser.consume_token(&Token::SemiColon) || parser.consume_token(&GO) {
+            before = Before::Delimiter;
         }
-        match &parser.peek_token_ref().token {
-            Token::EOF => break,
-            Token::Word(w) if !delimited && w.keyword == Keyword::END => break,
-            _ if !delimited => return parser.expected("end of statement", parser.peek_token()),
-            _ => {}
+        if parser.peek_token_ref().token == Token::EOF {
+            return Ok((script.statements, script.found));
         }
-        let first = word(Some(parser.peek_token_ref()));
-        let statement = match first.as_str() {
-            "EXEC" | "EXECUTE" => parse_exec(&mut parser)?,
-            "DECLARE" => parse_declare(&mut parser)?,
-            _ => match parse_with_dml(&mut parser)? {
-                Some(s) => s,
-                None => parser.parse_statement()?,
-            },
-        };
-        let next = parser.peek_token();
-        while let Some((_, o)) = outputs.next_if(|(at, _)| next.token == Token::EOF || *at < pos(&next)) {
-            found.push((statements.len(), o));
-        }
-        statements.push(statement);
-        delimited = BATCH.contains(&first.as_str()) && starts_statement(&next);
+        before.check(&parser)?;
+        before = script.statement(&mut parser)?;
     }
-    Ok((statements, found))
 }
 
-/// `;` 없이 다음 문장을 이어 쓰는 일이 많고, 어디서 끝나는지 분명한 문장의 첫 단어
-const BATCH: &[&str] = &["DECLARE", "SET", "EXEC", "EXECUTE"];
+/// 앞 문장이 어떻게 끝났는지
+#[derive(Clone, Copy, PartialEq)]
+enum Before {
+    /// `;` 이나 `GO`, 묶음의 처음
+    Delimiter,
+    /// `;` 없이 다음 문장이 와도 되는 문장
+    Statement,
+    /// 그 가운데 `WITH` 도 바로 올 수 있는 문장 (DECLARE)
+    Declare,
+    /// `;` 이 꼭 있어야 하는 문장 (MERGE)
+    Merge,
+}
 
-/// 식이나 이름으로 읽힐 수 없는, 문장의 첫 단어인지
+impl Before {
+    /// 다음 문장이 올 수 있는 자리인지
+    fn check(self, parser: &Parser) -> Result<(), ParserError> {
+        let next = parser.peek_token_ref();
+        // `WITH` 앞의 문장은 DECLARE 말고는 `;` 으로 끝나야 한다 (Msg 319)
+        let follows = match self {
+            Self::Delimiter => true,
+            Self::Statement | Self::Declare if is_label(parser) => true,
+            Self::Statement => starts_statement(next) && word(Some(next)) != "WITH",
+            Self::Declare => starts_statement(next),
+            Self::Merge => false,
+        };
+        if follows {
+            return Ok(());
+        }
+        parser.expected("end of statement", parser.peek_token())
+    }
+}
+
+/// 여러 문장을 차례로 읽는다. 제어문(`IF`, `WHILE`, `BEGIN ... END`, `TRY/CATCH`)은 안에 든 문장과 조건식만 남긴다
+struct Script<'a> {
+    dialect: &'a dyn Dialect,
+    outputs: std::iter::Peekable<std::vec::IntoIter<(Pos, Output)>>,
+    statements: Vec<Statement>,
+    found: Vec<(usize, Output)>,
+    depth: usize,
+}
+
+/// 파서처럼 너무 깊은 글은 읽지 않는다
+const MAX_DEPTH: usize = 30;
+
+impl Script<'_> {
+    fn push(&mut self, parser: &Parser, statement: Statement) {
+        let next = parser.peek_token();
+        while let Some((_, o)) = self.outputs.next_if(|(at, _)| next.token == Token::EOF || *at < pos(&next)) {
+            self.found.push((self.statements.len(), o));
+        }
+        self.statements.push(statement);
+    }
+
+    /// 조건식과 `PRINT`, `RETURN` 의 식: `SELECT ... WHERE 식` 으로 남겨 안의 서브쿼리를 검사한다
+    #[inline(never)]
+    fn expression(&mut self, parser: &mut Parser) -> Result<(), ParserError> {
+        let expr = parser.parse_expr()?;
+        let mut select = Parser::parse_sql(self.dialect, "SELECT 1")?;
+        if let Some(Statement::Query(q)) = select.first_mut() {
+            if let SetExpr::Select(s) = q.body.as_mut() {
+                s.projection.clear();
+                s.selection = Some(expr);
+            }
+        }
+        select.into_iter().for_each(|s| self.push(parser, s));
+        Ok(())
+    }
+
+    fn statement(&mut self, parser: &mut Parser) -> Result<Before, ParserError> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return Err(ParserError::RecursionLimitExceeded);
+        }
+        let r = self.statement_inner(parser);
+        self.depth -= 1;
+        r
+    }
+
+    /// 안에 다른 문장을 담는 문장. 문장마다 다시 부르므로 스택을 적게 쓰게 나머지는 [`Self::simple`] 에 둔다
+    fn statement_inner(&mut self, parser: &mut Parser) -> Result<Before, ParserError> {
+        let first = word(Some(parser.peek_token_ref()));
+        match first.as_str() {
+            "WHILE" => {
+                parser.next_token();
+                self.expression(parser)?;
+                self.body(parser)
+            }
+            "IF" => loop {
+                parser.next_token();
+                self.expression(parser)?;
+                let end = self.body(parser)?;
+                // `ELSE` 앞의 문장은 `;` 으로 끝나도 된다
+                let skip = (0..).find(|&k| parser.peek_nth_token_ref(k).token != Token::SemiColon).unwrap_or(0);
+                if word(Some(parser.peek_nth_token_ref(skip))) != "ELSE" || (skip == 0 && end == Before::Merge) {
+                    return Ok(end);
+                }
+                (0..=skip).for_each(|_| drop(parser.next_token()));
+                // `ELSE IF ...` 는 몇 번이든 이어 쓴다
+                if word(Some(parser.peek_token_ref())) != "IF" {
+                    return self.body(parser);
+                }
+            },
+            "BEGIN" => match word(Some(parser.peek_nth_token_ref(1))).as_str() {
+                "TRAN" | "TRANSACTION" | "DISTRIBUTED" | "DIALOG" | "CONVERSATION" | "ATOMIC" => self.simple(parser, &first),
+                "TRY" => {
+                    self.block(parser, "TRY")?;
+                    if word(Some(parser.peek_token_ref())) != "BEGIN" || word(Some(parser.peek_nth_token_ref(1))) != "CATCH" {
+                        return parser.expected("BEGIN CATCH", parser.peek_token());
+                    }
+                    self.block(parser, "CATCH")?;
+                    Ok(Before::Statement)
+                }
+                _ => self.block(parser, "").map(|()| Before::Statement),
+            },
+            _ => self.simple(parser, &first),
+        }
+    }
+
+    /// 다른 문장을 담지 않는 문장
+    #[inline(never)]
+    fn simple(&mut self, parser: &mut Parser, first: &str) -> Result<Before, ParserError> {
+        let second = word(Some(parser.peek_nth_token_ref(1)));
+        if is_label(parser) {
+            parser.next_token();
+            parser.next_token();
+            return Ok(Before::Delimiter);
+        }
+        match first {
+            "ELSE" | "END" => return parser.expected("a statement", parser.peek_token()),
+            "BEGIN" if matches!(second.as_str(), "TRAN" | "TRANSACTION" | "DISTRIBUTED") => transaction(parser)?,
+            "COMMIT" | "ROLLBACK" | "SAVE" => transaction(parser)?,
+            "BEGIN" => skip_statement(parser),
+            "BREAK" | "CONTINUE" => drop(parser.next_token()),
+            "PRINT" => {
+                parser.next_token();
+                self.expression(parser)?;
+            }
+            "RETURN" => {
+                parser.next_token();
+                if !ends_statement(parser.peek_token_ref()) && !is_label(parser) {
+                    self.expression(parser)?;
+                }
+            }
+            "RAISERROR" | "THROW" | "WAITFOR" | "GOTO" | "OPEN" | "CLOSE" | "FETCH" | "DEALLOCATE" => skip_statement(parser),
+            "UPDATE" if second == "STATISTICS" => skip_statement(parser),
+            // 본문이 `GO` 까지 이어지는 정의는 읽지 않는다
+            "CREATE" | "ALTER" if defines_routine(parser) => {
+                while !(parser.peek_token_ref().token == GO || parser.peek_token_ref().token == Token::EOF) {
+                    parser.next_token();
+                }
+            }
+            "EXEC" | "EXECUTE" => {
+                let s = parse_exec(parser)?;
+                self.push(parser, s);
+            }
+            "DECLARE" => {
+                let s = parse_declare(parser)?;
+                self.push(parser, s);
+                return Ok(Before::Declare);
+            }
+            _ => {
+                let s = match parse_with_dml(parser)? {
+                    Some(s) => s,
+                    None => parser.parse_statement()?,
+                };
+                let merge = matches!(&s, Statement::Merge { .. })
+                    || matches!(&s, Statement::Query(q) if matches!(q.body.as_ref(), SetExpr::Update(Statement::Merge { .. })));
+                self.push(parser, s);
+                if merge {
+                    return Ok(Before::Merge);
+                }
+            }
+        }
+        Ok(Before::Statement)
+    }
+
+    /// `IF`, `ELSE`, `WHILE` 뒤의 한 문장
+    fn body(&mut self, parser: &mut Parser) -> Result<Before, ParserError> {
+        if matches!(parser.peek_token_ref().token, Token::SemiColon | Token::EOF) || parser.peek_token_ref().token == GO {
+            return parser.expected("a statement", parser.peek_token());
+        }
+        self.statement(parser)
+    }
+
+    /// `BEGIN [TRY | CATCH] 문장들 END [TRY | CATCH]`
+    fn block(&mut self, parser: &mut Parser, kind: &str) -> Result<(), ParserError> {
+        (0..1 + !kind.is_empty() as usize).for_each(|_| drop(parser.next_token()));
+        let (mut before, mut empty) = (Before::Delimiter, true);
+        loop {
+            while parser.consume_token(&Token::SemiColon) {
+                before = Before::Delimiter;
+            }
+            if parser.peek_token_ref().token == Token::EOF || parser.peek_token_ref().token == GO {
+                return parser.expected("END", parser.peek_token());
+            }
+            if word(Some(parser.peek_token_ref())) == "END" && before != Before::Merge && !(empty && kind != "CATCH") {
+                break;
+            }
+            before.check(parser)?;
+            before = self.statement(parser)?;
+            empty = false;
+        }
+        parser.next_token();
+        if !kind.is_empty() && word(Some(parser.peek_token_ref())) != kind {
+            return parser.expected(kind, parser.peek_token());
+        }
+        if !kind.is_empty() {
+            parser.next_token();
+        }
+        Ok(())
+    }
+}
+
+/// `BEGIN | COMMIT | ROLLBACK | SAVE TRAN [이름] [WITH ...]`, `COMMIT WORK`
+fn transaction(parser: &mut Parser) -> Result<(), ParserError> {
+    let first = word(Some(&parser.next_token()));
+    if first == "BEGIN" && word(Some(parser.peek_token_ref())) == "DISTRIBUTED" {
+        parser.next_token();
+    }
+    let next = word(Some(parser.peek_token_ref()));
+    if next == "WORK" && matches!(first.as_str(), "COMMIT" | "ROLLBACK") {
+        parser.next_token();
+        return Ok(());
+    }
+    if !matches!(next.as_str(), "TRAN" | "TRANSACTION") {
+        return if matches!(first.as_str(), "COMMIT" | "ROLLBACK") { Ok(()) } else { parser.expected("TRANSACTION", parser.peek_token()) };
+    }
+    parser.next_token();
+    let named = |t: &TokenWithSpan| matches!(t.token, Token::Word(_)) && !is_reserved_start(t);
+    if named(parser.peek_token_ref()) {
+        parser.next_token();
+    } else if first == "SAVE" {
+        return parser.expected("a savepoint name", parser.peek_token());
+    }
+    // `WITH MARK ['설명']`, `WITH (DELAYED_DURABILITY = ON)`
+    let with = word(Some(parser.peek_nth_token_ref(1)));
+    if word(Some(parser.peek_token_ref())) == "WITH" && (with == "MARK" || parser.peek_nth_token_ref(1).token == Token::LParen) {
+        parser.next_token();
+        if with == "MARK" {
+            parser.next_token();
+            if matches!(parser.peek_token_ref().token, Token::SingleQuotedString(_) | Token::NationalStringLiteral(_)) {
+                parser.next_token();
+            }
+        } else {
+            skip_parens(parser)?;
+        }
+    }
+    Ok(())
+}
+
+/// 검사하지 않는 문장: 다음 문장이 시작하거나 `;` 이 나올 때까지 지난다
+fn skip_statement(parser: &mut Parser) {
+    parser.next_token();
+    let mut depth = 0i32;
+    loop {
+        let t = parser.peek_token_ref();
+        match t.token {
+            Token::LParen => depth += 1,
+            Token::RParen => depth -= 1,
+            _ => {}
+        }
+        // `RAISERROR (...) WITH NOWAIT`
+        if t.token == Token::EOF || depth <= 0 && ends_statement(t) && word(Some(t)) != "WITH" {
+            return;
+        }
+        parser.next_token();
+    }
+}
+
+/// `CREATE [OR ALTER] | ALTER` 다음이 본문을 가진 정의인지
+fn defines_routine(parser: &Parser) -> bool {
+    let k = if word(Some(parser.peek_nth_token_ref(1))) == "OR" { 3 } else { 1 };
+    matches!(word(Some(parser.peek_nth_token_ref(k))).as_str(), "PROC" | "PROCEDURE" | "FUNCTION" | "TRIGGER")
+}
+
+/// 식이나 이름으로 읽힐 수 없는, 문장의 첫 단어들 (SQL Server 의 예약어). `ELSE` 와 `END` 는 문장을 끝낸다
+const RESERVED_STARTS: &[&str] = &[
+    "ALTER", "BEGIN", "BREAK", "BULK", "CLOSE", "COMMIT", "CONTINUE", "CREATE", "DBCC", "DEALLOCATE", "DECLARE", "DELETE", "DENY", "DROP", "ELSE",
+    "END", "EXEC", "EXECUTE", "FETCH", "GOTO", "GRANT", "IF", "INSERT", "KILL", "MERGE", "OPEN", "PRINT", "RAISERROR", "RETURN", "REVOKE",
+    "ROLLBACK", "SAVE", "SELECT", "SET", "TRUNCATE", "UPDATE", "USE", "WAITFOR", "WHILE", "WITH",
+];
+
+/// 오타로 보지 않을 제어문 단어 (소문자)
+pub(crate) fn control_words() -> HashSet<String> {
+    RESERVED_STARTS.iter().chain(&["TRY", "CATCH", "TRAN", "THROW", "GO"]).map(|w| w.to_lowercase()).collect()
+}
+
+fn is_reserved_start(t: &TokenWithSpan) -> bool {
+    RESERVED_STARTS.contains(&word(Some(t)).as_str())
+}
+
+/// 다음 문장의 첫 단어인지. `THROW` 는 예약어가 아니라 별칭일 수도 있다
 fn starts_statement(t: &TokenWithSpan) -> bool {
-    const FIRST: &[&str] = &[
-        "SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "WITH", "DECLARE", "SET", "EXEC", "EXECUTE", "IF", "WHILE", "BEGIN", "END", "PRINT", "RETURN",
-        "CREATE", "ALTER", "DROP", "TRUNCATE",
-    ];
-    FIRST.contains(&word(Some(t)).as_str())
+    is_reserved_start(t) || word(Some(t)) == "THROW"
+}
+
+/// `GOTO` 가 가는 자리 `이름:` 인지
+fn is_label(parser: &Parser) -> bool {
+    let name = parser.peek_token_ref();
+    !word(Some(name)).is_empty() && !is_variable(name) && parser.peek_nth_token_ref(1).token == Token::Colon
+}
+
+/// 앞 문장이 여기서 끝나는지
+fn ends_statement(t: &TokenWithSpan) -> bool {
+    matches!(t.token, Token::SemiColon | Token::EOF) || t.token == GO || is_reserved_start(t)
+}
+
+/// 문장 안에서도 쓰는 문장 시작 단어: 앞뒤 단어를 보고 i 가 정말 새 문장인지 본다 (토큰을 손볼 때만 쓴다)
+fn begins_statement(tokens: &[TokenWithSpan], i: usize, kind: &str) -> bool {
+    let (w, before, after) = (word(tokens.get(i)), if i > 0 { word(tokens.get(i - 1)) } else { String::new() }, tokens.get(i + 1).map(|t| &t.token));
+    let within = match w.as_str() {
+        "SELECT" => matches!(before.as_str(), "ALL" | "UNION" | "EXCEPT" | "INTERSECT") || kind == "INSERT",
+        // 트리거와 외래 키, 커서의 `ON DELETE`, `FOR UPDATE`, `IF UPDATE(열)`, 조인 힌트
+        "INSERT" | "UPDATE" | "DELETE" => matches!(before.as_str(), "ON" | "FOR" | "AFTER" | "OF" | "GRANT" | "REVOKE" | "DENY") || after == Some(&Token::LParen) && w == "UPDATE",
+        "MERGE" => matches!(after, Some(Token::Word(n)) if n.keyword == Keyword::JOIN),
+        "SET" => kind == "UPDATE" || kind == "MERGE",
+        "EXEC" | "EXECUTE" => kind == "INSERT",
+        "FETCH" => matches!(before.as_str(), "ROW" | "ROWS"),
+        "WITH" => true,
+        _ => false,
+    };
+    let named = i > 0 && matches!(tokens[i - 1].token, Token::Period | Token::Comma) || before == "AS";
+    kind != "MERGE" && !within && !named && is_reserved_start(&tokens[i])
 }
 
 fn is_variable(t: &TokenWithSpan) -> bool {
@@ -141,7 +530,7 @@ fn parse_exec(parser: &mut Parser) -> Result<Statement, ParserError> {
     } else {
         name = Some(parser.parse_object_name(false)?);
         let next = parser.peek_token_ref();
-        if !matches!(next.token, Token::SemiColon | Token::EOF) && !starts_statement(next) {
+        if !ends_statement(next) && !starts_statement(next) {
             parser.parse_comma_separated(argument)?;
         }
         if word(Some(parser.peek_token_ref())) == "WITH" {
@@ -179,8 +568,23 @@ fn skip_parens(parser: &mut Parser) -> Result<(), ParserError> {
     }
 }
 
+/// `DECLARE c [SCROLL ...] CURSOR [LOCAL ...] FOR 조회 [FOR UPDATE [OF 컬럼, ...]]`: 조회문으로 검사한다
+fn parse_cursor(parser: &mut Parser) -> Result<Option<Statement>, ParserError> {
+    let is_cursor = !is_variable(parser.peek_nth_token_ref(1)) && (2..5).any(|k| word(Some(parser.peek_nth_token_ref(k))) == "CURSOR");
+    let Some(query) = (2..14).find(|&k| word(Some(parser.peek_nth_token_ref(k))) == "FOR").filter(|_| is_cursor) else { return Ok(None) };
+    (0..=query).for_each(|_| drop(parser.next_token()));
+    let query = parser.parse_query()?;
+    while !ends_statement(parser.peek_token_ref()) || matches!(word(Some(parser.peek_token_ref())).as_str(), "UPDATE") && word(Some(parser.get_current_token())) == "FOR" {
+        parser.next_token();
+    }
+    Ok(Some(Statement::Query(query)))
+}
+
 /// `DECLARE @t [AS] TABLE (컬럼, ...)` 의 괄호 안은 CREATE TABLE 과 같다 (파서는 제약 조건을 모른다). 다른 DECLARE 는 파서가 읽는다
 fn parse_declare(parser: &mut Parser) -> Result<Statement, ParserError> {
+    if let Some(cursor) = parse_cursor(parser)? {
+        return Ok(cursor);
+    }
     let table = 2 + (word(Some(parser.peek_nth_token_ref(2))) == "AS") as usize;
     if !is_variable(parser.peek_nth_token_ref(1)) || word(Some(parser.peek_nth_token_ref(table))) != "TABLE" {
         return parser.parse_statement();
@@ -207,7 +611,7 @@ fn option_clause(tokens: &[TokenWithSpan], i: usize) -> Option<Result<usize, Par
     }
     let end = after_parens(tokens, i + 1);
     let next = tokens.get(end);
-    if tokens[end - 1].token != Token::RParen || next.is_some_and(|t| !matches!(t.token, Token::SemiColon | Token::EOF)) {
+    if tokens[end - 1].token != Token::RParen || next.is_some_and(|t| !ends_statement(t)) {
         return None;
     }
     let mut k = i + 2;
@@ -287,13 +691,14 @@ fn split(tokens: Vec<TokenWithSpan>, dialect: &dyn Dialect) -> (Vec<TokenWithSpa
     let mut dml: Option<String> = None;
     // 지금 자리에 OUTPUT 이 올 수 있는지
     let mut open = false;
+    let mut cases = 0;
     let mut i = 0;
     while i < tokens.len() {
         let t = &tokens[i];
         match t.token {
             Token::LParen => depth += 1,
             Token::RParen => depth -= 1,
-            Token::SemiColon => (depth, dml, open) = (0, None, false),
+            Token::SemiColon | GO => (depth, dml, open, cases) = (0, None, false, 0),
             _ => {}
         }
         // `PRIMARY KEY CLUSTERED`: 파서가 모르는 인덱스 종류
@@ -311,8 +716,26 @@ fn split(tokens: Vec<TokenWithSpan>, dialect: &dyn Dialect) -> (Vec<TokenWithSpa
             continue;
         }
         // `DECLARE @x INT UPDATE ...`: `;` 없이 새 문장이 시작한다
-        if dml.as_deref() == Some("BATCH") && matches!(w.as_str(), "SELECT" | "WITH") {
-            dml = None;
+        match w.as_str() {
+            "CASE" => cases += 1,
+            "END" if cases > 0 => cases -= 1,
+            "ELSE" if cases > 0 => {}
+            _ => {
+                let kind = dml.as_deref().unwrap_or("");
+                if kind == "BATCH" && matches!(w.as_str(), "SELECT" | "WITH") || kind != "WITH" && begins_statement(&tokens, i, kind) {
+                    (dml, open) = (None, false);
+                }
+            }
+        }
+        // 파서는 조회 뒤의 `FETCH` 를 그 조회의 절로 읽는다
+        if w == "FETCH" && dml.is_none() && i > 0 && tokens[i - 1].token != Token::SemiColon {
+            out.push(TokenWithSpan { token: Token::SemiColon, span: t.span });
+        }
+        // 뒤에 바로 새 문장이 오는 단어
+        if cases == 0 && matches!(w.as_str(), "BEGIN" | "TRY" | "CATCH" | "ELSE" | "END") {
+            out.push(t.clone());
+            i += 1;
+            continue;
         }
         let waiting = dml.as_deref().is_none_or(|d| d == "WITH" || d == "BATCH");
         if waiting && matches!(w.as_str(), "INSERT" | "UPDATE" | "DELETE" | "MERGE") {
@@ -331,7 +754,7 @@ fn split(tokens: Vec<TokenWithSpan>, dialect: &dyn Dialect) -> (Vec<TokenWithSpa
         let kind = dml
             .get_or_insert_with(|| match w.as_str() {
                 "WITH" => w.clone(),
-                b if BATCH.contains(&b) => "BATCH".into(),
+                "DECLARE" | "SET" | "EXEC" | "EXECUTE" | "IF" | "WHILE" => "BATCH".into(),
                 _ => String::new(),
             })
             .clone();
@@ -451,8 +874,8 @@ fn delete_head(tokens: &[TokenWithSpan], start: usize, out: &mut Vec<TokenWithSp
                     second = Some(k);
                     break;
                 }
-                "WHERE" | "OPTION" | "SELECT" | "INSERT" | "UPDATE" | "DELETE" | "MERGE" => break,
-                _ if matches!(t.token, Token::SemiColon | Token::EOF) => break,
+                "WHERE" | "OPTION" => break,
+                _ if ends_statement(t) => break,
                 _ => k = if t.token == Token::LParen { after_parens(tokens, k) } else { k + 1 },
             }
         }
@@ -462,7 +885,7 @@ fn delete_head(tokens: &[TokenWithSpan], start: usize, out: &mut Vec<TokenWithSp
         return rest;
     }
     let ends = matches!(word(tokens.get(rest)).as_str(), "WHERE" | "OUTPUT" | "OPTION")
-        || matches!(tokens.get(rest).map(|t| &t.token), None | Some(Token::SemiColon | Token::EOF));
+        || tokens.get(rest).is_none_or(ends_statement);
     if from {
         out.extend_from_slice(&tokens[start..end]);
         return end;
@@ -503,11 +926,14 @@ fn parse_output(tokens: &[TokenWithSpan], i: usize, dialect: &dyn Dialect) -> Re
     // 항목 목록의 끝
     let mut end = i + 1;
     let mut item_start = true;
+    let mut cases = 0;
     while end < tokens.len() {
         let t = &tokens[end];
         let w = word(Some(t));
         let named = matches!(tokens[end - 1].token, Token::Period);
-        if matches!(t.token, Token::SemiColon | Token::EOF) || (!named && AFTER_ITEMS.contains(&w.as_str())) {
+        let in_case = cases > 0 && matches!(w.as_str(), "WHEN" | "ELSE" | "END");
+        cases += (w == "CASE") as i32 - (in_case && w == "END") as i32;
+        if !named && !in_case && (ends_statement(t) || AFTER_ITEMS.contains(&w.as_str())) {
             break;
         }
         if item_start && matches!(t.token, Token::Word(_)) && tokens.get(end + 1).is_some_and(|t| t.token == Token::Eq) {
@@ -533,7 +959,7 @@ fn parse_output(tokens: &[TokenWithSpan], i: usize, dialect: &dyn Dialect) -> Re
     let mut next = (i + 1..end).find(|&k| tokens[k].span == left.span).unwrap_or(end);
     let mut into = None;
     if next == end && word(tokens.get(end)) == "INTO" {
-        let stop = (end..tokens.len()).find(|&k| tokens[k].token == Token::SemiColon).unwrap_or(tokens.len());
+        let stop = (end..tokens.len()).find(|&k| matches!(tokens[k].token, Token::SemiColon | GO)).unwrap_or(tokens.len());
         let mut p = Parser::new(dialect).with_tokens_with_locations(tokens[end + 1..stop].to_vec());
         into = Some(p.parse_object_name(false)?);
         let query = matches!(p.peek_nth_token_ref(1).token, Token::Word(ref w) if matches!(w.keyword, Keyword::SELECT | Keyword::WITH));
