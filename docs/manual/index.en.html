@@ -130,12 +130,20 @@
   dialog#zoom { padding: 0; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); max-width: 96vw; max-height: 94vh; }
   dialog#zoom::backdrop { background: rgba(0,0,0,.7); }
   dialog#zoom img { display: block; max-width: 96vw; max-height: 94vh; }
-  .title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+  .title-row { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 4px 16px; margin-bottom: 8px; }
+  .title-row h1 { flex: 1 1 340px; margin: 0; }
+  .title-btns { display: flex; flex-wrap: wrap; gap: 8px; }
   .print-btn {
     flex: none; margin-top: 4px; background: var(--accent); color: #fff; border: 0; border-radius: 4px;
     padding: 7px 14px; font: 600 13px var(--ui); cursor: pointer;
   }
   .print-btn:hover { filter: brightness(1.1); }
+  .offline-btn { background: transparent; color: var(--text); box-shadow: inset 0 0 0 1px var(--border-strong); font-variant-numeric: tabular-nums; }
+  .offline-btn:hover { background: var(--hover); filter: none; }
+  .offline-btn[aria-disabled="true"] { background: var(--panel); color: var(--muted); cursor: progress; }
+  .offline-status { color: var(--muted); font-size: 13px; margin: 0 0 8px; }
+  .offline-status:empty { margin: 0; }
+  .offline-status.error { color: var(--error); }
   .print-only { display: none; }
   /* Save as PDF (print): hide the table of contents and buttons, print light colors on white (code/table backgrounds and environment dots are forced) */
   @media print {
@@ -148,7 +156,7 @@
     html, body { background: var(--bg); -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     body { font-size: 11.5pt; }
     .layout { display: block; }
-    nav.toc, .menu-btn, .print-btn, dialog#zoom { display: none !important; }
+    nav.toc, .menu-btn, .title-btns, .offline-status, dialog#zoom { display: none !important; }
     main { padding: 0; max-width: none; }
     .print-only { display: block; color: var(--muted); font-size: 10pt; margin: 0 0 12px; }
     h2 { break-before: page; border-top: 0; margin-top: 0; }
@@ -283,10 +291,15 @@
 <main>
 <div class="title-row">
   <h1>db-on-rust User Manual</h1>
-  <button class="print-btn" type="button" onclick="savePdf()" title="In the print dialog, choose 'Save as PDF' as the destination">Save as PDF</button>
+  <div class="title-btns">
+    <button class="print-btn" type="button" onclick="savePdf()" title="In the print dialog, choose 'Save as PDF' as the destination">Save as PDF</button>
+    <button class="print-btn offline-btn" id="offline-btn" type="button" title="Download the manual as a zip file to read without an internet connection">Offline copy</button>
+  </div>
 </div>
+<p class="offline-status" id="offline-status" role="status"></p>
 <p class="print-only">Edition of 2026-12-28</p>
 <p class="lead">A SQL client for multiple database systems, written in Rust. It connects to Oracle, SQL Server, MySQL/MariaDB, PostgreSQL and SQLite, runs SQL, and lets you edit results in a grid and apply the changes back to the database.</p>
+<p id="manual-offline">To read this manual without an internet connection, open it on the web and click <b>Offline copy</b> next to the title. You get a zip file with the Korean and English versions, the images and the videos. Extract all files, then open <code>index.html</code> (Korean) or <code>index.en.html</code> (English) in a browser. If any file fails to download, no zip is created and the names of the failed files are shown. <a class="since" href="#next" title="Changed in the next version (version history)">Next</a></p>
 <div class="note"><p>The screenshots in this manual show the Korean UI. You can switch the UI to English from the language menu in the status bar.</p></div>
 
 <!-- ============================================================ 1 -->
@@ -1352,6 +1365,10 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. Version history</h2>
 <p>What changed in each version. Each link in an entry jumps to the paragraph that describes the feature and highlights it. In the other direction, the version tag next to a feature (for example <a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a>) links here. Versions with <code>-rc</code> in the name are pre-releases.</p>
+<h3 id="next" class="ver-entry">Next version<span class="meta">In development</span></h3>
+<ul>
+  <li>Download the manual as an <a href="#manual-offline">offline copy</a> and read it without an internet connection.</li>
+</ul>
 <h3 id="v0.2.0-rc.27" class="ver-entry">v0.2.0-rc.27<span class="meta">2026-12-28</span></h3>
 <ul>
   <li>The desktop app can <a href="#ds-show-password">show a saved password</a> after the OS confirms your account. On Linux, <a href="#ds-show-password-linux">install the policy file</a> first.</li>
@@ -1527,6 +1544,146 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
     await Promise.all([...document.images].filter((i) => i.getAttribute('src')).map((i) => (i.complete ? null : i.decode().catch(() => null))));
     window.print();
   }
+  // Offline copy: on click, starts at index.html, follows its links and images, and zips the files of this folder.
+  // There is no file list, so editing the manual or adding an image needs no change here (docs/MANUAL_GUIDE.md 3.2).
+  // Apart from the messages (text) and comments, the code is the same in both language versions
+  (() => {
+    const btn = document.getElementById('offline-btn');
+    const status = document.getElementById('offline-status');
+    // Browsers do not let a page opened as a file read its neighbors. It is already an offline copy, so hide the button
+    if (location.protocol === 'file:') { btn.hidden = true; return; }
+    const text = {
+      busy: 'Preparing…',
+      start: 'Downloading the manual files.',
+      done: (name) => `Created ${name}. Extract all files, then open index.html.`,
+      failed: (names, more) => `Could not create the offline copy. Files that failed to download: ${names}${more > 0 ? ` and ${more} more` : ''}. Check your internet connection and try again.`,
+      error: (reason) => `Could not create the offline copy. ${reason}`,
+    };
+    const label = btn.textContent;
+    const base = new URL('.', location.href);
+    const decoder = new TextDecoder();
+
+    // Files the page displays (embeds) and links the reader can follow (links)
+    const refsOf = (path, source) => {
+      const css = (s) => [...s.matchAll(/url\(\s*["']?([^"')]+)/g)].map((m) => m[1]);
+      if (path.endsWith('.css')) return { embeds: css(source), links: [] };
+      const doc = new DOMParser().parseFromString(source, 'text/html');
+      const attr = (name, tag = '') => [...doc.querySelectorAll(`${tag}[${name}]`)].map((el) => el.getAttribute(name));
+      const styles = [...doc.querySelectorAll('style')].map((el) => el.textContent).concat(attr('style'));
+      return { embeds: [...attr('src'), ...attr('poster'), ...attr('href', 'link'), ...styles.flatMap(css)], links: attr('href', 'a') };
+    };
+
+    // files: path relative to this folder (URL-encoded) → content. failed: files that could not be downloaded
+    const collect = async () => {
+      const files = new Map();
+      const failed = new Set();
+      let done = 0;
+      const add = async (path) => {
+        if (files.has(path)) return;
+        files.set(path, null);
+        const isHtml = path.endsWith('.html');
+        try {
+          const res = await fetch(new URL(path, base), { cache: 'no-cache', signal: AbortSignal.timeout(180000) });
+          // Rejects servers that answer 200 with an HTML page for a missing file, and public Wi-Fi login pages
+          const gotHtml = (res.headers.get('content-type') || '').startsWith('text/html');
+          if (!res.ok || gotHtml !== isHtml) throw new Error(res.status);
+          files.set(path, new Uint8Array(await res.arrayBuffer()));
+        } catch {
+          failed.add(decodeURIComponent(path));
+          return;
+        }
+        done += 1;
+        btn.textContent = `${text.busy} ${done}/${files.size}`;
+        if (!isHtml && !path.endsWith('.css')) return;
+        const { embeds, links } = refsOf(path, decoder.decode(files.get(path)));
+        const inside = (ref, embedded) => {
+          const url = new URL(ref, new URL(path, base));
+          if (url.href.startsWith(base.href)) return [url.pathname.slice(base.pathname.length)];
+          // Images and styles outside this folder would break offline, so report them. Links to other sites stay as they are
+          if (embedded && url.protocol !== 'data:') failed.add(url.href);
+          return [];
+        };
+        await Promise.all([...embeds.flatMap((r) => inside(r, true)), ...links.flatMap((r) => inside(r, false))].map(add));
+      };
+      await add('index.html');
+      return { files, failed: [...failed] };
+    };
+
+    // Uncompressed (stored) zip. Most files are PNG and MP4, which barely shrink any further
+    const crcTable = Uint32Array.from({ length: 256 }, (_, n) => {
+      for (let k = 0; k < 8; k += 1) n = n & 1 ? (n >>> 1) ^ 0xedb88320 : n >>> 1;
+      return n;
+    });
+    const crc32 = (bytes) => {
+      let c = 0xffffffff;
+      for (const b of bytes) c = crcTable[(c ^ b) & 255] ^ (c >>> 8);
+      return ~c >>> 0;
+    };
+    // Writes [byte count (2 or 4), value] pairs in little-endian order
+    const record = (...fields) => {
+      const view = new DataView(new ArrayBuffer(fields.reduce((sum, [size]) => sum + size, 0)));
+      let at = 0;
+      for (const [size, value] of fields) {
+        if (size === 4) view.setUint32(at, value, true); else view.setUint16(at, value, true);
+        at += size;
+      }
+      return view.buffer;
+    };
+    const makeZip = (files) => {
+      const now = new Date();
+      const time = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+      const date = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+      const body = [];
+      const directory = [];
+      let offset = 0;
+      let directorySize = 0;
+      for (const [path, bytes] of files) {
+        const name = new TextEncoder().encode(decodeURIComponent(path));
+        // 0x0800: file names are UTF-8
+        const common = [[2, 20], [2, 0x0800], [2, 0], [2, time], [2, date], [4, crc32(bytes)], [4, bytes.length], [4, bytes.length], [2, name.length], [2, 0]];
+        const local = record([4, 0x04034b50], ...common);
+        const central = record([4, 0x02014b50], [2, 20], ...common, [2, 0], [2, 0], [2, 0], [4, 0], [4, offset]);
+        body.push(local, name, bytes);
+        directory.push(central, name);
+        offset += local.byteLength + name.length + bytes.length;
+        directorySize += central.byteLength + name.length;
+      }
+      const end = record([4, 0x06054b50], [2, 0], [2, 0], [2, files.size], [2, files.size], [4, directorySize], [4, offset], [2, 0]);
+      return new Blob([...body, ...directory, end], { type: 'application/zip' });
+    };
+
+    const show = (message, isError) => {
+      status.textContent = message;
+      status.classList.toggle('error', isError);
+    };
+    btn.addEventListener('click', async () => {
+      // The disabled attribute would drop keyboard focus, so use aria-disabled
+      if (btn.getAttribute('aria-disabled') === 'true') return;
+      btn.setAttribute('aria-disabled', 'true');
+      btn.textContent = text.busy;
+      show(text.start, false);
+      try {
+        const { files, failed } = await collect();
+        if (failed.length) {
+          show(text.failed(failed.slice(0, 3).join(', '), failed.length - 3), true);
+          return;
+        }
+        // The file name carries the edition date of the downloaded manual
+        const edition = /class="print-only">[^<]*?(\d{4}-\d\d-\d\d)/.exec(decoder.decode(files.get('index.html')));
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(makeZip(files));
+        link.download = `db-on-rust-manual${edition ? `-${edition[1]}` : ''}.zip`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+        show(text.done(link.download), false);
+      } catch (e) {
+        show(text.error(e.message), true);
+      } finally {
+        btn.textContent = label;
+        btn.removeAttribute('aria-disabled');
+      }
+    });
+  })();
   // Click a screenshot to enlarge it (close with Esc or a click outside)
   const zoom = document.getElementById('zoom');
   const zimg = zoom.querySelector('img');

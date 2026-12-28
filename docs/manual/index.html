@@ -131,12 +131,20 @@
   dialog#zoom { padding: 0; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); max-width: 96vw; max-height: 94vh; }
   dialog#zoom::backdrop { background: rgba(0,0,0,.7); }
   dialog#zoom img { display: block; max-width: 96vw; max-height: 94vh; }
-  .title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+  .title-row { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 4px 16px; margin-bottom: 8px; }
+  .title-row h1 { flex: 1 1 340px; margin: 0; }
+  .title-btns { display: flex; flex-wrap: wrap; gap: 8px; }
   .print-btn {
     flex: none; margin-top: 4px; background: var(--accent); color: #fff; border: 0; border-radius: 4px;
     padding: 7px 14px; font: 600 13px var(--ui); cursor: pointer;
   }
   .print-btn:hover { filter: brightness(1.1); }
+  .offline-btn { background: transparent; color: var(--text); box-shadow: inset 0 0 0 1px var(--border-strong); font-variant-numeric: tabular-nums; }
+  .offline-btn:hover { background: var(--hover); filter: none; }
+  .offline-btn[aria-disabled="true"] { background: var(--panel); color: var(--muted); cursor: progress; }
+  .offline-status { color: var(--muted); font-size: 13px; margin: 0 0 8px; }
+  .offline-status:empty { margin: 0; }
+  .offline-status.error { color: var(--error); }
   .print-only { display: none; }
   /* PDF 저장(인쇄): 목차·버튼을 숨기고 흰 배경의 밝은 색으로 찍는다 (코드·표 배경과 환경 색 점은 인쇄 강제) */
   @media print {
@@ -149,7 +157,7 @@
     html, body { background: var(--bg); -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     body { font-size: 11.5pt; }
     .layout { display: block; }
-    nav.toc, .menu-btn, .print-btn, dialog#zoom { display: none !important; }
+    nav.toc, .menu-btn, .title-btns, .offline-status, dialog#zoom { display: none !important; }
     main { padding: 0; max-width: none; }
     .print-only { display: block; color: var(--muted); font-size: 10pt; margin: 0 0 12px; }
     h2 { break-before: page; border-top: 0; margin-top: 0; }
@@ -284,10 +292,15 @@
 <main>
 <div class="title-row">
   <h1>db-on-rust 사용 설명서</h1>
-  <button class="print-btn" type="button" onclick="savePdf()" title="인쇄 창에서 대상을 'PDF로 저장'으로 고르세요">PDF로 저장</button>
+  <div class="title-btns">
+    <button class="print-btn" type="button" onclick="savePdf()" title="인쇄 창에서 대상을 'PDF로 저장'으로 고르세요">PDF로 저장</button>
+    <button class="print-btn offline-btn" id="offline-btn" type="button" title="인터넷 없이 볼 수 있는 설명서를 zip 파일로 내려받습니다">오프라인 문서</button>
+  </div>
 </div>
+<p class="offline-status" id="offline-status" role="status"></p>
 <p class="print-only">2026-12-28 판</p>
 <p class="lead">Rust로 만든 멀티 DBMS 클라이언트입니다. Oracle, SQL Server, MySQL/MariaDB, PostgreSQL, SQLite에 접속해 SQL을 실행하고, 결과를 그리드에서 편집해 DB에 적용합니다.</p>
+<p id="manual-offline">인터넷 없이 보려면 웹에서 연 설명서의 제목 옆 <b>오프라인 문서</b>를 누릅니다. 한국어판과 영문판, 그림, 영상을 담은 zip 파일을 내려받습니다. 압축을 모두 푼 뒤 <code>index.html</code>을 브라우저로 엽니다. 받지 못한 파일이 하나라도 있으면 zip을 만들지 않고 그 파일 이름을 보여 줍니다. <a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></p>
 
 <!-- ============================================================ 1 -->
 <h2 id="intro">1. 소개와 화면 구성</h2>
@@ -1352,6 +1365,10 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. 버전 기록</h2>
 <p>버전마다 바뀐 내용입니다. 항목의 링크를 누르면 그 기능을 설명한 문단으로 가고, 그 문단이 표시됩니다. 거꾸로 본문에서 기능 옆의 버전 표시(예: <a class="since" href="#v0.2.0-rc.3" title="v0.2.0-rc.3에서 바뀐 내용 (버전 기록)">v0.2.0-rc.3</a>)를 누르면 여기로 옵니다. 버전 이름에 <code>-rc</code>가 붙은 것은 시험판입니다.</p>
+<h3 id="next" class="ver-entry">다음 버전<span class="meta">개발 중</span></h3>
+<ul>
+  <li>사용 설명서를 <a href="#manual-offline">오프라인 문서</a>로 내려받아 인터넷 없이 봅니다.</li>
+</ul>
 <h3 id="v0.2.0-rc.27" class="ver-entry">v0.2.0-rc.27<span class="meta">2026-12-28</span></h3>
 <ul>
   <li>데스크톱 앱에서 OS 계정을 확인한 뒤 <a href="#ds-show-password">저장된 비밀번호를 볼 수 있습니다</a>. Linux는 <a href="#ds-show-password-linux">정책 파일을 먼저 설치</a>해야 합니다.</li>
@@ -1527,6 +1544,146 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
     await Promise.all([...document.images].filter((i) => i.getAttribute('src')).map((i) => (i.complete ? null : i.decode().catch(() => null))));
     window.print();
   }
+  // 오프라인 문서: 버튼을 누를 때 index.html부터 링크와 그림을 따라가며 이 폴더의 파일을 받아 zip으로 묶는다.
+  // 파일 목록을 따로 두지 않으므로 설명서를 고치거나 그림을 더해도 여기는 고치지 않는다 (docs/MANUAL_GUIDE.md 3.2).
+  // 문구(text)와 주석 말고는 두 언어판의 코드가 같다
+  (() => {
+    const btn = document.getElementById('offline-btn');
+    const status = document.getElementById('offline-status');
+    // 파일로 연 문서에서는 브라우저가 옆 파일을 읽지 못하게 막는다. 이미 오프라인 문서이므로 버튼을 숨긴다
+    if (location.protocol === 'file:') { btn.hidden = true; return; }
+    const text = {
+      busy: '만드는 중…',
+      start: '설명서 파일을 받고 있습니다.',
+      done: (name) => `${name} 파일을 만들었습니다. 압축을 모두 푼 뒤 index.html을 여세요.`,
+      failed: (names, more) => `오프라인 문서를 만들지 못했습니다. 받지 못한 파일: ${names}${more > 0 ? ` 외 ${more}개` : ''}. 인터넷 연결을 확인하고 다시 누르세요.`,
+      error: (reason) => `오프라인 문서를 만들지 못했습니다. ${reason}`,
+    };
+    const label = btn.textContent;
+    const base = new URL('.', location.href);
+    const decoder = new TextDecoder();
+
+    // 문서가 화면에 쓰는 파일(embeds)과 누르면 여는 링크(links)
+    const refsOf = (path, source) => {
+      const css = (s) => [...s.matchAll(/url\(\s*["']?([^"')]+)/g)].map((m) => m[1]);
+      if (path.endsWith('.css')) return { embeds: css(source), links: [] };
+      const doc = new DOMParser().parseFromString(source, 'text/html');
+      const attr = (name, tag = '') => [...doc.querySelectorAll(`${tag}[${name}]`)].map((el) => el.getAttribute(name));
+      const styles = [...doc.querySelectorAll('style')].map((el) => el.textContent).concat(attr('style'));
+      return { embeds: [...attr('src'), ...attr('poster'), ...attr('href', 'link'), ...styles.flatMap(css)], links: attr('href', 'a') };
+    };
+
+    // files: 이 폴더에서의 상대 경로(URL 인코딩) → 내용. failed: 받지 못한 파일
+    const collect = async () => {
+      const files = new Map();
+      const failed = new Set();
+      let done = 0;
+      const add = async (path) => {
+        if (files.has(path)) return;
+        files.set(path, null);
+        const isHtml = path.endsWith('.html');
+        try {
+          const res = await fetch(new URL(path, base), { cache: 'no-cache', signal: AbortSignal.timeout(180000) });
+          // 없는 파일에 200과 안내 페이지를 주는 서버나 공용 Wi-Fi 로그인 화면을 걸러 낸다
+          const gotHtml = (res.headers.get('content-type') || '').startsWith('text/html');
+          if (!res.ok || gotHtml !== isHtml) throw new Error(res.status);
+          files.set(path, new Uint8Array(await res.arrayBuffer()));
+        } catch {
+          failed.add(decodeURIComponent(path));
+          return;
+        }
+        done += 1;
+        btn.textContent = `${text.busy} ${done}/${files.size}`;
+        if (!isHtml && !path.endsWith('.css')) return;
+        const { embeds, links } = refsOf(path, decoder.decode(files.get(path)));
+        const inside = (ref, embedded) => {
+          const url = new URL(ref, new URL(path, base));
+          if (url.href.startsWith(base.href)) return [url.pathname.slice(base.pathname.length)];
+          // 이 폴더 밖의 그림·스타일은 오프라인에서 깨지므로 오류로 알린다. 밖으로 가는 링크는 그대로 둔다
+          if (embedded && url.protocol !== 'data:') failed.add(url.href);
+          return [];
+        };
+        await Promise.all([...embeds.flatMap((r) => inside(r, true)), ...links.flatMap((r) => inside(r, false))].map(add));
+      };
+      await add('index.html');
+      return { files, failed: [...failed] };
+    };
+
+    // 무압축(store) zip. 대부분 이미 압축된 PNG·MP4라 다시 압축해도 거의 줄지 않는다
+    const crcTable = Uint32Array.from({ length: 256 }, (_, n) => {
+      for (let k = 0; k < 8; k += 1) n = n & 1 ? (n >>> 1) ^ 0xedb88320 : n >>> 1;
+      return n;
+    });
+    const crc32 = (bytes) => {
+      let c = 0xffffffff;
+      for (const b of bytes) c = crcTable[(c ^ b) & 255] ^ (c >>> 8);
+      return ~c >>> 0;
+    };
+    // [바이트 수(2 또는 4), 값]을 리틀 엔디언으로 이어 쓴다
+    const record = (...fields) => {
+      const view = new DataView(new ArrayBuffer(fields.reduce((sum, [size]) => sum + size, 0)));
+      let at = 0;
+      for (const [size, value] of fields) {
+        if (size === 4) view.setUint32(at, value, true); else view.setUint16(at, value, true);
+        at += size;
+      }
+      return view.buffer;
+    };
+    const makeZip = (files) => {
+      const now = new Date();
+      const time = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+      const date = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+      const body = [];
+      const directory = [];
+      let offset = 0;
+      let directorySize = 0;
+      for (const [path, bytes] of files) {
+        const name = new TextEncoder().encode(decodeURIComponent(path));
+        // 0x0800: 파일 이름이 UTF-8
+        const common = [[2, 20], [2, 0x0800], [2, 0], [2, time], [2, date], [4, crc32(bytes)], [4, bytes.length], [4, bytes.length], [2, name.length], [2, 0]];
+        const local = record([4, 0x04034b50], ...common);
+        const central = record([4, 0x02014b50], [2, 20], ...common, [2, 0], [2, 0], [2, 0], [4, 0], [4, offset]);
+        body.push(local, name, bytes);
+        directory.push(central, name);
+        offset += local.byteLength + name.length + bytes.length;
+        directorySize += central.byteLength + name.length;
+      }
+      const end = record([4, 0x06054b50], [2, 0], [2, 0], [2, files.size], [2, files.size], [4, directorySize], [4, offset], [2, 0]);
+      return new Blob([...body, ...directory, end], { type: 'application/zip' });
+    };
+
+    const show = (message, isError) => {
+      status.textContent = message;
+      status.classList.toggle('error', isError);
+    };
+    btn.addEventListener('click', async () => {
+      // disabled를 쓰면 키보드 포커스가 사라지므로 aria-disabled로 막는다
+      if (btn.getAttribute('aria-disabled') === 'true') return;
+      btn.setAttribute('aria-disabled', 'true');
+      btn.textContent = text.busy;
+      show(text.start, false);
+      try {
+        const { files, failed } = await collect();
+        if (failed.length) {
+          show(text.failed(failed.slice(0, 3).join(', '), failed.length - 3), true);
+          return;
+        }
+        // 파일 이름에는 받은 문서의 판 날짜를 쓴다
+        const edition = /class="print-only">[^<]*?(\d{4}-\d\d-\d\d)/.exec(decoder.decode(files.get('index.html')));
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(makeZip(files));
+        link.download = `db-on-rust-manual${edition ? `-${edition[1]}` : ''}.zip`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+        show(text.done(link.download), false);
+      } catch (e) {
+        show(text.error(e.message), true);
+      } finally {
+        btn.textContent = label;
+        btn.removeAttribute('aria-disabled');
+      }
+    });
+  })();
   // 스크린샷을 누르면 크게 본다 (Esc 또는 바깥 클릭으로 닫기)
   const zoom = document.getElementById('zoom');
   const zimg = zoom.querySelector('img');
