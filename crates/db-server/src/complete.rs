@@ -251,6 +251,25 @@ fn extract_refs(sql: &str) -> Vec<TableRef> {
     refs
 }
 
+/// `excluded.`(PostgreSQL·SQLite 의 ON CONFLICT), `inserted.` / `deleted.`(SQL Server 의 OUTPUT) 가 가리키는 대상 테이블.
+/// 대상을 별칭으로 부르면(`UPDATE a ... FROM t a`) 그 별칭의 테이블이다
+fn pseudo_table(kind: DatabaseKind, qualifier: &str, sql: &str, refs: &[TableRef]) -> Option<TableRef> {
+    let (names, clause): (&[&str], &str) = match kind {
+        DatabaseKind::Postgres | DatabaseKind::Sqlite => (&["excluded"], r"(?i)\bon\s+conflict\b"),
+        DatabaseKind::Mssql => (&["inserted", "deleted"], r"(?i)\boutput\b"),
+        _ => return None,
+    };
+    if !names.iter().any(|n| eq(n, qualifier)) || !Regex::new(clause).expect("valid regex").is_match(sql) {
+        return None;
+    }
+    let part = r#"(?:"[^"]*"|\[[^\]]*\]|[A-Za-z0-9_$#]+)"#;
+    let target = Regex::new(&format!(r"(?i)\b(?:insert\s+into|replace\s+into|merge\s+into|insert|update|delete\s+from|delete|merge)\s+({part}(?:\s*\.\s*{part})*)")).expect("valid regex");
+    let (schema, table) = split_ref(&target.captures(sql)?[1]);
+    let aliased = refs.iter().find(|r| schema.is_none() && r.alias.as_deref().is_some_and(|a| eq(a, &table)));
+    let (schema, table) = aliased.map_or((schema, table), |r| (r.schema.clone(), r.table.clone()));
+    Some(TableRef { schema, table, alias: Some(qualifier.to_string()) })
+}
+
 // ---------------------------------------------------------------- 절(clause) 문맥
 
 /// 커서가 있는 절
@@ -1254,11 +1273,16 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
     };
     let hidden_at = |p: usize| hidden_mask.get(p).copied().unwrap_or(false);
     // 한 단계 [lo, hi) 에서 보이는 (테이블 참조, CTE 참조, 인라인 뷰·CTE 뷰). 안쪽 단계(inner)는 지우고 본다
+    let level_refs = |masked: &str| {
+        let mut refs = extract_refs(masked);
+        refs.extend(cur.qualifier.as_deref().and_then(|q| pseudo_table(ctx.kind, q, masked, &refs)));
+        refs
+    };
     let scan = |(lo, hi, inner): (usize, usize, Option<(usize, usize)>)| -> (Vec<TableRef>, Vec<TableRef>, Vec<InlineView>) {
         let out_of = |i: usize| i < lo || i >= hi || hidden_at(i) || inner.is_some_and(|(s, e)| i >= s && i < e);
         let masked: String = chars.iter().enumerate().map(|(i, &c)| if c != '\n' && out_of(i) { ' ' } else { c }).collect();
         let (cte_refs, table_refs): (Vec<TableRef>, Vec<TableRef>) =
-            extract_refs(&masked).into_iter().partition(|r| r.schema.is_none() && other_ctes.iter().any(|c| eq(&c.name, &r.table)));
+            level_refs(&masked).into_iter().partition(|r| r.schema.is_none() && other_ctes.iter().any(|c| eq(&c.name, &r.table)));
         let mut views: Vec<InlineView> = all_views.iter().filter(|v| !inside(v.start, v.end) && !out_of(v.start)).cloned().collect();
         views.extend(cte_refs.iter().filter_map(|r| {
             let c = other_ctes.iter().find(|c| eq(&c.name, &r.table))?;
@@ -2152,6 +2176,18 @@ mod tests {
         // 문장 맨 앞과 서브쿼리 맨 앞
         assert!(has(&run("sel|"), "SELECT"));
         assert!(has(&run("SELECT * FROM sample_emp WHERE EXISTS (|"), "SELECT"));
+    }
+
+    #[test]
+    fn pseudo_tables_name_the_target() {
+        let target = |kind, q: &str, sql: &str| pseudo_table(kind, q, sql, &extract_refs(sql)).map(|r| r.table);
+        let upsert = "INSERT INTO emp AS e (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET id = excluded.";
+        assert_eq!(target(DatabaseKind::Postgres, "excluded", upsert).as_deref(), Some("emp"));
+        assert_eq!(target(DatabaseKind::Mysql, "excluded", upsert), None);
+        assert_eq!(target(DatabaseKind::Postgres, "excluded", "INSERT INTO emp SELECT excluded."), None);
+        assert_eq!(target(DatabaseKind::Mssql, "inserted", "UPDATE a SET id = 1 OUTPUT inserted. FROM emp a").as_deref(), Some("emp"));
+        assert_eq!(target(DatabaseKind::Mssql, "deleted", "DELETE FROM dbo.emp OUTPUT deleted.").as_deref(), Some("emp"));
+        assert_eq!(target(DatabaseKind::Mssql, "inserted", "SELECT inserted. FROM emp"), None);
     }
 
     fn columns(r: &[Suggestion]) -> Vec<&str> {

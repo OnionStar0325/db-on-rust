@@ -275,6 +275,23 @@ export const findAliases = (sql: string): AliasDef[] => {
 };
 
 /**
+ * `excluded` (ON CONFLICT DO UPDATE), `inserted` / `deleted` (SQL Server OUTPUT) 가 가리키는 대상 테이블.
+ * 대상을 FROM 의 별칭으로 부르면(`UPDATE a ... FROM t a`) 그 별칭의 테이블이다
+ */
+const pseudoTable = (sql: string, name: string, offset: number, defs: AliasDef[]): AliasDef | null => {
+  if (!['excluded', 'inserted', 'deleted'].includes(name)) return null;
+  const words = tokenize(sql).map(upper);
+  const used = name === 'excluded' ? words.some((w, i) => w === 'ON' && words[i + 1] === 'CONFLICT') : words.includes('OUTPUT');
+  // `MERGE t USING s`: INTO 가 없으면 대상을 읽지 않는다
+  if (!used || words.some((w, i) => w === 'MERGE' && words[i + 1] !== 'INTO')) return null;
+  const visible = defs.filter((d) => !d.cte && offset >= d.scopeStart && offset <= d.scopeEnd);
+  const target = visible[0];
+  if (target?.target.kind !== 'table') return null;
+  const written = target.target.parts!;
+  return visible.find((d) => d !== target && written.length === 1 && d.alias.toLowerCase() === written[0].toLowerCase()) ?? target;
+};
+
+/**
  * `offset` 에서 쓰인 별칭/테이블 이름 `name` 의 정의. 사용 위치를 감싸는 가장 안쪽 범위의 정의를 고르고,
  * 그 정의가 CTE 이름을 가리키는 테이블이면 CTE 정의를 돌려준다.
  */
@@ -284,7 +301,7 @@ export const resolveAlias = (sql: string, name: string, offset: number, defs: Al
     cands
       .filter((d) => offset >= d.scopeStart && offset <= d.scopeEnd)
       .sort((a, b) => a.scopeEnd - a.scopeStart - (b.scopeEnd - b.scopeStart) || Number(!!a.cte) - Number(!!b.cte))[0] ?? null;
-  let def = pick(defs.filter((d) => d.alias.toLowerCase() === key));
+  let def = pick(defs.filter((d) => d.alias.toLowerCase() === key)) ?? pseudoTable(sql, key, offset, defs);
   if (!def) return null;
   // FROM x (x 는 CTE) → CTE 정의
   if (!def.cte && def.target.kind === 'table' && def.target.parts?.length === 1) {
