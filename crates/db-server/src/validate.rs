@@ -1654,7 +1654,9 @@ impl Visitor for Collector {
                     // CTE 를 가리키는 이름(스키마 없이 쓴 이름)은 같은 이름의 실제 테이블이 있어도 CTE 다:
                     // CTE 의 컬럼은 정의(첫 SELECT 의 컬럼 이름)에서 정해지므로 검사하지 않는다
                     let cte = name.0.len() == 1 && self.ctes.contains(&table);
-                    if function || cte {
+                    // SQL Server 의 테이블 변수와 임시 테이블은 컬럼을 알 수 없다
+                    let local = self.kind == Some(DatabaseKind::Mssql) && is_mssql_local_table(id);
+                    if function || cte || local {
                         if function {
                             self.function_names.insert(span_key(id));
                         }
@@ -2073,7 +2075,12 @@ const ORACLE_PSEUDO_COLUMNS: &[&str] = &["ora_rowscn", "object_value"];
 const PG_SYSTEM_COLUMNS: &[&str] = &["ctid", "xmin", "xmax", "cmin", "cmax", "tableoid"];
 
 /// SQL Server: `OUTPUT` 에서 컬럼 이름이 아니어도 쓸 수 있는 단어 (괄호 없는 함수)
-const MSSQL_OUTPUT_FUNCTIONS: &[&str] = &["user", "system_user", "current_timezone"];
+const MSSQL_OUTPUT_FUNCTIONS: &[&str] = &["current_timezone"];
+
+/// SQL Server 테이블 변수(`@t`)나 임시 테이블(`#t`, `##t`)인지. 스키마 캐시에 없다
+fn is_mssql_local_table(id: &Ident) -> bool {
+    id.value.starts_with('#') || (id.quote_style.is_none() && id.value.starts_with('@'))
+}
 
 fn check_schema(statements: &[Statement], outputs: &[(usize, mssql_syntax::Output)], schema: &Schema, names: &Names, kind: DatabaseKind) -> Vec<Marker> {
     let mut markers = Vec::new();
@@ -2106,7 +2113,7 @@ fn check_schema(statements: &[Statement], outputs: &[(usize, mssql_syntax::Outpu
             if kind == DatabaseKind::Oracle && db_link(name).is_some() {
                 continue;
             }
-            if c.ctes.contains(&lower) || c.function_names.contains(&span_key(id)) {
+            if c.ctes.contains(&lower) || c.function_names.contains(&span_key(id)) || (kind == DatabaseKind::Mssql && is_mssql_local_table(id)) {
                 continue;
             }
             // DUAL: Oracle(SYS.DUAL, 공용 시노님)·MySQL 의 한 행짜리 의사 테이블. 스키마 캐시에는 없다
@@ -2167,6 +2174,14 @@ fn check_schema(statements: &[Statement], outputs: &[(usize, mssql_syntax::Outpu
                 continue;
             }
             let lname = last.value.to_lowercase();
+            // SQL Server 변수 `@x`, 시스템 함수 `@@ROWCOUNT`, 괄호 없는 함수 `SYSTEM_USER`
+            if kind == DatabaseKind::Mssql
+                && ids.len() == 1
+                && last.quote_style.is_none()
+                && (lname.starts_with('@') || matches!(lname.as_str(), "system_user" | "user"))
+            {
+                continue;
+            }
             if BUILTIN_IDENTS.contains(&lname.as_str())
                 || (kind == DatabaseKind::Oracle
                     && (ORACLE_PSEUDO_COLUMNS.contains(&lname.as_str())
@@ -2184,7 +2199,7 @@ fn check_schema(statements: &[Statement], outputs: &[(usize, mssql_syntax::Outpu
                 }
                 // OUTPUT 의 컬럼에는 한정자가 꼭 있어야 한다 (Msg 207). 한정자가 없는 것은 변수와 함수뿐이다
                 if c.frames[*frame].output {
-                    if !lname.starts_with('@') && !MSSQL_OUTPUT_FUNCTIONS.contains(&lname.as_str()) {
+                    if !MSSQL_OUTPUT_FUNCTIONS.contains(&lname.as_str()) {
                         markers.extend(marker_for(last, format!("Unknown column '{}'", last.value)));
                     }
                     continue;
@@ -2550,6 +2565,113 @@ mod tests {
             ("UPDATE users SET name = 'x' OUTPUT n = inserted.id", "1:38 Expected: AS for a column alias in the OUTPUT clause, found: ="),
             ("UPDATE users SET name = 'x' OUTPUT inserted.id SELECT 1", "1:48 Expected: end of statement, found: SELECT"),
             ("SELECT id OUTPUT inserted.id FROM users", "1:18 Expected: end of statement, found: inserted"),
+        ] {
+            assert_eq!(mssql_marks(sql), [expected], "{sql}");
+        }
+    }
+
+    #[test]
+    fn mssql_variables_and_local_tables() {
+        for sql in [
+            "SELECT id FROM users WHERE id = @x AND name LIKE @y + '%' AND id < @@SPID",
+            "SELECT @x = @x + id, @y = name FROM users WHERE id > 1",
+            "SELECT @x += id FROM users; SET @x += 5; UPDATE users SET id += 1, name += @y WHERE id = 1",
+            "UPDATE users SET name = SYSTEM_USER WHERE id = @@IDENTITY",
+            "SELECT @@ROWCOUNT AS n, SYSTEM_USER, USER, CURRENT_USER, id FROM users",
+            "SELECT TOP (@x) id FROM users ORDER BY id OFFSET @x ROWS FETCH NEXT @y ROWS ONLY",
+            "SELECT id FROM users ORDER BY id OFFSET 0 ROWS FETCH FIRST (@y) ROWS ONLY",
+            // `;` 없이 이어 쓴 선언과 대입
+            "DECLARE @x INT = 1, @y NVARCHAR(20) = N'a'\nSET @x = 2\nSELECT id, @y FROM users WHERE id = @x",
+            "DECLARE @x INT\nUPDATE users SET name = 'x' OUTPUT inserted.id WHERE id = @x",
+            // 테이블 변수와 임시 테이블의 컬럼은 알 수 없다
+            "DECLARE @t TABLE (id INT IDENTITY(1,1) PRIMARY KEY CLUSTERED, n NVARCHAR(20) NOT NULL DEFAULT 'x', UNIQUE (n))\nINSERT INTO @t (n) SELECT name FROM users",
+            "SELECT t.bar, zz, u.id FROM @t AS t JOIN users u ON u.id = t.id",
+            "INSERT INTO @t (id, bar) VALUES (1, 2); UPDATE @t SET bar = 1 WHERE bar = 2; DELETE FROM @t WHERE bar = 1",
+            "UPDATE t SET bar = 1 FROM @t t WHERE t.bar = 2",
+            "DELETE t FROM @t t JOIN users u ON u.id = t.id WHERE t.bar = 1",
+            "CREATE TABLE #t (id INT, v INT); INSERT INTO #t VALUES (1, 2); SELECT id, v FROM #t; DROP TABLE #t",
+            "SELECT #t.zz, u.id FROM #t JOIN users u ON u.id = #t.id",
+            "SELECT id INTO #x FROM users; SELECT id FROM ##g; SELECT id FROM tempdb..#x",
+            "SELECT x.id FROM users x WHERE x.id IN (SELECT id FROM #t WHERE foo = x.id)",
+            "MERGE INTO @t AS t USING users AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET bar = s.name OUTPUT $action, deleted.bar;",
+        ] {
+            assert_eq!(mssql_marks(sql), Vec::<String>::new(), "{sql}");
+        }
+        for (sql, expected) in [
+            ("SELECT nope FROM users WHERE id = @x", "1:8 Unknown column 'nope'"),
+            ("SELECT id FROM nope WHERE id = @x", "1:16 Unknown table 'nope'"),
+            ("SELECT u.nope, t.id FROM users u JOIN #t t ON t.id = u.id", "1:10 Unknown column 'nope' in table 'users'"),
+            ("SELECT id FROM users u WHERE EXISTS (SELECT 1 FROM #t t WHERE t.id = u.nope)", "1:72 Unknown column 'nope' in table 'users'"),
+            ("SELECT id FROM users UNION ALL SELECT nope FROM users UNION ALL SELECT zz FROM #t", "1:39 Unknown column 'nope'"),
+            ("SET @x = 1 SET @y = 2 SELECT nope FROM users WHERE id = @x", "1:30 Unknown column 'nope'"),
+            ("DECLARE @x INT; SELECT id FROM users WHERE id = = @x", "1:49 Expected: an expression, found: ="),
+            ("DECLARE @x INT zz", "1:16 Expected: end of statement, found: zz"),
+            ("DECLARE @t TABLE (id INT PRIMRY KEY)", "1:26 Expected: ',' or ')' after column definition, found: PRIMRY"),
+            ("SELECT id FROM users WHERE id += 1", "1:32 Expected: an expression, found: ="),
+            // 따옴표로 쓴 이름은 변수가 아니다
+            ("SELECT [@x] FROM users", "1:8 Unknown column '@x'"),
+            ("SELECT id FROM [@t]", "1:16 Unknown table '@t'"),
+        ] {
+            assert_eq!(mssql_marks(sql), [expected], "{sql}");
+        }
+        // 다른 DB 는 그대로다
+        assert_eq!(marks("SELECT id FROM #t", DatabaseKind::Postgres).len(), 1);
+        assert_eq!(marks("SELECT system_user FROM users", DatabaseKind::Mysql), ["1:8 Unknown column 'system_user'"]);
+    }
+
+    #[test]
+    fn mssql_query_hints() {
+        for sql in [
+            "UPDATE users SET name = 'x' WHERE id = 1 OPTION (RECOMPILE, MAXDOP 1); SELECT id FROM users",
+            "UPDATE a SET name = 'x' FROM users a JOIN log l ON l.id = a.id OPTION (HASH JOIN, OPTIMIZE FOR (@x = 1, @y UNKNOWN), USE HINT ('A', 'B'))",
+            "DELETE a FROM users a OPTION (LOOP JOIN)",
+            "INSERT INTO users (id) SELECT id FROM log OPTION (RECOMPILE)",
+            "SELECT id FROM users ORDER BY id OPTION (MAXDOP 1, FAST 10)",
+            "WITH c AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM c WHERE n < 10) SELECT n FROM c OPTION (MAXRECURSION 0)",
+            "MERGE users t USING log s ON t.id = s.id WHEN MATCHED THEN DELETE OPTION (RECOMPILE);",
+        ] {
+            assert_eq!(mssql_marks(sql), Vec::<String>::new(), "{sql}");
+        }
+        for (sql, expected) in [
+            ("UPDATE users SET name = 'x' WHERE nope = 1 OPTION (RECOMPILE)", "1:35 Unknown column 'nope'"),
+            ("UPDATE users SET name = = 'x' OPTION (RECOMPILE)", "1:25 Expected: an expression, found: ="),
+            ("UPDATE users SET name = 'x' OPTION (RECOMPILE) WHERE id = 1", "1:29 Expected: end of statement, found: OPTION"),
+            ("UPDATE users SET name = 'x' WHERE id = 1 OPTION (RECOMPIL)", "1:50 Expected: a query hint, found: RECOMPIL"),
+            ("UPDATE users SET name = 'x' WHERE id = 1 OPTION (RECOMPILE,)", "1:60 Expected: a query hint, found: )"),
+            ("UPDATE users SET name = 'x' WHERE id = 1 OPTION (RECOMPILE", "1:42 Expected: end of statement, found: OPTION"),
+            ("UPDATE users SET name = 'x' WHERE id = 1 OPTION RECOMPILE", "1:42 Expected: end of statement, found: OPTION"),
+        ] {
+            assert_eq!(mssql_marks(sql), [expected], "{sql}");
+        }
+        assert_eq!(marks("UPDATE users SET name = 'x' OPTION (RECOMPILE)", DatabaseKind::Postgres).len(), 1);
+    }
+
+    #[test]
+    fn mssql_execute() {
+        for sql in [
+            "EXEC p; EXEC dbo.p 1, 'a'; EXECUTE p @x OUTPUT",
+            "EXEC p @a = 1, @x = @x OUTPUT, @y = @z OUT",
+            "EXECUTE @r = dbo.p @a = 1, @b = DEFAULT, @c = NULL, @d = -1",
+            "DECLARE @x INT\nEXEC p 1, @x OUTPUT\nSELECT @x",
+            "EXEC sp_executesql N'SELECT @n = COUNT(*) FROM users', N'@n INT OUTPUT', @n = @x OUTPUT",
+            "EXEC ('SELECT 1'); EXEC (@sql); EXEC (N'SELECT ' + @c) AS USER = 'u'; EXEC ('SELECT ?', @x OUTPUT) AT srv",
+            "EXEC p WITH RECOMPILE; EXEC p 1 WITH RESULT SETS ((id INT)); EXEC p WITH RESULT SETS NONE",
+            "INSERT INTO users EXEC p; INSERT INTO users (id, name) EXEC dbo.p 1, @x",
+            "INSERT INTO #t EXEC p @x OUTPUT; SELECT id FROM users",
+            "INSERT INTO @t (id) EXECUTE sp_executesql N'SELECT 1'; INSERT users EXEC ('SELECT 1, 2')",
+        ] {
+            assert_eq!(mssql_marks(sql), Vec::<String>::new(), "{sql}");
+        }
+        for (sql, expected) in [
+            ("EXEC p @x OUTPUT; SELECT nope FROM users", "1:26 Unknown column 'nope'"),
+            ("INSERT INTO nope EXEC p", "1:13 Unknown table 'nope'"),
+            ("EXEC p 1 2", "1:10 Expected: end of statement, found: 2"),
+            ("EXEC p 1,", "1:9 Expected: an expression, found: EOF"),
+            ("EXEC p @x OUTPUT OUTPUT", "1:18 Expected: end of statement, found: OUTPUT"),
+            ("EXEC ('SELECT 1'", "1:16 Expected: ), found: EOF"),
+            ("INSERT INTO users (id) EXEC p 1 2", "1:33 Expected: end of statement, found: 2"),
+            // OUTPUT 절과 INSERT ... EXEC 는 함께 쓸 수 없다 (Msg 483)
+            ("INSERT INTO users OUTPUT inserted.id EXEC p", "1:38 Expected: SELECT, VALUES, or a subquery in the query body, found: EXEC"),
         ] {
             assert_eq!(mssql_marks(sql), [expected], "{sql}");
         }

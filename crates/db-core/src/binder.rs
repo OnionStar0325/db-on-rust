@@ -83,10 +83,11 @@ impl VariableBinder {
     /// 규칙 하나로 찾은 변수들 (앞에서부터). JSON_OBJECT 의 `키:값` 콜론은 변수의 시작이 아니다
     fn find(rule: &BindingPattern, sql: &str, kind: DatabaseKind) -> Vec<Found> {
         let colons = if rule.name == "colon" { json_key_colons(sql, kind) } else { BTreeSet::new() };
+        let actions = if rule.name == "dollar" && kind == DatabaseKind::Mssql { merge_actions(sql) } else { BTreeSet::new() };
         let mut out: Vec<Found> = Vec::new();
         for caps in rule.regex.captures_iter(sql) {
             let Some(span) = caps.name("full").or_else(|| caps.get(0)) else { continue };
-            if colons.contains(&span.start()) {
+            if colons.contains(&span.start()) || actions.contains(&span.start()) {
                 continue;
             }
             let name = caps.name("name").or_else(|| caps.get(1)).map_or("", |m| m.as_str()).to_string();
@@ -193,6 +194,47 @@ impl VariableBinder {
 
         (final_sql, bound_values)
     }
+}
+
+/// SQL Server: MERGE 의 OUTPUT 절에 쓴 `$action` 의 바이트 위치. 변수가 아니라 행마다 한 일(INSERT 등)을 알려 주는 값이다
+fn merge_actions(sql: &str) -> BTreeSet<usize> {
+    let mut found = BTreeSet::new();
+    let b = sql.as_bytes();
+    let has = |w: &[u8]| b.windows(w.len()).any(|x| x.eq_ignore_ascii_case(w));
+    if !has(b"$action") || !has(b"merge") {
+        return found;
+    }
+    let until = |from: usize, end: &str| sql.get(from..).and_then(|s| s.find(end)).map_or(b.len(), |k| from + k + end.len());
+    let is_name = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$' | b'#' | b'@') || c >= 0x80;
+    let (mut merge, mut output) = (false, false);
+    let mut i = 0;
+    while i < b.len() {
+        match (b[i], b.get(i + 1)) {
+            (b'-', Some(b'-')) => i = until(i, "\n"),
+            (b'/', Some(b'*')) => i = until(i + 2, "*/"),
+            (b'\'', _) => i = until(i + 1, "'"),
+            (b'"', _) => i = until(i + 1, "\""),
+            (b'[', _) => i = until(i + 1, "]"),
+            (b';', _) => {
+                (merge, output) = (false, false);
+                i += 1;
+            }
+            (c, _) if is_name(c) => {
+                let from = i;
+                while i < b.len() && is_name(b[i]) {
+                    i += 1;
+                }
+                let word = &sql[from..i];
+                merge |= word.eq_ignore_ascii_case("merge");
+                output |= merge && word.eq_ignore_ascii_case("output");
+                if output && word.eq_ignore_ascii_case("$action") {
+                    found.insert(from);
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    found
 }
 
 /// JSON 을 만드는 함수에서 키와 값을 나누는 콜론의 바이트 위치 (`JSON_OBJECT('id':empno)`).
@@ -362,6 +404,28 @@ fn json_key_colons(sql: &str, kind: DatabaseKind) -> BTreeSet<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merge_action_is_not_a_variable() {
+        let binder = VariableBinder::new();
+        let merge = "MERGE t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET n = $n OUTPUT 'it''s; x', $action, inserted.id, :v;";
+        assert_eq!(binder.extract_variables(merge, DatabaseKind::Mssql), ["n", "v"]);
+        assert!(binder.mask_variables(merge, DatabaseKind::Mssql).contains("$action"));
+        let values = HashMap::from([("action".to_string(), "1".to_string()), ("n".to_string(), "2".to_string())]);
+        assert!(binder.inline_literals(merge, &values, DatabaseKind::Mssql).contains("SET n = 2 OUTPUT 'it''s; x', $action,"));
+        assert_eq!(binder.extract_variables("merge t using s on 1 = 1 when matched then delete output $ACTION", DatabaseKind::Mssql), Vec::<String>::new());
+        // MERGE 의 OUTPUT 밖과 다른 DB 에서는 전처럼 변수다
+        for sql in [
+            "SELECT * FROM t WHERE a = $action",
+            "UPDATE t SET a = 1 OUTPUT $action",
+            "MERGE t USING s ON t.a = $action WHEN MATCHED THEN DELETE",
+            "MERGE t USING s ON 1 = 1 WHEN MATCHED THEN DELETE OUTPUT deleted.id; SELECT $action",
+            "-- merge output\nSELECT $action",
+        ] {
+            assert_eq!(binder.extract_variables(sql, DatabaseKind::Mssql), ["action"], "{sql}");
+        }
+        assert_eq!(binder.extract_variables("MERGE INTO t USING s ON (1 = 1) OUTPUT $action", DatabaseKind::Oracle), ["action"]);
+    }
 
     #[test]
     fn test_default_variable_extraction() {
