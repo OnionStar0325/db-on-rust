@@ -765,7 +765,8 @@ const MSSQL_TABLE_HINTS: &[&str] = &[
 
 /// SQL Server 날짜 부분: (전체 이름과 약어, 받는 함수). Microsoft Learn 의 함수별 datepart 표를 따른다
 /// (https://learn.microsoft.com/sql/t-sql/functions/datepart-transact-sql 등). 표에 없는 조합은 지금처럼 컬럼으로 본다
-/// (DATETRUNC 의 weekday 등). 편집기의 `MSSQL_DATEPARTS`(frontend/src/utils/sqlDateparts.ts)와 같게 유지한다
+/// (DATETRUNC 의 weekday 등). DATEPART 의 w 와 DATEDIFF_BIG 의 weekday·dw·w 는 문서 표에 없지만 서버가 받으므로 넣었다
+/// (SQL Server 2025 에서 함수와 날짜 부분의 모든 조합을 실행해 확인). 편집기의 `MSSQL_DATEPARTS`(frontend/src/utils/sqlDateparts.ts)와 같게 유지한다
 const MSSQL_DATEPARTS: &[(&[&str], &[&str])] = &[
     (
         &[
@@ -779,8 +780,7 @@ const MSSQL_DATEPARTS: &[(&[&str], &[&str])] = &[
         &["dateadd", "datediff", "datediff_big", "datename", "datepart", "datetrunc"],
     ),
     (&["nanosecond", "ns"], &["dateadd", "datediff", "datediff_big", "datename", "datepart"]),
-    (&["weekday", "dw"], &["dateadd", "datediff", "datename", "datepart"]),
-    (&["w"], &["dateadd", "datediff", "datename"]),
+    (&["weekday", "dw", "w"], &["dateadd", "datediff", "datediff_big", "datename", "datepart"]),
     (&["iso_week", "isowk", "isoww"], &["datename", "datepart", "datetrunc"]),
     (&["tzoffset", "tz"], &["datename", "datepart"]),
 ];
@@ -1821,25 +1821,31 @@ mod tests {
         validate(sql, kind, Some(&s)).into_iter().map(|m| m.message).collect()
     }
 
-    /// 함수마다 Microsoft Learn 의 표에 있는 날짜 부분
+    /// 모든 함수가 받는 날짜 부분
     const YEAR_TO_MS: &str = "year yy yyyy quarter qq q month mm m day dd d week wk ww hour hh minute mi n second ss s millisecond ms";
 
+    /// SQL Server 날짜 부분 전부 (전체 이름과 약어 40개)
+    const ALL_DATEPARTS: &str = "year yy yyyy quarter qq q month mm m dayofyear dy y day dd d week wk ww weekday dw w hour hh minute mi n second ss s millisecond ms microsecond mcs nanosecond ns tzoffset tz iso_week isowk isoww";
+
+    /// 함수가 받는 날짜 부분은 오류가 없고, 받지 않는 것은 없는 컬럼으로 나온다 (SQL Server 2025 에서 확인한 조합)
     #[test]
-    fn mssql_dateparts_are_not_columns() {
+    fn mssql_dateparts_accepted_by_each_function() {
         let cases = [
             ("DATEADD", "dayofyear dy y weekday dw w microsecond mcs nanosecond ns", ", 1, at"),
             ("DATEDIFF", "dayofyear dy y weekday dw w microsecond mcs nanosecond ns", ", at, until"),
-            ("DATEDIFF_BIG", "dayofyear dy y microsecond mcs nanosecond ns", ", at, until"),
+            ("DATEDIFF_BIG", "dayofyear dy y weekday dw w microsecond mcs nanosecond ns", ", at, until"),
             ("DATENAME", "dayofyear dy y weekday dw w microsecond mcs nanosecond ns tzoffset tz iso_week isowk isoww", ", at"),
-            ("DATEPART", "dayofyear dy y weekday dw microsecond mcs nanosecond ns tzoffset tz iso_week isowk isoww", ", at"),
+            ("DATEPART", "dayofyear dy y weekday dw w microsecond mcs nanosecond ns tzoffset tz iso_week isowk isoww", ", at"),
             ("DATETRUNC", "dayofyear dy y microsecond mcs iso_week isowk isoww", ", at"),
             ("DATE_BUCKET", "", ", 1, at"),
         ];
         for (f, extra, rest) in cases {
-            for part in YEAR_TO_MS.split(' ').chain(extra.split(' ').filter(|p| !p.is_empty())) {
-                for part in [part.to_string(), part.to_uppercase()] {
-                    let sql = format!("SELECT {f}({part}{rest}) FROM ev");
-                    assert_eq!(marked(DatabaseKind::Mssql, &sql), Vec::<String>::new(), "{sql}");
+            let accepted: Vec<&str> = YEAR_TO_MS.split(' ').chain(extra.split(' ')).collect();
+            for part in ALL_DATEPARTS.split(' ') {
+                for name in [part.to_string(), part.to_uppercase()] {
+                    let sql = format!("SELECT {f}({name}{rest}) FROM ev");
+                    let want = if accepted.contains(&part) { vec![] } else { vec![format!("Unknown column '{name}'")] };
+                    assert_eq!(marked(DatabaseKind::Mssql, &sql), want, "{sql}");
                 }
             }
         }

@@ -18,6 +18,27 @@ describe('isMssqlDatepart', () => {
     }
   });
 
+  it('accepts exactly the dateparts SQL Server accepts for each function', () => {
+    const all =
+      'year yy yyyy quarter qq q month mm m dayofyear dy y day dd d week wk ww weekday dw w hour hh minute mi n second ss s millisecond ms microsecond mcs nanosecond ns tzoffset tz iso_week isowk isoww'.split(' ');
+    const week = ['weekday', 'dw', 'w'];
+    const iso = ['iso_week', 'isowk', 'isoww'];
+    const tz = ['tzoffset', 'tz'];
+    const rejected: Record<string, string[]> = {
+      DATEADD: [...iso, ...tz],
+      DATEDIFF: [...iso, ...tz],
+      DATEDIFF_BIG: [...iso, ...tz],
+      DATENAME: [],
+      DATEPART: [],
+      DATETRUNC: ['nanosecond', 'ns', ...week, ...tz],
+      DATE_BUCKET: ['dayofyear', 'dy', 'y', 'microsecond', 'mcs', 'nanosecond', 'ns', ...week, ...iso, ...tz],
+    };
+    expect(all).toHaveLength(40);
+    for (const [f, no] of Object.entries(rejected)) {
+      expect(all.filter((p) => !parts(`SELECT ${f}(${p}, x)`).length).sort(), f).toEqual([...no].sort());
+    }
+  });
+
   it('follows the datepart list of each function', () => {
     expect(parts('SELECT DATENAME(tz, x), DATEPART(isowk, x), DATETRUNC(iso_week, x), DATEADD(w, 1, x)')).toEqual(['tz', 'isowk', 'iso_week', 'w']);
     expect(parts('SELECT DATEADD(tz, 1, x), DATETRUNC(ns, x), DATE_BUCKET(dy, 1, x), DATEADD(foo, 1, x)')).toEqual([]);
