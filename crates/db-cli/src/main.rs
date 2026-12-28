@@ -21,7 +21,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let raw_sql = "SELECT * FROM users WHERE id = :userId AND dept_id = $deptId AND status = #{status} AND code = ${code}";
     println!("입력 SQL: {}", raw_sql);
-    let extracted = binder.extract_variables(raw_sql);
+    let extracted = binder.extract_variables(raw_sql, DatabaseKind::Postgres);
     println!("추출된 변수 목록: {:?}", extracted);
 
     let mut sample_values = HashMap::new();

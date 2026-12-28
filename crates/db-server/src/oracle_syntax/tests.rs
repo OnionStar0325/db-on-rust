@@ -27,7 +27,7 @@ static BINDER: LazyLock<VariableBinder> = LazyLock::new(|| {
 fn check(sql: &str, kind: DatabaseKind) -> Vec<String> {
     let mut names = Names::default();
     names.schemas.insert("scott".into());
-    validate_full(&BINDER.mask_variables(sql), kind, Some(&schema()), Some(&names), Default::default())
+    validate_full(&BINDER.mask_variables(sql, kind), kind, Some(&schema()), Some(&names), Default::default())
         .into_iter()
         .map(|m| format!("{}:{}-{} {}", m.line, m.start_col, m.end_col, m.message))
         .collect()
@@ -109,6 +109,15 @@ fn q_quotes_keep_positions_and_need_their_end() {
     assert_eq!(oracle("SELECT q'[한글 It's\n둘째 '줄']' s, nope FROM emp"), ["2:13-17 Unknown column 'nope'"]);
     assert_eq!(oracle("SELECT q'!a!' || nq'{b}' || Q'xcx' || 'q' || nope FROM emp"), ["1:46-50 Unknown column 'nope'"]);
     assert!(!oracle("SELECT q'[abc)' FROM emp WHERE ename = 'a").is_empty());
+}
+
+#[test]
+fn postgres_json_keys_are_checked_as_columns() {
+    let pg = |sql: &str| check(sql, DatabaseKind::Postgres);
+    for sql in ["SELECT JSON_OBJECT('id':empno) FROM emp", "SELECT JSON_OBJECT('id' : :v, 't'::text:ename) FROM emp", "SELECT JSON_OBJECTAGG(ename:sal) FROM emp"] {
+        assert_eq!(pg(sql), [""; 0], "{sql}");
+    }
+    assert_eq!(pg("SELECT JSON_OBJECT('id':nope) FROM emp"), ["1:25-29 Unknown column 'nope'"]);
 }
 
 #[test]
@@ -228,6 +237,8 @@ SELECT empno FROM emp WHERE doc IS NOT JSON
 SELECT empno FROM emp WHERE doc IS JSON STRICT
 SELECT empno FROM emp WHERE doc IS JSON WITH UNIQUE KEYS
 SELECT JSON_OBJECT(KEY 'id' VALUE empno) FROM emp
+SELECT JSON_OBJECT('id':empno) FROM emp
+SELECT JSON_OBJECT('id':empno, 'd':JSON_OBJECT('n':ename), 'v' : :v, 'w'::w) FROM emp WHERE empno = :empno
 SELECT JSON_OBJECT('id' : empno, 'name' : ename) FROM emp
 SELECT JSON_OBJECT('id' IS empno) FROM emp
 SELECT JSON_OBJECT('id' VALUE empno NULL ON NULL RETURNING CLOB) FROM emp
@@ -448,6 +459,8 @@ REVOKE resource FROM scott
 
 /// 지원하는 문법 안의 없는 이름, 비슷하게 생긴 잘못된 문법, 문법 단어를 이름으로 쓴 것: 쿼리와 결과가 번갈아 나온다
 const ERRORS: &str = r##"
+SELECT JSON_OBJECT('id':nope, 'v'::v, 'e':ename) FROM emp
+    1:25-29 Unknown column 'nope'
 SELECT MAX(sal) KEEP (DENSE_RANK FIRST ORDER BY nope) FROM emp
     1:49-53 Unknown column 'nope'
 SELECT MAX(nope) KEEP (DENSE_RANK FIRST ORDER BY sal) OVER (PARTITION BY nope2) FROM emp

@@ -969,6 +969,9 @@ async fn format_sql(
 #[derive(Deserialize)]
 struct ExtractRequest {
     sql: String,
+    /// 접속한 DB. JSON_OBJECT 의 `키:값` 콜론을 받는 DB 에서만 변수로 보지 않는다
+    #[serde(default)]
+    kind: Option<DatabaseKind>,
 }
 
 #[derive(Serialize)]
@@ -981,7 +984,7 @@ async fn extract_variables(
     Json(payload): Json<ExtractRequest>,
 ) -> Json<ExtractResponse> {
     let binder = state.binder.lock().unwrap();
-    let vars = binder.extract_variables(&payload.sql);
+    let vars = binder.extract_variables(&payload.sql, payload.kind.unwrap_or(DatabaseKind::Custom));
     Json(ExtractResponse { variables: vars })
 }
 
@@ -1600,7 +1603,7 @@ async fn validate_sql(
     Json(req): Json<ValidateRequest>,
 ) -> Json<ValidateResponse> {
     // 바인딩 변수는 같은 길이의 더미 값으로 가려 위치를 보존
-    let masked = state.binder.lock().unwrap().mask_variables(&req.sql);
+    let masked = state.binder.lock().unwrap().mask_variables(&req.sql, req.kind);
     let schema = match &req.connection_url {
         Some(url) => cache::schema_for_validation(&state, req.kind, url),
         None => None,
@@ -1642,7 +1645,7 @@ async fn grid_context(
     State(state): State<AppState>,
     Json(req): Json<GridContextRequest>,
 ) -> Json<GridContextResponse> {
-    let masked = state.binder.lock().unwrap().mask_variables(&req.sql);
+    let masked = state.binder.lock().unwrap().mask_variables(&req.sql, req.kind);
     let none = GridContextResponse { table: None, schema: None, primary_keys: vec![] };
 
     // 동기 블록: 파서/방언 객체(Send 아님)가 await 지점을 넘지 않도록 분리

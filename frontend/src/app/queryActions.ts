@@ -57,7 +57,7 @@ export function createQueryActions(
   // 변수 바인딩 추출 확인
   const handleCheckVariables = async () => {
     try {
-      const res = await postJson('/api/variables/extract', { sql: sqlRef.current });
+      const res = await postJson('/api/variables/extract', { sql: sqlRef.current, kind: currentConnection ? dbKindFromUrl(currentConnection.connection_url) : undefined });
       if (res.ok) {
         const data = await res.json();
         if (data.variables && data.variables.length > 0) {
@@ -107,7 +107,7 @@ export function createQueryActions(
 
     // 변수 바인딩 감지 시 모달 (입력 후 같은 실행을 이어서 수행)
     try {
-      const varRes = await postJson('/api/variables/extract', { sql: text });
+      const varRes = await postJson('/api/variables/extract', { sql: text, kind: dbKindFromUrl(currentConnection.connection_url) });
       if (varRes.ok) {
         const varData = await varRes.json();
         if (varData.variables && varData.variables.length > 0) {

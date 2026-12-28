@@ -789,6 +789,7 @@ ORDER BY o.amount DESC;</code></pre>
 <h3 id="vars">변수 바인딩</h3>
 <p><code>:name</code>, <code>$name</code>, <code>$1</code>, <code>#{name}</code> 같은 변수가 있으면 실행할 때 값을 묻습니다. 값은 따옴표 없이 그대로 입력합니다. 서버가 값을 SQL 리터럴로 바꿔 넣습니다: 숫자는 숫자로, 빈 칸과 <code>null</code>은 <code>NULL</code>로, 그 밖의 값은 작은따옴표를 이스케이프한 문자열(SQL Server는 <code>N'…'</code>)로 넣으므로 값이 SQL 문법을 바꾸지 못합니다. 도구 모음의 <b>변수 바인딩</b>으로 미리 확인할 수 있습니다.</p>
 <p>에디터는 <code>:name</code>, <code>$name</code>, <code>$1</code> 변수를 <span style="color:#D5B778">금색</span>으로 칠합니다. PostgreSQL 캐스트 <code>::text</code>, Oracle의 <code>v$session</code> 같은 이름, 문자열 안의 <code>:</code>은 변수가 아닙니다.</p>
+<p id="vars-json">JSON을 만드는 함수의 키와 값 사이에 쓴 콜론은 변수로 보지 않습니다. Oracle은 <code>JSON_OBJECT('id':empno)</code>처럼 키가 문자열이나 괄호로 끝날 때, PostgreSQL은 <code>JSON_OBJECT</code>와 <code>JSON_OBJECTAGG</code>의 모든 키가 해당합니다. 값 자리의 변수(<code>'id' : :id</code>)는 그대로 묻습니다. <a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></p>
 <p id="vars-example"><b>예제</b>: 다음 쿼리를 실행(<kbd>Ctrl+Enter</kbd>)하면 변수 바인딩 창이 뜹니다. <code>status</code> 칸에 <code>PAID</code>를 입력하고 <kbd>Ctrl+Enter</kbd>를 누르면 <code>status</code>가 <code>PAID</code>인 주문만 조회합니다 (<a class="figref" href="#fig-05-variables">그림 5-8</a>). 실제로 실행하는 문장은 아래 두 번째 줄과 같습니다. <code>'PAID'</code>처럼 따옴표까지 입력하면 따옴표도 값에 들어가 일치하는 행이 없습니다.</p>
 <pre><code>SELECT id, customer, amount FROM doc_orders WHERE status = :status ORDER BY id;
 SELECT id, customer, amount FROM doc_orders WHERE status = 'PAID' ORDER BY id;</code></pre>
@@ -1391,6 +1392,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
   <li>SQL Server <a href="#check-datepart">날짜 함수의 날짜 부분</a>(<code>DATEADD(day, …)</code>의 <code>day</code>, <code>mi</code> 등)을 없는 컬럼으로 표시하던 오류를 고쳤습니다.</li>
   <li>MySQL·MariaDB <a href="#check-mysql-unit">날짜 단위</a>를 없는 컬럼(<code>TIMESTAMPDIFF(MINUTE, …)</code>의 <code>MINUTE</code>)이나 구문 오류(<code>EXTRACT(YEAR_MONTH FROM …)</code>, <code>INTERVAL '1 2' DAY_HOUR</code>)로 표시하던 오류를 고쳤습니다.</li>
   <li>올바른 <a href="#check-oracle-syntax">Oracle 고유 문법</a>(<code>SYSTIMESTAMP</code>, <code>KEEP (DENSE_RANK …)</code>, <code>INSERT ALL</code>, <code>MERGE … WHERE</code>, <code>AS OF</code> 등)을 오류로 표시하던 문제를 고쳤습니다. <code>MODEL</code>이나 <code>XMLTABLE</code>처럼 <a href="#check-oracle-skip">드문 문법이 든 Oracle 문장</a>은 그 문장만 검사하지 않습니다.</li>
+  <li>Oracle과 PostgreSQL에서 <a href="#vars-json">JSON 키 뒤의 콜론</a>(<code>JSON_OBJECT('id':empno)</code>)을 변수로 보고 값을 묻던 오류를 고쳤습니다.</li>
 </ul>
 <h3 id="v0.2.0-rc.27" class="ver-entry">v0.2.0-rc.27<span class="meta">2026-12-28</span></h3>
 <ul>
