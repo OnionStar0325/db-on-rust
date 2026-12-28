@@ -736,6 +736,7 @@ ORDER BY o.amount DESC;</code></pre>
   <li><b>Live Templates</b>: 약어를 입력하고 <kbd>Tab</kbd>을 누르면 문장으로 펼칩니다 (예: <code>sel</code>, <code>ins</code>, <code>ij</code>). 설정에서 편집합니다.</li>
   <li>입력이 멈추면 서버가 구문과 스키마(없는 테이블·컬럼)를 검사해 빨간색 물결선을 긋습니다. Oracle·MySQL의 <code>DUAL</code>은 없는 테이블로 표시하지 않습니다. 구문 검사기가 지원하지 않는 시퀀스 DDL(<code>ALTER SEQUENCE</code>, <code>CREATE SEQUENCE</code>, Oracle의 <code>NOCACHE</code> 같은 옵션 포함)은 오류로 표시하지 않고, 그 앞뒤 문장은 그대로 검사합니다.</li>
   <li id="check-cte-name">CTE(<code>WITH</code>) 이름이 실제 테이블 이름과 같아도, 스키마 없이 쓴 그 이름은 CTE로 봅니다. CTE의 컬럼은 정의(<code>UNION</code>이면 첫 <code>SELECT</code>의 컬럼 이름)에서 정해지므로 오류로 표시하지 않습니다.<a class="since" href="#v0.2.0-rc.8" title="v0.2.0-rc.8에서 바뀐 내용 (버전 기록)">v0.2.0-rc.8</a></li>
+  <li id="check-datepart">SQL Server 날짜 함수(<code>DATEADD</code>, <code>DATEDIFF</code>, <code>DATEDIFF_BIG</code>, <code>DATENAME</code>, <code>DATEPART</code>, <code>DATETRUNC</code>, <code>DATE_BUCKET</code>)의 첫째 인수에 쓴 날짜 부분(<code>day</code>, <code>mi</code>, <code>yyyy</code> 등)은 컬럼으로 보지 않습니다. 그 함수가 받지 않는 이름(<code>DATEADD(foo, 1, x)</code>의 <code>foo</code>)과 <code>[day]</code>, <code>t.day</code>처럼 쓴 이름은 컬럼으로 검사합니다. 같은 이름 하이라이트와 <kbd>Alt+J</kbd>도 날짜 부분과 이름이 같은 컬럼을 따로 고릅니다. <a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></li>
   <li>경고·오류 물결선에 마우스를 올리면 설명이 문장 바로 아래에 뜹니다 (아래 공간이 모자랄 때만 위).</li>
   <li><b>NOLOCK 경고</b>(SQL Server, 데이터 소스 옵션): SELECT 안의 테이블마다 <code>WITH (NOLOCK)</code>이 없으면 주황색 물결선을 긋습니다. 서브쿼리·CTE 본문·<code>INSERT ... SELECT</code>의 조회(SELECT) 부분까지 검사하며, 임시 테이블(<code>#</code>)·테이블 변수(<code>@</code>)·CTE 이름·변경 대상 테이블은 검사하지 않습니다. <code>READUNCOMMITTED</code>와 예전 문법 <code>t (NOLOCK)</code>도 인정합니다.</li>
 </ul>
@@ -1369,6 +1370,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <h3 id="next" class="ver-entry">다음 버전<span class="meta">개발 중</span></h3>
 <ul>
   <li>사용 설명서를 <a href="#manual-offline">오프라인 문서</a>로 내려받아 인터넷 없이 봅니다. <a href="#download-manual">릴리스의 설명서 zip</a>으로도 받습니다.</li>
+  <li>SQL Server <a href="#check-datepart">날짜 함수의 날짜 부분</a>(<code>DATEADD(day, …)</code>의 <code>day</code>, <code>mi</code> 등)을 없는 컬럼으로 표시하던 오류를 고쳤습니다.</li>
 </ul>
 <h3 id="v0.2.0-rc.27" class="ver-entry">v0.2.0-rc.27<span class="meta">2026-12-28</span></h3>
 <ul>

@@ -1,4 +1,6 @@
-import { findAliases, nameAt, resolveAlias, routineRefAt, tableRefAt } from './sqlAliases';
+import { findAliases, nameAt, resolveAlias, routineRefAt, tableRefAt, tokenize } from './sqlAliases';
+import { isMssqlDatepart } from './sqlDateparts';
+import type { SplitOptions } from './sqlStatements';
 
 /**
  * 에디터 커서가 가리키는 DB 오브젝트 (사이드바 트리 동기화용).
@@ -13,21 +15,28 @@ export type CursorObject =
 
 const refOf = (parts: string[]) => ({ schema: parts.length > 1 ? parts[parts.length - 2] : null, name: parts[parts.length - 1] });
 
+/** start 에서 시작하는 이름이 SQL Server 날짜 함수의 날짜 부분인지 */
+export const isDatepartAt = (sql: string, start: number): boolean => {
+  const tokens = tokenize(sql);
+  return isMssqlDatepart(tokens, tokens.findIndex((t) => t.start === start));
+};
+
 /** 같은 오브젝트인지 (커서가 움직여도 같은 오브젝트면 트리를 다시 맞추지 않는다) */
 export const cursorObjectKey = (o: CursorObject | null): string =>
   !o ? '' : o.type === 'column' ? `column|${o.column}|${o.tables.map((t) => `${t.schema ?? ''}.${t.name}`).join(',')}` : `${o.type}|${o.schema ?? ''}|${o.name}`;
 
 /**
- * sql 의 offset 위치 오브젝트. exclude 는 키워드·내장 함수 (대문자): 따옴표 없는 한 단어가 여기에 있으면 오브젝트가 아니다
+ * sql 의 offset 위치 오브젝트. exclude 는 키워드·내장 함수 (대문자): 따옴표 없는 한 단어가 여기에 있으면 오브젝트가 아니다.
+ * opts.tsql 이면 날짜 함수의 날짜 부분(`DATEADD(day, ...)` 의 day)도 오브젝트가 아니다
  */
-export const cursorObjectAt = (sql: string, offset: number, exclude: ReadonlySet<string> = new Set()): CursorObject | null => {
+export const cursorObjectAt = (sql: string, offset: number, exclude: ReadonlySet<string> = new Set(), opts: SplitOptions = {}): CursorObject | null => {
   const defs = findAliases(sql);
   const table = tableRefAt(sql, offset, defs);
   if (table) return { type: 'table', ...refOf(table.parts) };
   const routine = routineRefAt(sql, offset, exclude, defs);
   if (routine) return { type: 'routine', ...refOf(routine.parts) };
   const n = nameAt(sql, offset);
-  if (!n) return null;
+  if (!n || (opts.tsql && isDatepartAt(sql, n.start))) return null;
   const tableOf = (alias: string) => {
     const def = resolveAlias(sql, alias, offset, defs);
     return def && def.target.kind === 'table' && def.target.parts ? refOf(def.target.parts) : null;

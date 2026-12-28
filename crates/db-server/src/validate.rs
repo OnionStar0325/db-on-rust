@@ -763,6 +763,42 @@ const MSSQL_TABLE_HINTS: &[&str] = &[
     "forcescan", "keepidentity", "keepdefaults", "ignore_constraints", "ignore_triggers", "snapshot",
 ];
 
+/// SQL Server 날짜 부분: (전체 이름과 약어, 받는 함수). Microsoft Learn 의 함수별 datepart 표를 따른다
+/// (https://learn.microsoft.com/sql/t-sql/functions/datepart-transact-sql 등). 표에 없는 조합은 지금처럼 컬럼으로 본다
+/// (DATETRUNC 의 weekday 등). 편집기의 `MSSQL_DATEPARTS`(frontend/src/utils/sqlDateparts.ts)와 같게 유지한다
+const MSSQL_DATEPARTS: &[(&[&str], &[&str])] = &[
+    (
+        &[
+            "year", "yy", "yyyy", "quarter", "qq", "q", "month", "mm", "m", "day", "dd", "d", "week", "wk", "ww", "hour", "hh",
+            "minute", "mi", "n", "second", "ss", "s", "millisecond", "ms",
+        ],
+        &["dateadd", "datediff", "datediff_big", "datename", "datepart", "datetrunc", "date_bucket"],
+    ),
+    (
+        &["dayofyear", "dy", "y", "microsecond", "mcs"],
+        &["dateadd", "datediff", "datediff_big", "datename", "datepart", "datetrunc"],
+    ),
+    (&["nanosecond", "ns"], &["dateadd", "datediff", "datediff_big", "datename", "datepart"]),
+    (&["weekday", "dw"], &["dateadd", "datediff", "datename", "datepart"]),
+    (&["w"], &["dateadd", "datediff", "datename"]),
+    (&["iso_week", "isowk", "isoww"], &["datename", "datepart", "datetrunc"]),
+    (&["tzoffset", "tz"], &["datename", "datepart"]),
+];
+
+/// SQL Server 날짜 함수의 첫째 인수에 쓴 날짜 부분 (`DATEADD(day, 1, x)` 의 day). 컬럼이 아니라 키워드다.
+/// 스키마를 붙인 함수(`dbo.DATEADD`), 따옴표를 쓴 이름(`[day]`), 한정자가 붙은 이름(`t.day`)은 아니다
+fn mssql_datepart(f: &sqlparser::ast::Function) -> Option<&Ident> {
+    use sqlparser::ast::{FunctionArg, FunctionArgExpr, FunctionArguments};
+    let [name] = f.name.0.as_slice() else { return None };
+    let name = name.as_ident().filter(|i| i.quote_style.is_none())?.value.to_lowercase();
+    let FunctionArguments::List(list) = &f.args else { return None };
+    let Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::Identifier(part)))) = list.args.first() else { return None };
+    let lower = part.value.to_lowercase();
+    let known = part.quote_style.is_none()
+        && MSSQL_DATEPARTS.iter().any(|(parts, functions)| parts.contains(&lower.as_str()) && functions.contains(&name.as_str()));
+    known.then_some(part)
+}
+
 /// 식 안의 식별자 위치를 모은다 (테이블 힌트 안의 이름은 컬럼이 아니다)
 struct HintIdents<'a>(&'a mut HashSet<(u64, u64)>);
 
@@ -808,6 +844,8 @@ struct Frame {
 struct Collector {
     /// 테이블 힌트(`WITH (NOLOCK, INDEX(ix))`) 안 식별자의 위치: 컬럼 검사에서 뺀다
     hint_idents: HashSet<(u64, u64)>,
+    /// SQL Server 날짜 함수의 날짜 부분(`DATEADD(day, ...)` 의 day) 위치: SQL Server 면 컬럼 검사에서 뺀다
+    datepart_idents: HashSet<(u64, u64)>,
     /// 쿼리 내 CTE 이름
     ctes: HashSet<String>,
     /// SELECT 별칭 (ORDER BY 등에서 참조 가능)
@@ -916,6 +954,7 @@ impl Default for Collector {
     fn default() -> Self {
         Collector {
             hint_idents: HashSet::new(),
+            datepart_idents: HashSet::new(),
             ctes: HashSet::new(),
             select_aliases: HashSet::new(),
             frames: vec![Frame::default()],
@@ -1184,6 +1223,11 @@ impl Visitor for Collector {
                             _ => {}
                         }
                     }
+                }
+            }
+            Expr::Function(f) => {
+                if let Some(id) = mssql_datepart(f) {
+                    self.datepart_idents.insert(span_key(id));
                 }
             }
             Expr::Identifier(id) => self.idents.push((vec![id.clone()], self.current(Some(span_key(id))))),
@@ -1534,6 +1578,9 @@ fn check_schema(statements: &[Statement], schema: &Schema, names: &Names, kind: 
             if ids.first().is_some_and(|id| c.hint_idents.contains(&span_key(id))) {
                 continue;
             }
+            if kind == DatabaseKind::Mssql && ids.first().is_some_and(|id| c.datepart_idents.contains(&span_key(id))) {
+                continue;
+            }
             // 따옴표 식별자는 문자열 리터럴일 수 있어 제외 (SQLite/MySQL)
             if last.quote_style == Some('"') && matches!(kind, DatabaseKind::Sqlite | DatabaseKind::Mysql) {
                 continue;
@@ -1764,6 +1811,104 @@ mod tests {
         // 힌트가 있어도 진짜 컬럼 오류는 그대로 잡는다
         assert_eq!(ms("SELECT nme FROM users WITH (NOLOCK)"), vec!["Unknown column 'nme'"]);
         assert_eq!(ms("SELECT * FROM userz WITH (NOLOCK)"), vec!["Unknown table 'userz'"]);
+    }
+
+    /// day, month 등 날짜 부분과 이름이 같은 컬럼이 있는 테이블(cal)과 없는 테이블(ev)로 검사한 메시지
+    fn marked(kind: DatabaseKind, sql: &str) -> Vec<String> {
+        let mut s = schema();
+        s.insert("cal".into(), ["id", "day", "month", "d", "n", "y", "at"].iter().map(|c| c.to_string()).collect());
+        s.insert("ev".into(), ["id", "at", "until"].iter().map(|c| c.to_string()).collect());
+        validate(sql, kind, Some(&s)).into_iter().map(|m| m.message).collect()
+    }
+
+    /// 함수마다 Microsoft Learn 의 표에 있는 날짜 부분
+    const YEAR_TO_MS: &str = "year yy yyyy quarter qq q month mm m day dd d week wk ww hour hh minute mi n second ss s millisecond ms";
+
+    #[test]
+    fn mssql_dateparts_are_not_columns() {
+        let cases = [
+            ("DATEADD", "dayofyear dy y weekday dw w microsecond mcs nanosecond ns", ", 1, at"),
+            ("DATEDIFF", "dayofyear dy y weekday dw w microsecond mcs nanosecond ns", ", at, until"),
+            ("DATEDIFF_BIG", "dayofyear dy y microsecond mcs nanosecond ns", ", at, until"),
+            ("DATENAME", "dayofyear dy y weekday dw w microsecond mcs nanosecond ns tzoffset tz iso_week isowk isoww", ", at"),
+            ("DATEPART", "dayofyear dy y weekday dw microsecond mcs nanosecond ns tzoffset tz iso_week isowk isoww", ", at"),
+            ("DATETRUNC", "dayofyear dy y microsecond mcs iso_week isowk isoww", ", at"),
+            ("DATE_BUCKET", "", ", 1, at"),
+        ];
+        for (f, extra, rest) in cases {
+            for part in YEAR_TO_MS.split(' ').chain(extra.split(' ').filter(|p| !p.is_empty())) {
+                for part in [part.to_string(), part.to_uppercase()] {
+                    let sql = format!("SELECT {f}({part}{rest}) FROM ev");
+                    assert_eq!(marked(DatabaseKind::Mssql, &sql), Vec::<String>::new(), "{sql}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mssql_dateparts_in_any_clause_and_layout() {
+        for sql in [
+            "SELECT DATEADD(day, DATEDIFF(day, 0, at), 0) FROM ev",
+            "SELECT dateAdd (\n  /* unit */ Mi -- minutes\n , 1, at) FROM ev",
+            "SELECT e.id FROM ev e WHERE DATEDIFF(hour, e.at, e.until) > 1 ORDER BY DATEPART(dw, e.at)",
+            "SELECT e.id FROM ev e JOIN cal c ON c.at = DATEADD(dd, 1, e.at)",
+            "WITH x AS (SELECT DATEADD(mi, 1, at) AS t FROM ev) SELECT DATEPART(hh, x.t) FROM x",
+            "SELECT id FROM ev WHERE EXISTS (SELECT 1 FROM cal c WHERE DATEDIFF(ss, c.at, ev.at) = 0)",
+            "SELECT DATEPART(week, at), COUNT(*) FROM ev GROUP BY DATEPART(week, at) HAVING MIN(DATEPART(week, at)) > 1",
+            "SELECT DATEPART(day, at) AS day FROM ev WHERE DATEPART(day, at) = 1",
+            "UPDATE ev SET at = DATEADD(day, 1, at) WHERE DATEDIFF(day, at, until) = 0",
+            "DELETE FROM ev WHERE at < DATEADD(year, -1, GETDATE())",
+            "SELECT id FROM ev UNION ALL SELECT DATEPART(y, at) FROM ev",
+        ] {
+            assert_eq!(marked(DatabaseKind::Mssql, sql), Vec::<String>::new(), "{sql}");
+        }
+    }
+
+    #[test]
+    fn mssql_dateparts_do_not_hide_other_unknown_columns() {
+        for (sql, want) in [
+            ("SELECT DATEADD(day, 1, at) FROM ev WHERE day = 1", vec!["Unknown column 'day'"]),
+            ("SELECT DATEADD(day, day, at) FROM cal", vec![]),
+            ("SELECT DATEADD(day, day, at) FROM ev", vec!["Unknown column 'day'"]),
+            ("SELECT DATEDIFF(day, at, nope) FROM ev", vec!["Unknown column 'nope'"]),
+            ("SELECT DATEDIFF(day, nope, at) FROM ev", vec!["Unknown column 'nope'"]),
+        ] {
+            assert_eq!(marked(DatabaseKind::Mssql, sql), want, "{sql}");
+        }
+    }
+
+    #[test]
+    fn mssql_datepart_names_elsewhere_are_still_columns() {
+        for (sql, want) in [
+            // 진짜 컬럼과 없는 컬럼
+            ("SELECT day, month, d, n, y FROM cal WHERE day = 1 ORDER BY month", vec![]),
+            ("SELECT day FROM ev", vec!["Unknown column 'day'"]),
+            // 따옴표·한정자·식은 날짜 부분이 아니다
+            ("SELECT DATEADD([day], 1, at) FROM ev", vec!["Unknown column 'day'"]),
+            ("SELECT DATEADD(\"day\", 1, at) FROM ev", vec!["Unknown column 'day'"]),
+            ("SELECT DATEADD(ev.day, 1, at) FROM ev", vec!["Unknown column 'day' in table 'ev'"]),
+            ("SELECT DATEADD((day), 1, at) FROM ev", vec!["Unknown column 'day'"]),
+            // 모르는 이름과 그 함수가 받지 않는 날짜 부분
+            ("SELECT DATEADD(foo, 1, at) FROM ev", vec!["Unknown column 'foo'"]),
+            ("SELECT DATEADD(iso_week, 1, at) FROM ev", vec!["Unknown column 'iso_week'"]),
+            ("SELECT DATETRUNC(weekday, at) FROM ev", vec!["Unknown column 'weekday'"]),
+            ("SELECT DATE_BUCKET(dayofyear, 1, at) FROM ev", vec!["Unknown column 'dayofyear'"]),
+            // 다른 함수
+            ("SELECT DAY(at), MONTH(at), YEAR(at) FROM ev", vec![]),
+            ("SELECT DAY(day) FROM ev", vec!["Unknown column 'day'"]),
+            ("SELECT dbo.DATEADD(day, 1, at) FROM ev", vec!["Unknown column 'day'"]),
+            ("SELECT my_diff(day, at) FROM ev", vec!["Unknown column 'day'"]),
+        ] {
+            assert_eq!(marked(DatabaseKind::Mssql, sql), want, "{sql}");
+        }
+    }
+
+    #[test]
+    fn dateparts_of_other_databases_are_unchanged() {
+        for kind in [DatabaseKind::Oracle, DatabaseKind::Mysql, DatabaseKind::Postgres, DatabaseKind::Sqlite] {
+            assert_eq!(marked(kind, "SELECT DATEDIFF(day, at) FROM ev"), vec!["Unknown column 'day'"], "{kind:?}");
+            assert_eq!(marked(kind, "SELECT DATEDIFF(day, at) FROM cal"), Vec::<String>::new(), "{kind:?}");
+        }
     }
 
     #[test]

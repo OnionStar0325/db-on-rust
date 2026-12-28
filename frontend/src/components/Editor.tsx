@@ -11,7 +11,7 @@ import { releaseConflictingMonacoKeys } from '../utils/monacoKeys';
 import { toMonacoSnippet } from '../settings/liveTemplate';
 import { registerSqlLanguage, routineExcludeFor, SQL_LANGUAGE_ID } from './sqlLanguage';
 import { splitOptionsFor, statementAtOffset } from '../utils/sqlStatements';
-import { CursorObject, cursorObjectAt } from '../utils/cursorObject';
+import { CursorObject, cursorObjectAt, isDatepartAt } from '../utils/cursorObject';
 import { nameOccurrences, nextOccurrence } from '../utils/sqlOccurrences';
 import { expandSelection } from '../utils/sqlExpandSelection';
 import { postJson } from '../utils/api';
@@ -790,7 +790,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
     quickDescribeRef.current = async (model: any, position: any): Promise<QuickViewContent> => {
       const { text, rel } = statementAt(model, position);
       const n = nameAt(text, rel);
-      if (!n) return { message: tRef.current('editor.defNoObject') };
+      if (!n || (editorKind() === 'mssql' && isDatepartAt(text, n.start))) return { message: tRef.current('editor.defNoObject') };
       const defs = findAliases(text);
       // `e.name` 의 컬럼 위면 e 가 가리키는 테이블, 별칭 위면 그 정의
       const viaQualifier = n.qualifier ? resolveAlias(text, n.qualifier, rel, defs) : null;
@@ -1089,7 +1089,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
         const kind = connectionUrlRef.current ? dbKindFromUrl(connectionUrlRef.current) : 'custom';
         const stmt = statementAtOffset(full, offset, splitOptionsFor(kind));
         if (!stmt || offset < stmt.start || offset > stmt.end) return report(null);
-        report(cursorObjectAt(stmt.text, offset - stmt.start, routineExcludeFor(kind)));
+        report(cursorObjectAt(stmt.text, offset - stmt.start, routineExcludeFor(kind), splitOptionsFor(kind)));
       }, 200);
     };
     editor.onDidChangeCursorPosition(reportObject);
