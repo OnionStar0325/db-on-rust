@@ -1055,6 +1055,8 @@ struct Collector {
     dateparts: Dateparts,
     /// 날짜 함수의 날짜 부분(`DATEADD(day, ...)` 의 day) 위치: 컬럼 검사에서 뺀다
     datepart_idents: HashSet<(u64, u64)>,
+    /// `SET x = DEFAULT` 의 DEFAULT 위치: 컬럼이 아니라 기본값이다
+    default_idents: HashSet<(u64, u64)>,
     /// 쿼리 내 CTE 이름
     ctes: HashSet<String>,
     /// SELECT 별칭 (ORDER BY 등에서 참조 가능)
@@ -1168,6 +1170,7 @@ impl Default for Collector {
             hint_idents: HashSet::new(),
             dateparts: &[],
             datepart_idents: HashSet::new(),
+            default_idents: HashSet::new(),
             ctes: HashSet::new(),
             select_aliases: HashSet::new(),
             frames: vec![Frame::default()],
@@ -1278,8 +1281,44 @@ fn last_ident(name: &ObjectName) -> Option<&Ident> {
     name.0.last().and_then(|p| p.as_ident())
 }
 
+/// UPDATE 의 대입 값에서 기본값을 뜻하는 `DEFAULT` 들. 식의 일부(`DEFAULT + 1`)나 WHERE 에는 쓸 수 없다.
+/// SQL Server·MySQL 은 값 전체가 DEFAULT 일 때만, PostgreSQL 은 괄호와 행 `(DEFAULT, 1)`, `ROW(DEFAULT, 1)` 에서도 받는다.
+/// SQLite 는 받지 않고, Oracle 은 `oracle_syntax` 가 토큰에서 처리한다
+fn default_values<'a>(value: &'a Expr, kind: DatabaseKind, out: &mut Vec<&'a Ident>) {
+    use sqlparser::ast::{FunctionArg, FunctionArgExpr, FunctionArguments};
+    let postgres = kind == DatabaseKind::Postgres;
+    match value {
+        Expr::Identifier(id) if id.quote_style.is_none() && id.value.eq_ignore_ascii_case("default") => {
+            if matches!(kind, DatabaseKind::Mssql | DatabaseKind::Mysql | DatabaseKind::Postgres) {
+                out.push(id);
+            }
+        }
+        Expr::Nested(e) if postgres => default_values(e, kind, out),
+        Expr::Tuple(items) if postgres => items.iter().for_each(|e| default_values(e, kind, out)),
+        Expr::Function(f) if postgres && matches!(f.name.0.as_slice(), [n] if n.as_ident().is_some_and(|n| n.value.eq_ignore_ascii_case("row"))) => {
+            if let FunctionArguments::List(list) = &f.args {
+                for arg in &list.args {
+                    if let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = arg {
+                        default_values(e, kind, out);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 impl Visitor for Collector {
     type Break = ();
+
+    fn pre_visit_statement(&mut self, stmt: &Statement) -> ControlFlow<()> {
+        if let (Statement::Update { assignments, .. }, Some(kind)) = (stmt, self.kind) {
+            let mut found = Vec::new();
+            assignments.iter().for_each(|a| default_values(&a.value, kind, &mut found));
+            self.default_idents.extend(found.into_iter().map(span_key));
+        }
+        ControlFlow::Continue(())
+    }
 
     fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
         if let Some(with) = &query.with {
@@ -1816,7 +1855,7 @@ fn check_schema(statements: &[Statement], schema: &Schema, names: &Names, kind: 
             if ids.first().is_some_and(|id| c.hint_idents.contains(&span_key(id))) {
                 continue;
             }
-            if ids.first().is_some_and(|id| c.datepart_idents.contains(&span_key(id))) {
+            if ids.first().is_some_and(|id| c.datepart_idents.contains(&span_key(id)) || c.default_idents.contains(&span_key(id))) {
                 continue;
             }
             // 따옴표 식별자는 문자열 리터럴일 수 있어 제외 (SQLite/MySQL)
@@ -2187,6 +2226,54 @@ mod tests {
     /// (줄, 시작 칸, 끝 칸)
     fn my_at(sql: &str) -> Vec<(u64, u64, u64)> {
         validate(sql, DatabaseKind::Mysql, None).into_iter().map(|m| (m.line, m.start_col, m.end_col)).collect()
+    }
+
+    /// 서버에서 확인한 자리: 세 DB 는 `SET x = DEFAULT`, PostgreSQL 은 괄호와 행에서도 받는다
+    #[test]
+    fn default_in_update_is_not_a_column() {
+        use DatabaseKind::{Mssql, Mysql, Postgres, Sqlite};
+        let schema = Schema::from([("emp".to_string(), ["id", "sal", "comm"].map(String::from).into_iter().collect())]);
+        let check = |sql: &str, kind| -> Vec<String> {
+            validate_full(sql, kind, Some(&schema), None, Default::default()).into_iter().map(|m| m.message).collect()
+        };
+        let unknown = |name: &str| vec![format!("Unknown column '{name}'")];
+        for sql in ["UPDATE emp SET sal = DEFAULT", "UPDATE emp SET comm = 1, sal = default WHERE id = 1"] {
+            for kind in [Mssql, Mysql, Postgres] {
+                assert_eq!(check(sql, kind), [""; 0], "{kind:?} {sql}");
+            }
+            assert_eq!(check(sql, Sqlite).len(), 1, "{sql}");
+        }
+        let rows = ["UPDATE emp SET sal = (DEFAULT)", "UPDATE emp SET (sal, comm) = (DEFAULT, 1)", "UPDATE emp SET (sal, comm) = ROW(1, DEFAULT)",
+            "WITH u AS (UPDATE emp SET sal = DEFAULT RETURNING id) SELECT id FROM u"];
+        for sql in rows {
+            assert_eq!(check(sql, Postgres), [""; 0], "{sql}");
+        }
+        for sql in &rows[..3] {
+            for kind in [Mssql, Mysql, Sqlite] {
+                assert_eq!(check(sql, kind), unknown("DEFAULT"), "{kind:?} {sql}");
+            }
+        }
+        // 받지 않는 자리와 같은 문장의 다른 오류는 그대로 표시한다
+        for kind in [Mssql, Mysql, Postgres, Sqlite] {
+            for sql in ["UPDATE emp SET sal = DEFAULT + 1", "UPDATE emp SET sal = 1 WHERE sal = DEFAULT", "SELECT DEFAULT FROM emp",
+                "UPDATE emp SET sal = CASE WHEN 1 = 1 THEN DEFAULT END", "DELETE FROM emp WHERE sal = DEFAULT",
+                "UPDATE emp SET sal = (SELECT DEFAULT FROM emp)"] {
+                assert_eq!(check(sql, kind), unknown("DEFAULT"), "{kind:?} {sql}");
+            }
+            assert_eq!(check("UPDATE emp SET sal = emp.DEFAULT", kind), ["Unknown column 'DEFAULT' in table 'emp'"]);
+        }
+        for kind in [Mssql, Mysql, Postgres] {
+            assert_eq!(check("UPDATE emp SET sal = DEFAULT, comm = nope", kind), unknown("nope"));
+        }
+        for (sql, kind) in [("\"default\"", Mssql), ("[default]", Mssql), ("\"default\"", Postgres), ("`default`", Mysql)] {
+            assert_eq!(check(&format!("UPDATE emp SET sal = {sql}"), kind), unknown("default"), "{kind:?} {sql}");
+        }
+        // INSERT 의 값은 전과 같이 표시가 없다
+        for kind in [Mssql, Mysql, Postgres] {
+            assert_eq!(check("INSERT INTO emp (id, sal) VALUES (1, DEFAULT)", kind), [""; 0]);
+        }
+        assert_eq!(check("INSERT INTO emp (id) SELECT id FROM emp ON CONFLICT (id) DO UPDATE SET sal = DEFAULT", Postgres), [""; 0]);
+        assert_eq!(check("INSERT INTO emp (id) SELECT id FROM emp ON DUPLICATE KEY UPDATE sal = DEFAULT", Mysql), [""; 0]);
     }
 
     #[test]

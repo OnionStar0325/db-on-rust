@@ -801,17 +801,28 @@ impl<'s, 'a> Edits<'s, 'a> {
         }
     }
 
-    /// `SET c = DEFAULT`, MERGE 의 `VALUES (..., DEFAULT)`: DEFAULT 는 컬럼이 아니다
+    /// `SET c = DEFAULT`, `SET (a, b) = (DEFAULT, 1)`, MERGE 의 `VALUES (..., DEFAULT)`: DEFAULT 는 컬럼이 아니다.
+    /// WHERE 나 식 안에서는 서버가 받지 않으므로 그대로 둔다
     fn defaults(&mut self, h: usize, end: usize) {
         let s = self.s;
-        for i in h + 2..end {
+        let mut in_set = false;
+        for i in h + 1..end {
+            if s.outer[i] == NONE && s.one_of(i, &["SET", "WHERE", "WHEN", "DELETE", "RETURNING", "RETURN"]) {
+                in_set = s.is(i, "SET");
+            }
             if !s.is(i, "DEFAULT") {
                 continue;
             }
-            let last = i + 1 == end || matches!(s.tok(i + 1), Some(Token::Comma | Token::RParen)) || s.one_of(i + 1, &["WHERE", "WHEN", "DELETE", "RETURNING", "RETURN"]);
-            let first = s.sym(i - 1, &Token::Eq)
-                || (s.is(h, "MERGE") && matches!(s.tok(i - 1), Some(Token::Comma | Token::LParen)) && s.outer[i] != NONE && s.outer[i] > 0 && s.is(s.outer[i] - 1, "VALUES"));
-            if first && last {
+            let o = s.outer[i];
+            let item = matches!(s.tok(i - 1), Some(Token::Comma | Token::LParen)) && matches!(s.tok(i + 1), Some(Token::Comma | Token::RParen));
+            let value = if o == NONE {
+                let last = i + 1 == end || s.sym(i + 1, &Token::Comma) || s.one_of(i + 1, &["WHERE", "WHEN", "DELETE", "RETURNING", "RETURN", "LOG"]);
+                in_set && last && s.sym(i - 1, &Token::Eq)
+            } else {
+                let row = in_set && o > 1 && s.outer[o] == NONE && s.sym(o - 1, &Token::Eq) && s.sym(o - 2, &Token::RParen);
+                item && (row || (s.is(h, "MERGE") && o > 0 && s.is(o - 1, "VALUES")))
+            };
+            if value {
                 self.set(i, Token::make_keyword("NULL"));
             }
         }

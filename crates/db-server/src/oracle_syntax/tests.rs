@@ -41,6 +41,22 @@ fn lines(list: &str) -> impl Iterator<Item = String> + '_ {
     list.lines().filter(|l| !l.trim().is_empty()).map(|l| l.replace("\\n", "\n"))
 }
 
+#[test]
+fn default_outside_set_is_still_reported() {
+    for sql in [
+        "UPDATE emp SET sal = 1 WHERE sal = DEFAULT",
+        "UPDATE emp SET sal = (DEFAULT)",
+        "UPDATE emp SET sal = DEFAULT + 1",
+        "UPDATE emp SET sal = (SELECT 1 FROM dept WHERE deptno = DEFAULT)",
+        "MERGE INTO emp e USING dept d ON (e.deptno = d.deptno) WHEN MATCHED THEN UPDATE SET sal = 1 WHERE e.sal = DEFAULT",
+        "SELECT empno FROM emp WHERE sal = DEFAULT",
+        "DELETE FROM emp WHERE sal = DEFAULT",
+    ] {
+        let found = oracle(sql);
+        assert!(found.len() == 1 && found[0].ends_with("Unknown column 'DEFAULT'"), "{sql}: {found:?}");
+    }
+}
+
 /// 앞뒤에 없는 컬럼이 든 문장을 붙여도 그 두 곳만, 원래 자리에 표시되는지
 fn assert_neighbours(sql: &str) {
     let doc = format!("SELECT nope FROM emp;\n  /* a; b */ {sql} ;\nSELECT 'a;b' s,\n  nope2 FROM emp");
@@ -374,6 +390,7 @@ SELECT JSON_EXISTS(doc, '$?(@.a == $x && @.b == $y)' PASSING sal AS "x", comm AS
 SELECT CAST(TO_CHAR(sal) AS VARCHAR2(10 CHAR)) || q'{a}' FROM emp
 SELECT CASE WHEN sal IS NAN THEN 1 ELSE 0 END FROM emp
 SELECT MAX(sal) KEEP (DENSE_RANK LAST ORDER BY hiredate NULLS FIRST, empno) - MIN(sal) KEEP (DENSE_RANK FIRST ORDER BY hiredate) FROM emp GROUP BY deptno HAVING MAX(sal) KEEP (DENSE_RANK LAST ORDER BY empno) > 1
+UPDATE emp SET (sal, comm) = (DEFAULT, 1) WHERE empno = 1
 UPDATE emp SET comm = DEFAULT, sal = 1 WHERE empno = 1 RETURNING sal, comm INTO :a, :b
 UPDATE emp SET (sal, comm) = (SELECT MAX(sal) KEEP (DENSE_RANK LAST ORDER BY empno), 1 FROM emp) WHERE ts > SYSTIMESTAMP
 MERGE INTO emp e USING (SELECT * FROM dept WHERE loc = 'A') d ON (e.deptno = d.deptno) WHEN MATCHED THEN UPDATE SET e.sal = DEFAULT, e.comm = 1 WHERE d.loc = 'A' OR d.loc = 'B' DELETE WHERE e.sal < 0 OR e.sal IS NULL WHEN NOT MATCHED THEN INSERT (e.empno, e.sal) VALUES (1, DEFAULT) WHERE d.loc = 'A'
@@ -700,9 +717,9 @@ Mysql: 1:19-20 Unknown column 'e'
 Postgres: 1:19-20 Unknown column 'e'
 Sqlite: 1:19-20 Unknown column 'e'
 # UPDATE emp SET sal = DEFAULT
-Mssql: 1:22-29 Unknown column 'DEFAULT'
-Mysql: 1:22-29 Unknown column 'DEFAULT'
-Postgres: 1:22-29 Unknown column 'DEFAULT'
+Mssql: -
+Mysql: -
+Postgres: -
 Sqlite: 1:22-29 Unknown column 'DEFAULT'
 # UPDATE emp SET sal = 1 RETURNING sal INTO :s
 Mssql: 1:38-42 Expected: end of statement, found: INTO
