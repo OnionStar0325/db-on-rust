@@ -134,7 +134,7 @@ pub fn validate_full(sql: &str, kind: DatabaseKind, schema: Option<&Schema>, nam
 fn parse_and_check(sql: &str, dialect: &dyn Dialect, kind: DatabaseKind, schema: Option<&Schema>, names: Option<&Names>, checks: Checks) -> Vec<Marker> {
     // Oracle 고유 문법은 토큰을 파서가 받는 모양으로 바꿔 읽는다
     let mut known_words = if kind == DatabaseKind::Mssql { mssql_syntax::control_words() } else { HashSet::new() };
-    let mut outputs = Vec::new();
+    let (mut outputs, mut nested) = (Vec::new(), HashSet::new());
     let parsed = if kind == DatabaseKind::Oracle {
         Tokenizer::new(dialect, sql).tokenize_with_location().map_err(ParserError::from).and_then(|tokens| {
             let r = oracle_syntax::rewrite(tokens);
@@ -143,9 +143,9 @@ fn parse_and_check(sql: &str, dialect: &dyn Dialect, kind: DatabaseKind, schema:
             Parser::new(dialect).with_tokens_with_locations(r.tokens).parse_statements()
         })
     } else if kind == DatabaseKind::Mssql {
-        mssql_syntax::parse(sql, dialect).map(|(statements, found)| {
-            outputs = found;
-            statements
+        mssql_syntax::parse(sql, dialect).map(|parsed| {
+            (outputs, nested) = (parsed.outputs, parsed.nested);
+            parsed.statements
         })
     } else if kind == DatabaseKind::Sqlite {
         Tokenizer::new(dialect, sql).tokenize_with_location().map_err(ParserError::from).and_then(|mut tokens| {
@@ -170,7 +170,7 @@ fn parse_and_check(sql: &str, dialect: &dyn Dialect, kind: DatabaseKind, schema:
                 }
             }
             let mut markers = match schema {
-                Some(schema) => check_schema(&statements, &outputs, schema, names.unwrap_or(&Names::default()), kind),
+                Some(schema) => check_schema(&statements, &outputs, &nested, schema, names.unwrap_or(&Names::default()), kind),
                 None => vec![],
             };
             if checks.nolock && kind == DatabaseKind::Mssql {
@@ -1912,7 +1912,7 @@ impl Visitor for OnQualifiers {
 
 /// Oracle: USING / NATURAL JOIN 으로 합친 컬럼에는 한정자를 붙일 수 없다 (ORA-25154, ORA-25155).
 /// `qual.col` 의 qual 을 FROM 에 둔 SELECT(가장 안쪽부터)를 찾아 그 SELECT 의 JOIN 을 본다
-fn oracle_join_column_qualifier(c: &Collector, chain: &[usize], ids: &[Ident], qual: &str, col: &str, schema: &Schema) -> Option<Marker> {
+fn oracle_join_column_qualifier(c: &Collector, chain: &[usize], ids: &[Ident], qual: &str, col: &str, schema: &Tables) -> Option<Marker> {
     let uses = c.alias_uses.get(&span_key(&ids[0]))?;
     let joins = uses.iter().rev().map(|(_, n)| &c.select_joins[*n]).find(|j| j.names.contains(qual))?;
     if joins.using.contains(&(qual.to_string(), col.to_string())) {
@@ -2123,10 +2123,110 @@ fn is_mssql_local_table(id: &Ident) -> bool {
     id.value.starts_with('#') || (id.quote_style.is_none() && id.value.starts_with('@'))
 }
 
-fn check_schema(statements: &[Statement], outputs: &[(usize, mssql_syntax::Output)], schema: &Schema, names: &Names, kind: DatabaseKind) -> Vec<Marker> {
+/// 스키마 캐시에, 같은 글의 앞 문장이 만들거나 바꾼 테이블을 더한 것
+struct Tables<'a> {
+    cached: &'a Schema,
+    /// 앞 문장이 만들거나 바꾼 테이블과 뷰. 컬럼을 모르면 빈 목록 (컬럼을 검사하지 않는다)
+    made: Schema,
+    /// 앞 문장이 지운 이름: 다시 만들면 새 컬럼만 있다
+    dropped: HashSet<String>,
+}
+
+/// 스키마까지만 붙인 테이블 이름. 다른 DB 의 테이블(3 부분 이상)과 임시 테이블(`#t`)은 이름만으로 검사하지 않는다
+fn local_name(name: &ObjectName) -> Option<String> {
+    last_ident(name).filter(|id| name.0.len() < 3 && !id.value.starts_with('#')).map(|id| id.value.to_lowercase())
+}
+
+impl Tables<'_> {
+    fn get(&self, table: &str) -> Option<&HashSet<String>> {
+        self.made.get(table).or_else(|| self.cached.get(table))
+    }
+
+    /// 테이블을 만든다. 지우지 않은 같은 이름이 이미 있으면(`IF NOT EXISTS`, 다른 스키마 등) 어느 쪽인지 모르므로 컬럼을 합친다
+    fn make(&mut self, name: &ObjectName, mut columns: HashSet<String>) {
+        let Some(table) = local_name(name) else { return };
+        if !self.dropped.remove(&table) {
+            match self.get(&table) {
+                Some(old) if old.is_empty() => columns.clear(),
+                Some(old) if !columns.is_empty() => columns.extend(old.iter().cloned()),
+                _ => {}
+            }
+        }
+        self.made.insert(table, columns);
+    }
+
+    /// 문장이 만들거나 바꾼 테이블을 다음 문장들이 알게 한다. `nested` 면 실행되지 않을 수도 있는 문장이다
+    fn follow(&mut self, stmt: &Statement, nested: bool) {
+        use sqlparser::ast::{AlterTableOperation, ObjectType};
+        let lower = |id: &Ident| id.value.to_lowercase();
+        match stmt {
+            Statement::CreateTable(t) => {
+                let known = t.query.is_none() && t.like.is_none() && t.clone.is_none();
+                self.make(&t.name, t.columns.iter().filter(|_| known).map(|c| lower(&c.name)).collect());
+            }
+            Statement::CreateView { name, .. } | Statement::CreateVirtualTable { name, .. } => self.make(name, HashSet::new()),
+            // `SELECT ... INTO t`: 이름은 첫 가지에 적는다
+            Statement::Query(q) => {
+                let mut body = q.body.as_ref();
+                while let SetExpr::SetOperation { left, .. } = body {
+                    body = left;
+                }
+                if let SetExpr::Select(s) = body {
+                    s.into.iter().for_each(|into| self.make(&into.name, HashSet::new()));
+                }
+            }
+            Statement::AlterTable { name, operations, .. } => {
+                let Some(table) = local_name(name) else { return };
+                let Some(mut columns) = self.get(&table).cloned() else { return };
+                let known = !columns.is_empty();
+                for op in operations {
+                    match op {
+                        AlterTableOperation::AddColumn { column_def, .. } if known => drop(columns.insert(lower(&column_def.name))),
+                        AlterTableOperation::RenameColumn { new_column_name: new, .. } | AlterTableOperation::ChangeColumn { new_name: new, .. } if known => {
+                            columns.insert(lower(new));
+                        }
+                        AlterTableOperation::RenameTable { table_name } => self.make(table_name, columns.clone()),
+                        _ => {}
+                    }
+                }
+                self.made.insert(table, columns);
+            }
+            Statement::RenameTable(pairs) => {
+                for p in pairs {
+                    let columns = local_name(&p.old_name).and_then(|t| self.get(&t).cloned()).unwrap_or_default();
+                    self.make(&p.new_name, columns);
+                }
+            }
+            Statement::Drop { object_type: ObjectType::Table | ObjectType::View, names, .. } => {
+                for table in names.iter().filter_map(local_name) {
+                    if !nested {
+                        self.made.remove(&table);
+                    }
+                    self.dropped.insert(table);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn check_schema(
+    statements: &[Statement],
+    outputs: &[(usize, mssql_syntax::Output)],
+    nested: &HashSet<usize>,
+    schema: &Schema,
+    names: &Names,
+    kind: DatabaseKind,
+) -> Vec<Marker> {
     let mut markers = Vec::new();
+    let mut schema = Tables { cached: schema, made: Schema::new(), dropped: HashSet::new() };
 
     for (n, stmt) in statements.iter().enumerate() {
+        // 이 문장이 만드는 테이블은 다음 문장부터 안다
+        if let Some(previous) = n.checked_sub(1) {
+            schema.follow(&statements[previous], nested.contains(&previous));
+        }
+        let schema = &schema;
         let outputs = || outputs.iter().filter(move |(at, _)| *at == n).map(|(_, o)| o);
         // SQL Server 의 MERGE 는 OUTPUT 절만 검사한다
         let output_only = kind == DatabaseKind::Mssql && matches!(stmt, Statement::Merge { .. }) && outputs().next().is_some();
@@ -2173,7 +2273,7 @@ fn check_schema(statements: &[Statement], outputs: &[(usize, mssql_syntax::Outpu
             if parts.len() >= 3 || (parts.len() == 2 && !names.schemas.is_empty() && !names.schemas.contains(&parts[0])) {
                 continue;
             }
-            if !schema.contains_key(&lower) {
+            if schema.get(&lower).is_none() {
                 if let Some(m) = marker_for(id, format!("Unknown table '{shown}'")) {
                     markers.push(m);
                 }
@@ -2753,6 +2853,94 @@ mod tests {
         }
         // 다른 DB 는 그대로다
         assert_eq!(marks("SELECT id FROM users SELECT 1", DatabaseKind::Postgres).len(), 1);
+    }
+
+    #[test]
+    fn mssql_alter_table_drop_index_and_join_hints() {
+        for sql in [
+            "ALTER TABLE users ALTER COLUMN name NVARCHAR(50) NOT NULL",
+            "ALTER TABLE dbo.users ALTER COLUMN [name] VARCHAR(MAX) COLLATE Korean_Wansung_CI_AS NULL WITH (ONLINE = ON)",
+            "ALTER TABLE users ALTER COLUMN id BIGINT UPDATE users SET id = 1",
+            "ALTER TABLE users ALTER COLUMN name ADD MASKED WITH (FUNCTION = 'default()')",
+            "ALTER TABLE users ALTER COLUMN name DROP SPARSE",
+            "ALTER TABLE users ADD a INT NOT NULL DEFAULT 0, b NVARCHAR(10) NULL",
+            "ALTER TABLE users ADD a INT CONSTRAINT df_a DEFAULT (1) WITH VALUES, CONSTRAINT ck CHECK (a > 0), c AS (a * 2) PERSISTED",
+            "ALTER TABLE users ADD CONSTRAINT df DEFAULT 'x' FOR name, CONSTRAINT uq UNIQUE (email)",
+            "ALTER TABLE users ADD CONSTRAINT fk FOREIGN KEY (id) REFERENCES users (id) ON DELETE CASCADE, d INT",
+            "IF 1 = 1 ALTER TABLE users ADD a INT, b INT SELECT id FROM users",
+            "ALTER TABLE users ADD CONSTRAINT pk PRIMARY KEY CLUSTERED (id ASC, name DESC) WITH (FILLFACTOR = 80) ON [PRIMARY], UNIQUE (email)",
+            "DROP INDEX ix ON users",
+            "DROP INDEX IF EXISTS ix ON dbo.users WITH (ONLINE = OFF), ix2 ON users; SELECT 1",
+            "DROP INDEX users.ix",
+            "SELECT u.id FROM users u INNER HASH JOIN users v ON u.id = v.id",
+            "SELECT u.id FROM users u LEFT OUTER MERGE JOIN users v ON u.id = v.id RIGHT LOOP JOIN users w ON w.id = u.id",
+            "SELECT 1 WHERE EXISTS (SELECT 1 FROM users u INNER REMOTE JOIN users v ON u.id = v.id)",
+            "UPDATE u SET name = 'x' FROM users u INNER LOOP JOIN users v ON u.id = v.id",
+        ] {
+            assert_eq!(mssql_marks(sql), Vec::<String>::new(), "{sql}");
+        }
+        for (sql, expected) in [
+            ("SELECT u.id FROM users u INNER HASH JOIN nope v ON u.id = v.id", "1:42 Unknown table 'nope'"),
+            ("SELECT u.id FROM users u\nINNER MERGE JOIN users v ON u.id = v.nope", "2:38 Unknown column 'nope' in table 'users'"),
+            ("SELECT u.id FROM users u INNER HAHS JOIN users v ON u.id = v.id", "1:32 "),
+            ("SELECT u.id FROM users u INNER HASH users v ON u.id = v.id", "1:32 "),
+            ("ALTER TABLE users ALTER COLUMN name", "1:32 "),
+            ("ALTER TABLE users ALTER COLUMN name INT NOT", "1:41 "),
+            ("ALTER TABLE users ALTER COLUMN name INT, id INT", "1:40 "),
+            ("ALTER TABLE users ADD a INT, ", "1:28 "),
+            ("ALTER TABLE users ADD a INT b INT", "1:29 "),
+            ("ALTER TABLE users ADD a INT, b", "1:30 "),
+            ("ALTER TABLE users ADD CONSTRAINT pk PRIMARY KEY (id ASK)", "1:53 "),
+            ("DROP INDEX ix ON", "1:15 "),
+            ("DROP INDEX ix ON users users2", "1:24 "),
+        ] {
+            let found = mssql_marks(sql);
+            assert!(found.len() == 1 && found[0].starts_with(expected), "{sql}: {found:?}");
+        }
+    }
+
+    /// 같은 글에서 만들거나 바꾼 테이블은 그 뒤의 문장에서 안다. 컬럼도 알 수 있으면 검사한다
+    #[test]
+    fn tables_made_earlier_in_the_same_text() {
+        use DatabaseKind::{Mssql, Mysql, Oracle, Postgres, Sqlite};
+        for kind in [Mssql, Mysql, Oracle, Postgres, Sqlite] {
+            for sql in [
+                "CREATE TABLE t (a INT, b INT); INSERT INTO t (a) VALUES (1); SELECT x.b FROM t x WHERE a = 1",
+                "CREATE TABLE t (a INT); DROP TABLE t; CREATE TABLE t (b INT); SELECT b FROM t",
+                "CREATE TABLE t (a INT); CREATE TABLE t (b INT); SELECT a, b FROM t",
+                "DROP TABLE users; CREATE TABLE users (a INT); SELECT a FROM users",
+                "CREATE VIEW v AS SELECT id AS x FROM users; SELECT x FROM v",
+                "ALTER TABLE users ADD zip INT; SELECT zip, id FROM users",
+            ] {
+                assert_eq!(marks(sql, kind), Vec::<String>::new(), "{kind:?} {sql}");
+            }
+            for (sql, expected) in [
+                ("SELECT a FROM t; CREATE TABLE t (a INT)", "1:15 Unknown table 't'"),
+                ("CREATE TABLE t (a INT); SELECT b FROM t", "1:32 Unknown column 'b'"),
+                ("CREATE TABLE t (a INT);\nSELECT x.b FROM t x", "2:10 Unknown column 'b' in table 't'"),
+                ("CREATE TABLE t (a INT); SELECT a FROM t2", "1:39 Unknown table 't2'"),
+                ("CREATE TABLE t (a INT); DROP TABLE t; SELECT a FROM t", "1:53 Unknown table 't'"),
+                ("DROP TABLE users; CREATE TABLE users (a INT); SELECT id FROM users", "1:54 Unknown column 'id'"),
+                ("CREATE TABLE users (a INT); SELECT nope FROM users", "1:36 Unknown column 'nope'"),
+            ] {
+                assert_eq!(marks(sql, kind), [expected], "{kind:?} {sql}");
+            }
+        }
+        for (kind, sql) in [
+            (Mssql, "SELECT id AS x INTO t FROM users; SELECT x, whatever FROM t"),
+            (Mssql, "IF OBJECT_ID('t') IS NULL CREATE TABLE t (a INT) INSERT t VALUES (1) SELECT a FROM t"),
+            (Mssql, "CREATE TABLE t (a INT) IF 1 = 0 DROP TABLE t SELECT a FROM t"),
+            (Mssql, "CREATE TABLE dbo.t (a INT)\nGO\nALTER TABLE t ADD b INT, c INT\nGO\nSELECT a, b, c FROM dbo.t"),
+            (Mysql, "CREATE TABLE t LIKE users; SELECT id FROM t"),
+            (Mysql, "CREATE TABLE a (x INT); RENAME TABLE a TO b; SELECT x FROM b"),
+            (Postgres, "CREATE TABLE t AS SELECT id AS x FROM users; SELECT x FROM t"),
+            (Postgres, "ALTER TABLE users RENAME COLUMN id TO key1; SELECT key1 FROM users; ALTER TABLE users RENAME TO people; SELECT name FROM people"),
+            (Sqlite, "CREATE TEMP TABLE IF NOT EXISTS users (a INT); SELECT a, id FROM users"),
+            (Sqlite, "CREATE VIRTUAL TABLE t USING fts5(x); SELECT x FROM t"),
+        ] {
+            assert_eq!(marks(sql, kind), Vec::<String>::new(), "{kind:?} {sql}");
+        }
+        assert_eq!(marks("ALTER TABLE users ADD a INT, b INT; SELECT a, b, c FROM users", Mssql), ["1:50 Unknown column 'c'"]);
     }
 
     #[test]

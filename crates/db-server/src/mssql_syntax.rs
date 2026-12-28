@@ -6,11 +6,14 @@
 //! - `OPTION (힌트)`: 아는 힌트로만 된 문장 끝의 절을 떼어 낸다.
 //! - `EXEC`: 매개변수의 `OUTPUT`, `EXEC (식)`, `@r = 프로시저`. `INSERT ... EXEC` 는 `INSERT ... SELECT 1; EXEC ...` 로 나눈다.
 //! - `DECLARE @t TABLE (...)`, `DECLARE c CURSOR FOR ...`, `@x += 1`, `FETCH NEXT @n ROWS`.
+//! - `ALTER TABLE ... ALTER COLUMN 열 형식`, `ALTER TABLE ... ADD 열, 열, ...`, `DROP INDEX ... ON 테이블`, 조인 힌트(`INNER HASH JOIN`).
 //! - 제어문(`IF`, `WHILE`, `BEGIN ... END`, `TRY/CATCH`, `PRINT`, 트랜잭션), `GO` 줄, `;` 없이 이어 쓴 문장.
 //!
 //! 토큰은 자기 위치를 그대로 가지므로, 문장의 다른 구문 오류는 전과 같은 자리에 표시된다.
 
-use sqlparser::ast::{ObjectName, Query, SelectItem, SetExpr, Statement, With};
+use sqlparser::ast::{
+    AlterColumnOperation, AlterTableOperation, ColumnDef, DataType, ObjectName, ObjectType, Query, SelectItem, SetExpr, Statement, With,
+};
 use sqlparser::dialect::{Dialect, MsSqlDialect};
 use sqlparser::keywords::Keyword;
 use sqlparser::parser::{IsOptional, Parser, ParserError};
@@ -42,9 +45,16 @@ fn error_at(message: &str, t: &TokenWithSpan) -> ParserError {
     ParserError::ParserError(format!("{message} at Line: {}, Column: {}", t.span.start.line, t.span.start.column))
 }
 
-/// 문장들과, 문장마다의 OUTPUT 절 (문장 번호, 절)
-#[allow(clippy::type_complexity)]
-pub(crate) fn parse(sql: &str, dialect: &dyn Dialect) -> Result<(Vec<Statement>, Vec<(usize, Output)>), ParserError> {
+#[derive(Default)]
+pub(crate) struct Parsed {
+    pub statements: Vec<Statement>,
+    /// 문장마다의 OUTPUT 절 (문장 번호, 절)
+    pub outputs: Vec<(usize, Output)>,
+    /// 제어문 안에 있어 실행되지 않을 수도 있는 문장 번호
+    pub nested: HashSet<usize>,
+}
+
+pub(crate) fn parse(sql: &str, dialect: &dyn Dialect) -> Result<Parsed, ParserError> {
     let tokens = Tokenizer::new(dialect, sql).tokenize_with_location()?;
     let mut tokens: Vec<_> = tokens.into_iter().filter(|t| !matches!(t.token, Token::Whitespace(_))).collect();
     mark_go(&mut tokens);
@@ -151,21 +161,16 @@ fn mark_go(tokens: &mut Vec<TokenWithSpan>) {
 }
 
 /// 문장들을 차례로 읽는다. `Parser::parse_statements` 에 T-SQL 의 제어문과 `;` 없이 이어 쓴 문장, `GO` 를 더한 것
-#[allow(clippy::type_complexity)]
-fn parse_statements(
-    dialect: &dyn Dialect,
-    tokens: Vec<TokenWithSpan>,
-    outputs: Vec<(Pos, Output)>,
-) -> Result<(Vec<Statement>, Vec<(usize, Output)>), ParserError> {
+fn parse_statements(dialect: &dyn Dialect, tokens: Vec<TokenWithSpan>, outputs: Vec<(Pos, Output)>) -> Result<Parsed, ParserError> {
     let mut parser = Parser::new(dialect).with_tokens_with_locations(tokens);
-    let mut script = Script { dialect, outputs: outputs.into_iter().peekable(), statements: Vec::new(), found: Vec::new(), depth: 0 };
+    let mut script = Script { dialect, outputs: outputs.into_iter().peekable(), parsed: Parsed::default(), depth: 0 };
     let mut before = Before::Delimiter;
     loop {
         while parser.consume_token(&Token::SemiColon) || parser.consume_token(&GO) {
             before = Before::Delimiter;
         }
         if parser.peek_token_ref().token == Token::EOF {
-            return Ok((script.statements, script.found));
+            return Ok(script.parsed);
         }
         before.check(&parser)?;
         before = script.statement(&mut parser)?;
@@ -208,8 +213,7 @@ impl Before {
 struct Script<'a> {
     dialect: &'a dyn Dialect,
     outputs: std::iter::Peekable<std::vec::IntoIter<(Pos, Output)>>,
-    statements: Vec<Statement>,
-    found: Vec<(usize, Output)>,
+    parsed: Parsed,
     depth: usize,
 }
 
@@ -220,9 +224,12 @@ impl Script<'_> {
     fn push(&mut self, parser: &Parser, statement: Statement) {
         let next = parser.peek_token();
         while let Some((_, o)) = self.outputs.next_if(|(at, _)| next.token == Token::EOF || *at < pos(&next)) {
-            self.found.push((self.statements.len(), o));
+            self.parsed.outputs.push((self.parsed.statements.len(), o));
         }
-        self.statements.push(statement);
+        if self.depth > 1 {
+            self.parsed.nested.insert(self.parsed.statements.len());
+        }
+        self.parsed.statements.push(statement);
     }
 
     /// 조건식과 `PRINT`, `RETURN` 의 식: `SELECT ... WHERE 식` 으로 남겨 안의 서브쿼리를 검사한다
@@ -333,7 +340,12 @@ impl Script<'_> {
                 return Ok(Before::Declare);
             }
             _ => {
-                let s = match parse_with_dml(parser)? {
+                let own = match (first, second.as_str()) {
+                    ("ALTER", "TABLE") => parse_alter_table(parser)?,
+                    ("DROP", "INDEX") => parse_drop_index(parser)?,
+                    _ => parse_with_dml(parser)?,
+                };
+                let s = match own {
                     Some(s) => s,
                     None => parser.parse_statement()?,
                 };
@@ -551,6 +563,188 @@ fn parse_exec(parser: &mut Parser) -> Result<Statement, ParserError> {
     Ok(Statement::Execute { name, parameters: vec![], has_parentheses: false, immediate: false, into: vec![], using: vec![] })
 }
 
+/// `ALTER TABLE t ALTER COLUMN 열 형식 ...` 과 `ALTER TABLE t ADD 항목, ...`. 다른 모양이면 읽지 않고 None (파서가 읽는다)
+fn parse_alter_table(parser: &mut Parser) -> Result<Option<Statement>, ParserError> {
+    // 이름의 다음 자리
+    let mut k = 3;
+    while parser.peek_nth_token_ref(k).token == Token::Period {
+        k += 2;
+    }
+    let next = word(Some(parser.peek_nth_token_ref(k + 1)));
+    let add = match word(Some(parser.peek_nth_token_ref(k))).as_str() {
+        "ALTER" if next == "COLUMN" => false,
+        "ADD" if !matches!(next.as_str(), "COLUMN" | "IF" | "PARTITION" | "PROJECTION") => true,
+        _ => return Ok(None),
+    };
+    (0..2).for_each(|_| drop(parser.next_token()));
+    let name = parser.parse_object_name(false)?;
+    parser.next_token();
+    let operations = if add {
+        parser.parse_comma_separated(parse_added)?.into_iter().flatten().collect()
+    } else {
+        parser.next_token();
+        parse_alter_column(parser)?.into_iter().collect()
+    };
+    Ok(Some(Statement::AlterTable { name, if_exists: false, only: false, operations, location: None, on_cluster: None }))
+}
+
+/// `ALTER COLUMN` 뒤: `열 형식 [COLLATE 이름] [NULL | NOT NULL] [SPARSE] [WITH (...)]`, `열 ADD | DROP 속성`
+fn parse_alter_column(parser: &mut Parser) -> Result<Option<AlterTableOperation>, ParserError> {
+    let column_name = parser.parse_identifier()?;
+    if matches!(word(Some(parser.peek_token_ref())).as_str(), "ADD" | "DROP") {
+        parser.next_token();
+        match word(Some(parser.peek_token_ref())).as_str() {
+            "ROWGUIDCOL" | "PERSISTED" | "SPARSE" | "HIDDEN" => drop(parser.next_token()),
+            "MASKED" => skip_masked(parser)?,
+            "NOT" => {
+                parser.next_token();
+                parser.expect_keywords(&[Keyword::FOR, Keyword::REPLICATION])?;
+            }
+            _ => return parser.expected("a column property", parser.peek_token()),
+        }
+        return Ok(None);
+    }
+    let data_type = parser.parse_data_type()?;
+    loop {
+        match word(Some(parser.peek_token_ref())).as_str() {
+            "COLLATE" => {
+                parser.next_token();
+                parser.parse_object_name(false)?;
+            }
+            "NOT" => {
+                parser.next_token();
+                parser.expect_keyword(Keyword::NULL)?;
+            }
+            "NULL" | "SPARSE" => drop(parser.next_token()),
+            "MASKED" => skip_masked(parser)?,
+            "WITH" if parser.peek_nth_token_ref(1).token == Token::LParen => {
+                parser.next_token();
+                skip_parens(parser)?;
+            }
+            _ => break,
+        }
+    }
+    Ok(Some(AlterTableOperation::AlterColumn { column_name, op: AlterColumnOperation::SetDataType { data_type, using: None } }))
+}
+
+/// `MASKED [WITH (FUNCTION = '...')]`
+fn skip_masked(parser: &mut Parser) -> Result<(), ParserError> {
+    parser.next_token();
+    if word(Some(parser.peek_token_ref())) == "WITH" && parser.peek_nth_token_ref(1).token == Token::LParen {
+        parser.next_token();
+        skip_parens(parser)?;
+    }
+    Ok(())
+}
+
+/// `ALTER TABLE ... ADD` 의 항목 하나: 열, 계산된 열, 제약 조건, `[CONSTRAINT 이름] DEFAULT 값 FOR 열`
+fn parse_added(parser: &mut Parser) -> Result<Option<AlterTableOperation>, ParserError> {
+    let first = word(Some(parser.peek_token_ref()));
+    let default = if first == "CONSTRAINT" { 2 } else { 0 };
+    if word(Some(parser.peek_nth_token_ref(default))) == "DEFAULT" {
+        (0..=default).for_each(|_| drop(parser.next_token()));
+        parser.parse_expr()?;
+        parser.expect_keyword(Keyword::FOR)?;
+        parser.parse_identifier()?;
+        skip_with_values(parser);
+        return Ok(None);
+    }
+    if matches!(word(Some(parser.peek_nth_token_ref(default))).as_str(), "PRIMARY" | "UNIQUE") {
+        (0..default).for_each(|_| drop(parser.next_token()));
+        skip_key(parser)?;
+        return Ok(None);
+    }
+    if matches!(first.as_str(), "CONSTRAINT" | "FOREIGN" | "CHECK") {
+        return match parser.parse_optional_table_constraint()? {
+            Some(c) => Ok(Some(AlterTableOperation::AddConstraint(c))),
+            None => parser.expected("a constraint", parser.peek_token()),
+        };
+    }
+    let column_def = if word(Some(parser.peek_nth_token_ref(1))) == "AS" {
+        let name = parser.parse_identifier()?;
+        parser.next_token();
+        parser.parse_expr()?;
+        if word(Some(parser.peek_token_ref())) == "PERSISTED" {
+            parser.next_token();
+            if parser.parse_keyword(Keyword::NOT) {
+                parser.expect_keyword(Keyword::NULL)?;
+            }
+        }
+        ColumnDef { name, data_type: DataType::Unspecified, options: vec![] }
+    } else {
+        parser.parse_column_def()?
+    };
+    skip_with_values(parser);
+    Ok(Some(AlterTableOperation::AddColumn { column_keyword: false, if_not_exists: false, column_def, column_position: None }))
+}
+
+/// `PRIMARY KEY | UNIQUE (열 [ASC | DESC], ...) [WITH (...)] [ON 파일 그룹 [(열)]]`. CLUSTERED 는 이미 지웠다
+fn skip_key(parser: &mut Parser) -> Result<(), ParserError> {
+    if !parser.parse_keyword(Keyword::UNIQUE) {
+        parser.expect_keywords(&[Keyword::PRIMARY, Keyword::KEY])?;
+    }
+    parser.expect_token(&Token::LParen)?;
+    parser.parse_comma_separated(|p| {
+        p.parse_identifier()?;
+        let _ = p.parse_one_of_keywords(&[Keyword::ASC, Keyword::DESC]);
+        Ok(())
+    })?;
+    parser.expect_token(&Token::RParen)?;
+    if word(Some(parser.peek_token_ref())) == "WITH" && parser.peek_nth_token_ref(1).token == Token::LParen {
+        parser.next_token();
+        skip_parens(parser)?;
+    }
+    if parser.parse_keyword(Keyword::ON) {
+        parser.parse_identifier()?;
+        if parser.peek_token_ref().token == Token::LParen {
+            skip_parens(parser)?;
+        }
+    }
+    Ok(())
+}
+
+/// 기본값을 이미 있는 행에도 넣는 `WITH VALUES`
+fn skip_with_values(parser: &mut Parser) {
+    if word(Some(parser.peek_token_ref())) == "WITH" && word(Some(parser.peek_nth_token_ref(1))) == "VALUES" {
+        (0..2).for_each(|_| drop(parser.next_token()));
+    }
+}
+
+/// `DROP INDEX [IF EXISTS] 인덱스 ON 테이블 [WITH (...)], ...`. `ON` 이 없는 예전 모양이면 읽지 않고 None
+fn parse_drop_index(parser: &mut Parser) -> Result<Option<Statement>, ParserError> {
+    let if_exists = word(Some(parser.peek_nth_token_ref(2))) == "IF" && word(Some(parser.peek_nth_token_ref(3))) == "EXISTS";
+    let at = if if_exists { 4 } else { 2 };
+    if word(Some(parser.peek_nth_token_ref(at + 1))) != "ON" {
+        return Ok(None);
+    }
+    (0..at).for_each(|_| drop(parser.next_token()));
+    let names = parser.parse_comma_separated(|p| {
+        let index = p.parse_object_name(false)?;
+        // 목록의 다른 항목은 예전 모양 `테이블.인덱스` 일 수 있다
+        if index.0.len() == 1 || word(Some(p.peek_token_ref())) == "ON" {
+            p.expect_keyword(Keyword::ON)?;
+            p.parse_object_name(false)?;
+            if word(Some(p.peek_token_ref())) == "WITH" && p.peek_nth_token_ref(1).token == Token::LParen {
+                p.next_token();
+                skip_parens(p)?;
+            }
+        }
+        Ok(index)
+    })?;
+    Ok(Some(Statement::Drop { object_type: ObjectType::Index, if_exists, names, cascade: false, restrict: false, purge: false, temporary: false }))
+}
+
+/// i 가 조인 힌트(`INNER HASH JOIN` 의 HASH)인지. 힌트는 조인 종류를 적었을 때만 쓴다
+fn is_join_hint(tokens: &[TokenWithSpan], i: usize) -> bool {
+    let kind = i.checked_sub(1).map(|k| word(tokens.get(k))).unwrap_or_default();
+    let hint = match word(tokens.get(i)).as_str() {
+        "HASH" | "LOOP" | "MERGE" => matches!(kind.as_str(), "INNER" | "LEFT" | "RIGHT" | "FULL" | "OUTER"),
+        "REMOTE" => kind == "INNER",
+        _ => false,
+    };
+    hint && word(tokens.get(i + 1)) == "JOIN"
+}
+
 /// 괄호 묶음을 읽지 않고 지난다
 fn skip_parens(parser: &mut Parser) -> Result<(), ParserError> {
     let mut depth = 0;
@@ -703,6 +897,10 @@ fn split(tokens: Vec<TokenWithSpan>, dialect: &dyn Dialect) -> (Vec<TokenWithSpa
         }
         // `PRIMARY KEY CLUSTERED`: 파서가 모르는 인덱스 종류
         if matches!(word(Some(t)).as_str(), "CLUSTERED" | "NONCLUSTERED") && i > 0 && matches!(word(tokens.get(i - 1)).as_str(), "KEY" | "UNIQUE") {
+            i += 1;
+            continue;
+        }
+        if is_join_hint(&tokens, i) {
             i += 1;
             continue;
         }
