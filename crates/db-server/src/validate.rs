@@ -7,15 +7,15 @@
 
 use serde::Serialize;
 use sqlparser::ast::{
-    DateTimeField, Expr, ExtractSyntax, GroupByExpr, Ident, Interval, ObjectName, OrderBy, OrderByKind, Query, Select, SelectItem, SetExpr, Statement,
-    TableFactor, Visit, Visitor,
+    AssignmentTarget, DateTimeField, Expr, ExtractSyntax, GroupByExpr, Ident, Insert, Interval, ObjectName, OnConflict, OnConflictAction, OnInsert,
+    OrderBy, OrderByKind, Query, Select, SelectItem, SetExpr, Statement, TableFactor, TableObject, Visit, Visitor,
 };
 use sqlparser::dialect::{
     Dialect, GenericDialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect,
 };
 use sqlparser::keywords::{Keyword, ALL_KEYWORDS};
 use sqlparser::parser::{Parser, ParserError};
-use sqlparser::tokenizer::{Token, Tokenizer};
+use sqlparser::tokenizer::{Token, TokenWithSpan, Tokenizer};
 use std::any::TypeId;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
@@ -136,6 +136,11 @@ fn parse_and_check(sql: &str, dialect: &dyn Dialect, kind: DatabaseKind, schema:
             let dialect = if r.versioned { &oracle_syntax::OracleVersioned } else { dialect };
             Parser::new(dialect).with_tokens_with_locations(r.tokens).parse_statements()
         })
+    } else if kind == DatabaseKind::Sqlite {
+        Tokenizer::new(dialect, sql).tokenize_with_location().map_err(ParserError::from).and_then(|mut tokens| {
+            cut_insert_alias(&mut tokens);
+            Parser::new(dialect).with_tokens_with_locations(tokens).parse_statements()
+        })
     } else {
         Parser::parse_sql(dialect, sql)
     };
@@ -159,6 +164,46 @@ fn parse_and_check(sql: &str, dialect: &dyn Dialect, kind: DatabaseKind, schema:
         }
         Err(err) => syntax_markers(sql, dialect, &err.to_string(), schema, &oracle_words),
     }
+}
+
+// ---------------------------------------------------------------- SQLite INSERT 별칭
+
+/// SQLite `INSERT INTO t AS x` 의 `t` 와 `AS x` 를 따옴표 없는 한 이름으로 합친다 (파서는 PostgreSQL 에서만 이 별칭을 안다).
+/// 테이블 이름 토큰에 `이름\u{1}별칭` 을 넣고 [`split_insert_alias`] 로 나눈다. 별칭 뒤에 INSERT 의 다음 부분이 올 때만 바꾼다
+fn cut_insert_alias(tokens: &mut Vec<TokenWithSpan>) {
+    let solid: Vec<usize> = (0..tokens.len()).filter(|&i| !matches!(tokens[i].token, Token::Whitespace(_))).collect();
+    let word = |n: usize| match solid.get(n).map(|&i| &tokens[i].token) {
+        Some(Token::Word(w)) => Some(w),
+        _ => None,
+    };
+    let is = |n: usize, names: &[&str]| word(n).is_some_and(|w| w.quote_style.is_none() && names.iter().any(|k| w.value.eq_ignore_ascii_case(k)));
+    const NEXT: &[&str] = &["VALUES", "SELECT", "WITH", "DEFAULT"];
+    // (테이블 이름 토큰, AS 토큰, 별칭 토큰, 별칭)
+    let mut found = Vec::new();
+    for n in 0..solid.len() {
+        if !is(n, &["INTO"]) || word(n + 1).is_none() {
+            continue;
+        }
+        let mut name = n + 1;
+        while matches!(solid.get(name + 1).map(|&i| &tokens[i].token), Some(Token::Period)) && word(name + 2).is_some() {
+            name += 2;
+        }
+        let followed = is(name + 3, NEXT) || matches!(solid.get(name + 3).map(|&i| &tokens[i].token), Some(Token::LParen));
+        if let (true, true, false, Some(alias)) = (is(name + 1, &["AS"]), followed, is(name + 2, NEXT), word(name + 2)) {
+            found.push((solid[name], solid[name + 1], solid[name + 2], alias.value.clone()));
+        }
+    }
+    for (name, start, end, alias) in found.into_iter().rev() {
+        if let Token::Word(w) = &mut tokens[name].token {
+            w.value = format!("{}\u{1}{alias}", w.value);
+        }
+        tokens.drain(start..=end);
+    }
+}
+
+/// [`cut_insert_alias`] 가 합친 이름을 (테이블, 별칭) 으로
+fn split_insert_alias(name: &str) -> Option<(&str, &str)> {
+    name.split_once('\u{1}')
 }
 
 // ---------------------------------------------------------------- MySQL 날짜 단위
@@ -1040,6 +1085,9 @@ struct Frame {
     unresolved: bool,
     /// 별칭 없이 쓴, 컬럼을 알 수 없는 소스가 있는지 (어떤 한정자가 그 소스를 가리킬지 모른다)
     opaque: bool,
+    /// INSERT 의 `ON CONFLICT DO UPDATE` / `ON DUPLICATE KEY UPDATE` / `RETURNING` 의 범위.
+    /// 한정자를 붙인 이름만 검사한다
+    insert_clause: bool,
 }
 
 struct Collector {
@@ -1095,6 +1143,10 @@ struct Collector {
     hidden_on_refs: Vec<Ident>,
     /// SELECT 번호별 FROM 의 이름과 USING / NATURAL JOIN 정보 (Oracle 은 그 컬럼에 한정자를 붙일 수 없다)
     select_joins: Vec<SelectJoins>,
+    /// MySQL `INSERT ... SELECT ... ON DUPLICATE KEY UPDATE`: SELECT 의 시작 위치와, 그 FROM 도 보이는 갱신 절의 범위
+    insert_source: Option<(Pos, usize)>,
+    /// MySQL `VALUES (...) AS new(a, b)`: 행 별칭과 그 컬럼들
+    row_alias: Option<(String, HashSet<String>)>,
 }
 
 #[derive(Default)]
@@ -1188,6 +1240,8 @@ impl Default for Collector {
             select_alias_sets: Vec::new(),
             hidden_on_refs: Vec::new(),
             select_joins: Vec::new(),
+            insert_source: None,
+            row_alias: None,
         }
     }
 }
@@ -1260,6 +1314,64 @@ impl Collector {
         }
     }
 
+    /// INSERT 의 갱신 절과 RETURNING 에서 쓸 수 있는 이름의 범위를 만든다. INSERT 의 다른 부분에서는 보이지 않는다.
+    /// 각 DB 에서 실행해 확인한 결과 (PostgreSQL 18, SQLite 3.50, MySQL 26.10):
+    /// - 갱신 절: 대상 테이블(별칭이 있으면 별칭만)과 `excluded`. MySQL 은 대상 테이블, 행 별칭, 원본 SELECT 의 FROM
+    /// - RETURNING: `excluded` 는 쓸 수 없다. SQLite 는 별칭 대신 테이블 이름을, PostgreSQL 은 `old` 와 `new` 도 받는다
+    fn register_insert(&mut self, insert: &Insert, kind: DatabaseKind) {
+        let TableObject::TableName(name) = &insert.table else { return };
+        let Some(id) = last_ident(name) else { return };
+        let (table, alias) = match split_insert_alias(&id.value) {
+            Some((t, a)) => (t.to_lowercase(), Some(a.to_lowercase())),
+            None => (id.value.to_lowercase(), insert.table_alias.as_ref().map(|a| a.value.to_lowercase())),
+        };
+        let known = |name: &str| (name.to_string(), Some(table.clone()));
+        let target = alias.as_deref().unwrap_or(&table);
+        let q = self.current(None);
+        let mut clauses = Vec::new();
+        let assignments = match &insert.on {
+            Some(OnInsert::OnConflict(OnConflict { action: OnConflictAction::DoUpdate(update), .. })) => &update.assignments,
+            Some(OnInsert::DuplicateKeyUpdate(assignments)) => assignments,
+            _ => &vec![],
+        };
+        let first = assignments.first().and_then(|a| match &a.target {
+            AssignmentTarget::ColumnName(n) => n.0.first(),
+            AssignmentTarget::Tuple(names) => names.first().and_then(|n| n.0.first()),
+        });
+        if let Some(start) = first.and_then(|p| p.as_ident()).map(span_key) {
+            let mut scope = vec![known(target)];
+            match (kind, &insert.insert_alias) {
+                (DatabaseKind::Mysql, Some(row)) => {
+                    let columns = row.col_aliases.as_deref().unwrap_or(&[]);
+                    if let Some(row) = last_ident(&row.row_alias).map(|r| r.value.to_lowercase()) {
+                        scope.push((row.clone(), columns.is_empty().then(|| table.clone())));
+                        self.row_alias = (!columns.is_empty()).then(|| (row, columns.iter().map(|c| c.value.to_lowercase()).collect()));
+                    }
+                }
+                (DatabaseKind::Mysql, None) => {}
+                _ => scope.push(known("excluded")),
+            }
+            clauses.push((start, scope));
+            if let (DatabaseKind::Mysql, Some(source)) = (kind, &insert.source) {
+                if matches!(*source.body, SetExpr::Select(_)) {
+                    self.insert_source = body_start(&source.body).map(|p| (p, self.frames.len()));
+                }
+            }
+        }
+        if let Some(start) = insert.returning.as_ref().and_then(first_position) {
+            let scope = match kind {
+                DatabaseKind::Postgres => vec![known(target), known("old"), known("new")],
+                _ => vec![known(&table)],
+            };
+            clauses.push((start, scope));
+        }
+        for (start, scope) in clauses {
+            self.frames.push(Frame { scope, insert_clause: true, ..Frame::default() });
+            let f = self.frames.len() - 1;
+            self.branches.entry(q).or_default().push((start, f));
+        }
+    }
+
     fn frame_at(&mut self, pos: Option<(u64, u64)>) -> &mut Frame {
         let i = self.current(pos);
         &mut self.frames[i]
@@ -1317,6 +1429,9 @@ impl Visitor for Collector {
             assignments.iter().for_each(|a| default_values(&a.value, kind, &mut found));
             self.default_idents.extend(found.into_iter().map(span_key));
         }
+        if let (Statement::Insert(insert), Some(kind)) = (stmt, self.kind) {
+            self.register_insert(insert, kind);
+        }
         ControlFlow::Continue(())
     }
 
@@ -1347,6 +1462,10 @@ impl Visitor for Collector {
         self.frames.push(Frame { parent, ..Frame::default() });
         let q = self.frames.len() - 1;
         self.stack.push(q);
+        if let Some((_, clause)) = self.insert_source.filter(|(p, _)| Some(*p) == start) {
+            self.frames[clause].parent = Some(q);
+            self.insert_source = None;
+        }
         // UNION / INTERSECT / EXCEPT: SELECT 가지마다 범위를 따로 둔다
         // (`SELECT a.x FROM t1 a UNION ALL SELECT a.y FROM t2 a` 의 두 번째 a 는 t2)
         if matches!(*query.body, SetExpr::SetOperation { .. }) {
@@ -1695,6 +1814,38 @@ fn body_start(body: &SetExpr) -> Option<(u64, u64)> {
     }
 }
 
+/// 노드 안에서 가장 앞에 있는 이름이나 서브쿼리의 위치
+fn first_position<T: Visit>(node: &T) -> Option<Pos> {
+    struct Find(Option<Pos>);
+    impl Find {
+        fn add(&mut self, p: Pos) {
+            if p.0 > 0 && self.0.is_none_or(|q| p < q) {
+                self.0 = Some(p);
+            }
+        }
+    }
+    impl Visitor for Find {
+        type Break = ();
+        fn pre_visit_query(&mut self, q: &Query) -> ControlFlow<()> {
+            if let Some(p) = body_start(&q.body) {
+                self.add(p);
+            }
+            ControlFlow::Continue(())
+        }
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            match expr {
+                Expr::Identifier(id) => self.add(span_key(id)),
+                Expr::CompoundIdentifier(ids) => ids.first().into_iter().for_each(|id| self.add(span_key(id))),
+                _ => {}
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let mut f = Find(None);
+    let _ = node.visit(&mut f);
+    f.0
+}
+
 /// 집합 연산의 가지 시작 위치. true 면 SELECT 가지(자기 FROM 범위를 가짐), false 면 괄호 쿼리 등
 fn leaf_starts(body: &SetExpr, out: &mut Vec<((u64, u64), bool)>) {
     match body {
@@ -1784,6 +1935,9 @@ const ORACLE_BUILTIN_IDENTS: &[&str] = &["systimestamp", "sessiontimezone", "dbt
 /// Oracle 의사 컬럼: 테이블 별칭을 붙여도 된다 (`e.ORA_ROWSCN`)
 const ORACLE_PSEUDO_COLUMNS: &[&str] = &["ora_rowscn", "object_value"];
 
+/// PostgreSQL: 모든 테이블에 있는 시스템 컬럼
+const PG_SYSTEM_COLUMNS: &[&str] = &["ctid", "xmin", "xmax", "cmin", "cmax", "tableoid"];
+
 fn check_schema(statements: &[Statement], schema: &Schema, names: &Names, kind: DatabaseKind) -> Vec<Marker> {
     let mut markers = Vec::new();
 
@@ -1800,7 +1954,8 @@ fn check_schema(statements: &[Statement], schema: &Schema, names: &Names, kind: 
         // 1) 존재하지 않는 테이블
         for name in &c.tables {
             let Some(id) = last_ident(name) else { continue };
-            let lower = id.value.to_lowercase();
+            let shown = split_insert_alias(&id.value).map_or(id.value.as_str(), |(t, _)| t);
+            let lower = shown.to_lowercase();
             // DB 링크의 테이블 (`emp@remote`): 다른 DB 라 있는지 알 수 없다
             if kind == DatabaseKind::Oracle && db_link(name).is_some() {
                 continue;
@@ -1812,7 +1967,10 @@ fn check_schema(statements: &[Statement], schema: &Schema, names: &Names, kind: 
             if lower == "dual" && matches!(kind, DatabaseKind::Oracle | DatabaseKind::Mysql) {
                 continue;
             }
-            let parts: Vec<String> = name.0.iter().filter_map(|p| p.as_ident()).map(|i| i.value.to_lowercase()).collect();
+            let mut parts: Vec<String> = name.0.iter().filter_map(|p| p.as_ident()).map(|i| i.value.to_lowercase()).collect();
+            if let Some(last) = parts.last_mut() {
+                last.clone_from(&lower);
+            }
             // 시스템 카탈로그 (스키마 캐시에 없다): 컬럼도 검사하지 않는다
             if is_system_object(kind, &parts) {
                 continue;
@@ -1822,7 +1980,7 @@ fn check_schema(statements: &[Statement], schema: &Schema, names: &Names, kind: 
                 continue;
             }
             if !schema.contains_key(&lower) {
-                if let Some(m) = marker_for(id, format!("Unknown table '{}'", id.value)) {
+                if let Some(m) = marker_for(id, format!("Unknown table '{shown}'")) {
                     markers.push(m);
                 }
             }
@@ -1875,6 +2033,9 @@ fn check_schema(statements: &[Statement], schema: &Schema, names: &Names, kind: 
             }
 
             if ids.len() == 1 {
+                if c.frames[*frame].insert_clause {
+                    continue;
+                }
                 if unresolved || known_scope.is_empty() {
                     continue;
                 }
@@ -1948,7 +2109,12 @@ fn check_schema(statements: &[Statement], schema: &Schema, names: &Names, kind: 
                     }
                     continue;
                 };
-                let Some(table) = table else { continue };
+                let Some(table) = table else {
+                    if c.row_alias.as_ref().is_some_and(|(alias, columns)| *alias == qual && !columns.contains(&lname)) {
+                        markers.extend(marker_for(last, format!("Unknown column '{}' in row alias '{}'", last.value, ids[0].value)));
+                    }
+                    continue;
+                };
                 if kind == DatabaseKind::Oracle {
                     if let Some(m) = oracle_join_column_qualifier(&c, &chain, ids, &qual, &lname, schema) {
                         markers.push(m);
@@ -1957,6 +2123,10 @@ fn check_schema(statements: &[Statement], schema: &Schema, names: &Names, kind: 
                 }
                 // PostgreSQL: `t.f` 는 함수 `f(t)` 호출과 같다 (컬럼이 없으면 그 이름의 함수)
                 if kind == DatabaseKind::Postgres && names.routines.contains(&lname) {
+                    continue;
+                }
+                // `RETURNING (t.xmax = 0) AS inserted`. excluded 에는 시스템 컬럼이 없다
+                if kind == DatabaseKind::Postgres && c.frames[*frame].insert_clause && qual != "excluded" && PG_SYSTEM_COLUMNS.contains(&lname.as_str()) {
                     continue;
                 }
                 if let Some(cols) = schema.get(table) {
@@ -2040,6 +2210,83 @@ mod tests {
             .into_iter()
             .map(|m| m.message)
             .collect()
+    }
+
+    fn marks(sql: &str, kind: DatabaseKind) -> Vec<String> {
+        validate(sql, kind, Some(&schema())).into_iter().map(|m| format!("{}:{} {}", m.line, m.start_col, m.message)).collect()
+    }
+
+    #[test]
+    fn on_conflict_names() {
+        use DatabaseKind::{Mysql, Postgres, Sqlite};
+        const INS: &str = "INSERT INTO users (id, name) VALUES (1, 'a') ON CONFLICT (id) DO UPDATE SET";
+        const ALIASED: &str = "INSERT INTO users AS u (id, name) VALUES (1, 'a') ON CONFLICT (id) DO UPDATE SET";
+        for kind in [Postgres, Sqlite] {
+            for sql in [
+                format!("{INS} name = excluded.name, email = users.email || excluded.email WHERE users.id < excluded.id"),
+                format!("{ALIASED} name = excluded.name || u.name WHERE u.id > 0"),
+                format!("{INS} (name, email) = (SELECT excluded.name, z.email FROM users z WHERE z.id = excluded.id AND z.id = users.id)"),
+                format!("{INS} name = name || 'x' RETURNING users.id, name"),
+                "INSERT INTO users (id) VALUES (1) RETURNING users.id".into(),
+                "INSERT INTO users (id) VALUES (1) ON CONFLICT DO NOTHING".into(),
+                "INSERT INTO users (id) SELECT u.id FROM users u WHERE true ON CONFLICT (id) DO UPDATE SET name = excluded.name".into(),
+            ] {
+                assert_eq!(marks(&sql, kind), Vec::<String>::new(), "{kind:?} {sql}");
+            }
+            for (sql, expected) in [
+                (format!("{INS} name = excluded.nope"), "Unknown column 'nope' in table 'users'"),
+                (format!("{INS} name = users.nope"), "Unknown column 'nope' in table 'users'"),
+                (format!("{INS} name = 'x' WHERE excluded.nope > 0"), "Unknown column 'nope' in table 'users'"),
+                (format!("{ALIASED} name = u.nope"), "Unknown column 'nope' in table 'users'"),
+                // 별칭이 있으면 원래 이름은 쓸 수 없다
+                (format!("{ALIASED} name = users.name"), "Unknown table or alias 'users'"),
+                (format!("{INS} name = zz.name"), "Unknown table or alias 'zz'"),
+                (format!("{INS} name = (SELECT z.nope FROM users z)"), "Unknown column 'nope' in table 'users'"),
+                (format!("{INS} name = (SELECT nope FROM users z)"), "Unknown column 'nope'"),
+                (format!("{INS} name = 'x' RETURNING excluded.id"), "Unknown table or alias 'excluded'"),
+                (format!("{INS} name = 'x' RETURNING users.nope"), "Unknown column 'nope' in table 'users'"),
+                // ON CONFLICT 밖
+                ("SELECT excluded.id FROM users".into(), "Unknown table or alias 'excluded'"),
+                ("UPDATE users SET name = excluded.name".into(), "Unknown table or alias 'excluded'"),
+                ("INSERT INTO users (id) SELECT excluded.id FROM users WHERE true ON CONFLICT (id) DO UPDATE SET name = excluded.name".into(), "Unknown table or alias 'excluded'"),
+                ("INSERT INTO nope AS u (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET name = u.name".into(), "Unknown table 'nope'"),
+            ] {
+                let found = marks(&sql, kind);
+                assert_eq!(found.len(), 1, "{kind:?} {sql} {found:?}");
+                assert!(found[0].ends_with(expected), "{kind:?} {sql} {found:?}");
+            }
+        }
+        // RETURNING 의 이름은 DB 마다 다르다
+        assert_eq!(marks(&format!("{ALIASED} name = 'x' RETURNING u.id, old.name, new.name, (u.xmax = 0) AS inserted"), Postgres), Vec::<String>::new());
+        assert_eq!(marks(&format!("{ALIASED} name = 'x' RETURNING users.id"), Sqlite), Vec::<String>::new());
+        assert_eq!(marks(&format!("{ALIASED} name = 'x' RETURNING users.id"), Postgres).len(), 1);
+        assert_eq!(marks(&format!("{ALIASED} name = 'x' RETURNING u.id"), Sqlite).len(), 1);
+        assert_eq!(marks(&format!("{INS} name = excluded.xmax"), Postgres).len(), 1);
+        assert_eq!(marks("WITH up AS (INSERT INTO users (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET name = excluded.name RETURNING users.id) SELECT id FROM up", Postgres), Vec::<String>::new());
+        // 위치는 그대로다. AS 가 다른 뜻이면 전과 같은 구문 오류다
+        assert_eq!(marks("INSERT INTO users AS u (id)\nVALUES (1) ON CONFLICT (id) DO UPDATE SET name = u.nope", Sqlite), ["2:52 Unknown column 'nope' in table 'users'"]);
+        for sql in ["INSERT INTO users AS SELECT 1", "INSERT INTO users u VALUES (1)", "INSERT INTO users AS u", "SELECT 1 INTO users AS u (id)"] {
+            assert_eq!(marks(sql, Sqlite).len(), 1, "{sql}");
+        }
+
+        for sql in [
+            "INSERT INTO users (id, name) VALUES (1, 'a') ON DUPLICATE KEY UPDATE name = VALUES(name), email = users.email",
+            "INSERT INTO users (id, name) VALUES (1, 'a') AS new ON DUPLICATE KEY UPDATE name = CONCAT(new.name, users.name)",
+            "INSERT INTO users (id, name) VALUES (1, 'a') AS new(a, b) ON DUPLICATE KEY UPDATE name = CONCAT(new.b, a)",
+            "INSERT INTO users (id, name) SELECT s.id, s.name FROM users s ON DUPLICATE KEY UPDATE name = s.name",
+            "INSERT INTO users (id, name) SELECT d.id, d.x FROM (SELECT id, name AS x FROM users) d ON DUPLICATE KEY UPDATE name = d.x",
+        ] {
+            assert_eq!(marks(sql, Mysql), Vec::<String>::new(), "{sql}");
+        }
+        for sql in [
+            "INSERT INTO users (id) VALUES (1) AS new ON DUPLICATE KEY UPDATE name = new.nope",
+            "INSERT INTO users (id) VALUES (1) AS new(a) ON DUPLICATE KEY UPDATE name = new.id",
+            "INSERT INTO users (id) VALUES (1) ON DUPLICATE KEY UPDATE name = users.nope",
+            "INSERT INTO users (id) VALUES (1) ON DUPLICATE KEY UPDATE name = excluded.name",
+            "INSERT INTO users (id) SELECT s.id FROM users s ON DUPLICATE KEY UPDATE name = s.nope",
+        ] {
+            assert_eq!(marks(sql, Mysql).len(), 1, "{sql}");
+        }
     }
 
     fn nolock(sql: &str) -> Vec<String> {
