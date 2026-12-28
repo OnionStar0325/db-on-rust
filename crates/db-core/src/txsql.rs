@@ -1,5 +1,7 @@
 //! 수동 커밋 모드에서 쓰는 SQL 문장 분류 (첫 키워드 기준의 보수적 판정)
 
+use crate::model::DatabaseKind;
+
 /// 앞쪽 공백과 주석(`--`, `/* */`)을 건너뛴 본문
 fn body(sql: &str) -> &str {
     let mut s = sql;
@@ -223,6 +225,54 @@ pub fn ends_transaction_sql(sql: &str) -> bool {
     }
 }
 
+/// 커밋하는 문장(`COMMIT`, `END`)인지
+pub fn is_commit_sql(sql: &str) -> bool {
+    ends_transaction_sql(sql) && words(body(sql)).first().is_some_and(|w| w != "rollback")
+}
+
+/// 실패한 문장 때문에 열려 있던 트랜잭션이 사라졌을 때, 앞선 변경이 어떻게 됐는지
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransactionFate {
+    /// 문장이 커밋할 수 없는 종류다: 모두 롤백됐다
+    RolledBack,
+    /// 문장 안에서 커밋했을 수도 있다 (프로시저, 여러 문장)
+    Unsure,
+    /// 문장이 시작할 때 앞선 변경을 커밋한다 (MySQL 의 DDL 등)
+    Committed,
+}
+
+/// 실패하면서 트랜잭션을 끝낸 `sql` 이 앞선 변경을 커밋했을 수 있는지. 애매하면 `Unsure` 다
+pub fn fate_of_ended_transaction(kind: DatabaseKind, sql: &str) -> TransactionFate {
+    let w = words(body(sql));
+    let has = |names: &[&str]| w.iter().any(|x| names.contains(&x.as_str()));
+    let first = |names: &[&str]| w.first().is_some_and(|x| names.contains(&x.as_str()));
+    let plain = first(&["insert", "update", "delete", "merge", "replace", "select", "with", "table", "values", "do", "load"]);
+    match kind {
+        DatabaseKind::Mysql => {
+            let may_commit = ["commit", "call", "execute", "begin", "start", "create", "alter", "drop", "truncate", "rename", "grant", "revoke", "lock", "autocommit"];
+            if plain && !has(&may_commit) {
+                TransactionFate::RolledBack
+            } else if plain || has(&["call", "execute", "begin", "start", "commit"]) {
+                TransactionFate::Unsure
+            } else {
+                TransactionFate::Committed
+            }
+        }
+        DatabaseKind::Mssql => {
+            // 프로시저는 배치의 첫 문장이면 EXEC 없이도 부를 수 있다
+            let known = plain
+                || first(&["set", "declare", "if", "while", "begin", "create", "alter", "drop", "truncate", "print", "raiserror", "throw", "save", "rollback", "use", "waitfor"]);
+            if known && !has(&["commit", "exec", "execute"]) { TransactionFate::RolledBack } else { TransactionFate::Unsure }
+        }
+        _ => TransactionFate::RolledBack,
+    }
+}
+
+/// 글 어딘가에 COMMIT 이나 ROLLBACK 이 있는지 (여러 문장, TRY/CATCH 포함). 문자열 안의 글자도 센다
+pub fn mentions_transaction_end(sql: &str) -> bool {
+    words(sql).iter().any(|w| matches!(w.as_str(), "commit" | "rollback"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -367,6 +417,29 @@ mod tests {
     }
 
     #[test]
+    fn fate_of_the_transaction_a_failed_statement_ended() {
+        use DatabaseKind::{Mssql, Mysql, Sqlite};
+        use TransactionFate::{Committed, RolledBack, Unsure};
+        for (kind, sql, fate) in [
+            (Mysql, "/* x */ UPDATE t SET a = 1", RolledBack),
+            (Mysql, "SELECT * FROM t FOR UPDATE", RolledBack),
+            (Mysql, "UPDATE t SET a = 1; COMMIT; SELECT 1", Unsure),
+            (Mysql, "CALL p()", Unsure),
+            (Mysql, "CREATE TABLE t (a INT)", Committed),
+            (Mysql, "LOCK TABLES t WRITE", Committed),
+            (Mssql, "INSERT INTO t VALUES (1)", RolledBack),
+            (Mssql, "CREATE TABLE t (a INT)", RolledBack),
+            (Mssql, "IF 1 = 1 UPDATE t SET a = 1", RolledBack),
+            (Mssql, "EXEC p", Unsure),
+            (Mssql, "p 1", Unsure),
+            (Mssql, "UPDATE t SET a = 1; COMMIT; SELECT 1 / 0", Unsure),
+            (Sqlite, "COMMIT", RolledBack),
+        ] {
+            assert_eq!(fate_of_ended_transaction(kind, sql), fate, "{sql}");
+        }
+    }
+
+    #[test]
     fn transaction_control_statements() {
         for sql in ["BEGIN", "begin transaction", "START TRANSACTION", "COMMIT", "ROLLBACK TO SAVEPOINT a", "RELEASE SAVEPOINT a", "END"] {
             assert!(is_transaction_control(sql), "{sql}");
@@ -381,6 +454,7 @@ mod tests {
         for sql in ["COMMIT", "commit work;", "ROLLBACK", "end", "END TRANSACTION"] {
             assert!(ends_transaction_sql(sql), "{sql}");
         }
+        assert!(is_commit_sql("-- rollback\ncommit work") && is_commit_sql("END") && !is_commit_sql("/* commit */ ROLLBACK"));
         for sql in ["ROLLBACK TO SAVEPOINT a", "BEGIN NULL; END;", "SELECT 1", "end_date"] {
             assert!(!ends_transaction_sql(sql), "{sql}");
         }

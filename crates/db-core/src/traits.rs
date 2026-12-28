@@ -78,6 +78,12 @@ pub trait DbConnection: Send + Sync {
     async fn commit(&mut self) -> Result<(), DbError>;
     async fn rollback(&mut self) -> Result<(), DbError>;
 
+    /// 지금 열린 트랜잭션이 있는지 (DB 의 실제 상태). 알려 주지 않는 드라이버는 None 이다.
+    /// `ask` 가 false 면 마지막 응답으로 이미 아는 값을 쓰고 모를 때만 DB 에 묻는다. 문장이 실패한 뒤처럼 상태가 바뀌었을 수 있으면 true 로 부른다
+    async fn transaction_open(&mut self, _ask: bool) -> Option<bool> {
+        None
+    }
+
     /// 자동 커밋 전환. `false` 면 수동 커밋 모드: 이후 문장은 commit/rollback 전까지 반영되지 않고,
     /// commit/rollback 뒤에도 수동 모드가 유지된다. 수동 모드에서 commit/rollback 은 열린 트랜잭션이 없어도 오류가 아니다.
     async fn set_auto_commit(&mut self, on: bool) -> Result<(), DbError>;

@@ -419,6 +419,15 @@ impl DbConnection for MysqlConnection {
         self.conn.lock().await.query_drop("ROLLBACK").await.map_err(|e| DbError::TransactionError(e.to_string()))
     }
 
+    /// 서버가 응답마다 알려 주는 상태를 읽는다. 오류 응답에는 상태가 없으므로 그 뒤에는 ping 으로 묻는다
+    async fn transaction_open(&mut self, ask: bool) -> Option<bool> {
+        let mut conn = self.conn.lock().await;
+        if ask || conn.last_ok_packet().is_none() {
+            conn.ping().await.ok()?;
+        }
+        conn.last_ok_packet().map(|ok| ok.status_flags().contains(mysql_async::consts::StatusFlags::SERVER_STATUS_IN_TRANS))
+    }
+
     async fn set_auto_commit(&mut self, on: bool) -> Result<(), DbError> {
         let sql = if on { "SET autocommit = 1" } else { "SET autocommit = 0" };
         self.conn.lock().await.query_drop(sql).await.map_err(|e| DbError::TransactionError(e.to_string()))

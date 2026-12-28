@@ -153,6 +153,38 @@ async fn query_cancel_stops_a_running_statement() {
     assert_eq!(exec(&app, &url, "SELECT 1").await["success"], true);
 }
 
+/// 수동 커밋 탭: 취소가 앞선 변경까지 롤백했으면 그렇다고 알리고, 커밋 버튼, 직접 쓴 COMMIT, 자동 커밋으로 전환을 성공이라고 하지 않는다
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_after_a_lost_transaction_is_not_a_success() {
+    let (app, dir) = app("lost").await;
+    let url = sqlite_url(&dir);
+    exec(&app, &url, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)").await;
+    exec(&app, &url, "INSERT INTO t VALUES (1, 'a')").await;
+    let run = |sql: &str, timeout: Option<u32>| {
+        json!({ "tx_session": "tab", "fetch_size": 100, "timeout_secs": timeout, "targets": [{ "id": "c", "kind": "sqlite", "connection_url": url, "sql": sql }] })
+    };
+    let slow = "UPDATE t SET name = 'z' WHERE (WITH RECURSIVE g(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM g) SELECT count(*) FROM g) > 0";
+    for end in ["button", "typed", "to-auto"] {
+        let (_, v) = call(&app, "POST", "/api/query/execute", Some(run("UPDATE t SET name = 'b'", None))).await;
+        assert_eq!(v["outcomes"][0]["tx_pending"], true, "{v}");
+        let (_, v) = call(&app, "POST", "/api/query/execute", Some(run(slow, Some(1)))).await;
+        let o = &v["outcomes"][0];
+        let e = o["error"].as_str().unwrap();
+        assert!(e.starts_with("Query timed out after 1 s") && e.contains("all uncommitted changes"), "{e}");
+        assert_eq!(o["tx_pending"], false, "{o}");
+        assert_ne!(o["tx_reset"], true, "the session stays open: {o}");
+        let v = match end {
+            "typed" => call(&app, "POST", "/api/query/execute", Some(run("COMMIT", None))).await.1["outcomes"][0].clone(),
+            "button" => call(&app, "POST", "/api/tx/commit", Some(json!({ "session_id": "tab" }))).await.1,
+            _ => call(&app, "POST", "/api/tx/close", Some(json!({ "session_id": "tab", "commit": true }))).await.1,
+        };
+        assert!(v["error"].as_str().is_some_and(|e| e.starts_with("Nothing was committed")), "{end}: {v}");
+        let r = exec(&app, &url, "SELECT name FROM t").await;
+        assert_eq!(r["data"]["rows"][0]["values"][0]["value"], "a", "{end}: {r}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[tokio::test]
 async fn query_timeout_cancels_and_reports() {
     let (app, dir) = app("timeout").await;

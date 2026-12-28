@@ -37,7 +37,7 @@ impl DbDriver for MssqlDriver {
             .await
             .map_err(|e| explain_connect_error(e, target.as_ref()))?;
 
-        Ok(Box::new(MssqlConnection { client: Arc::new(tokio::sync::Mutex::new(client)) }))
+        Ok(Box::new(MssqlConnection { client: Arc::new(tokio::sync::Mutex::new(client)), open: None }))
     }
 
     async fn schema_provider(&self, connection_url: &str) -> Result<Box<dyn SchemaProvider>, DbError> {
@@ -239,6 +239,8 @@ fn parse_mssql_config(url: &str) -> Result<Config, DbError> {
 /// 커서가 연결을 독점(OwnedMutexGuard)할 수 있도록 Arc<Mutex> 로 보관한다.
 pub struct MssqlConnection {
     client: Arc<tokio::sync::Mutex<Client<Compat<TcpStream>>>>,
+    /// 열린 트랜잭션이 있는지 마지막으로 확인한 값. 그 뒤의 문장이 바꿨을 수 있으면 None (다음에 서버에 묻는다)
+    open: Option<bool>,
 }
 
 fn mssql_column_meta(col: &tiberius::Column) -> ColumnMeta {
@@ -331,10 +333,20 @@ impl RowCursor for MssqlCursor {
 }
 
 impl MssqlConnection {
+    /// `sql` 을 실행하기 전에: 이 문장이 성공해도 트랜잭션 상태가 그대로라고 확신할 수 없으면 확인한 값을 버린다.
+    /// 조회와 DML 하나는 열린 트랜잭션을 끝내지 않으므로, 이어서 실행할 때 서버에 다시 묻지 않는다
+    fn forget_state(&mut self, sql: &str) {
+        let keeps = db_core::is_read_only_sql(sql) || self.open == Some(true) && is_counted_dml(sql);
+        if !keeps || db_core::mentions_transaction_end(sql) {
+            self.open = None;
+        }
+    }
+
     /// SQL 배치로 실행한다 (결과는 버림). `execute`/`query` 는 sp_executesql(RPC) 로 실행되어
     /// 그 안에서 연 트랜잭션이나 SET 옵션이 프로시저 범위에 갇히므로(오류 266, 설정 원복),
     /// 트랜잭션 제어와 세션 설정은 배치로 보낸다.
     async fn batch(&mut self, sql: &str) -> Result<(), DbError> {
+        self.open = None;
         let mut client = self.client.lock().await;
         let stream = client.simple_query(sql).await.map_err(|e| DbError::TransactionError(e.to_string()))?;
         stream.into_results().await.map_err(|e| DbError::TransactionError(e.to_string()))?;
@@ -350,6 +362,7 @@ impl DbConnection for MssqlConnection {
         _params: &[BoundValue],
         _cancel_token: CancellationToken,
     ) -> Result<QueryResult, DbError> {
+        self.forget_state(sql);
         let start = Instant::now();
         let mut client = self.client.lock().await;
 
@@ -421,6 +434,7 @@ impl DbConnection for MssqlConnection {
             let result = self.execute_query(sql, &[], cancel_token).await?;
             return Ok(Box::new(db_core::BufferedCursor::from_result(result)));
         }
+        self.open = None;
         let client = Arc::clone(&self.client);
         let sql = sql.to_string();
         let (init_tx, init_rx) = tokio::sync::oneshot::channel::<Result<Vec<ColumnMeta>, DbError>>();
@@ -502,6 +516,7 @@ impl DbConnection for MssqlConnection {
         params: &[BoundValue],
         _cancel_token: CancellationToken,
     ) -> Result<u64, DbError> {
+        self.forget_state(sql);
         let mut client = self.client.lock().await;
         if !params.is_empty() {
             // 바인드 변수 (@P1, @P2 ...): sp_executesql 로 실행되어 같은 문장은 실행 계획을 재사용한다
@@ -539,12 +554,25 @@ impl DbConnection for MssqlConnection {
     }
 
     async fn commit(&mut self) -> Result<(), DbError> {
-        // 수동 커밋 모드에서는 열린 트랜잭션이 없을 수 있다
-        self.batch("IF @@TRANCOUNT > 0 COMMIT TRANSACTION;").await
+        // 수동 커밋 모드에서는 열린 트랜잭션이 없을 수 있다.
+        // 직접 쓴 BEGIN TRAN 은 트랜잭션을 겹치게 하고 COMMIT 은 한 겹만 끝내므로, 실제로 커밋되게 겹친 수만큼 보낸다
+        self.batch("DECLARE @n INT = @@TRANCOUNT; WHILE @n > 0 BEGIN COMMIT TRANSACTION; SET @n = @n - 1; END").await
     }
 
     async fn rollback(&mut self) -> Result<(), DbError> {
         self.batch("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;").await
+    }
+
+    async fn transaction_open(&mut self, ask: bool) -> Option<bool> {
+        if ask || self.open.is_none() {
+            self.open = None;
+            // 커밋할 수 없는 트랜잭션(XACT_STATE -1)은 롤백밖에 할 수 없으므로 여기서 끝낸다
+            let sql = "IF XACT_STATE() = -1 ROLLBACK TRANSACTION; SELECT @@TRANCOUNT";
+            let mut client = self.client.lock().await;
+            let row = client.simple_query(sql).await.ok()?.into_row().await.ok()??;
+            self.open = row.try_get::<i32, _>(0).ok()?.map(|n| n > 0);
+        }
+        self.open
     }
 
     async fn set_auto_commit(&mut self, on: bool) -> Result<(), DbError> {

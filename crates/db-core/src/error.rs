@@ -23,6 +23,10 @@ pub enum DbError {
     #[error("Nothing was committed: {0}. All uncommitted changes were rolled back")]
     RolledBack(String),
 
+    /// 문장이 실패하거나 취소되면서 DB 가 트랜잭션까지 끝냈다: 원래 오류와 앞선 변경이 어떻게 됐는지에 대한 안내
+    #[error("{0}. {1}")]
+    TransactionLost(Box<DbError>, &'static str),
+
     #[error("Driver not supported or not implemented: {0}")]
     UnsupportedDriver(String),
 

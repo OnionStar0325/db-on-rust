@@ -614,6 +614,15 @@ impl DbConnection for SqliteConnection {
         .map_err(|e| DbError::TransactionError(e.to_string()))?
     }
 
+    async fn transaction_open(&mut self, _ask: bool) -> Option<bool> {
+        if let Ok(conn) = self.conn.try_lock() {
+            return Some(!conn.is_autocommit());
+        }
+        // 방금 끝난 커서 스레드가 잠금을 놓는 중일 수 있다
+        let conn = Arc::clone(&self.conn);
+        task::spawn_blocking(move || conn.lock().map(|c| !c.is_autocommit()).ok()).await.ok()?
+    }
+
     async fn set_auto_commit(&mut self, on: bool) -> Result<(), DbError> {
         self.manual = !on;
         Ok(())

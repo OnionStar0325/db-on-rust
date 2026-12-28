@@ -5,7 +5,8 @@
 //! - 세션이 닫히면(마지막 참조가 drop) 연결이 닫히고, 커밋하지 않은 변경은 DB 가 롤백한다.
 
 use db_core::{
-    ends_transaction_sql, is_read_only_sql, AbandonedStatement, BufferedCursor, DataValue, DatabaseKind, DbConnection, DbError, QueryResult, RowCursor,
+    ends_transaction_sql, fate_of_ended_transaction, is_commit_sql, is_read_only_sql, mentions_transaction_end, AbandonedStatement, BufferedCursor, DataValue, DatabaseKind, DbConnection, DbError, QueryResult, RowCursor,
+    TransactionFate,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -33,6 +34,8 @@ pub struct TxSession {
     abandoned: bool,
     /// 버린 문장이 Apply 의 문장이었다: 끝나면 그 Apply 전체를 되돌려야 한다
     undo_apply_later: bool,
+    /// 앞선 문장이 실패하면서 DB 가 커밋하지 않은 변경을 롤백했다: 새로 바꾼 것 없이 커밋하면 성공이라고 하지 않는다
+    lost: bool,
     /// 상태를 알 수 없던 이전 세션을 닫고 새로 연 세션인지 (다음 응답에서 한 번 알린다)
     reset_notice: bool,
 }
@@ -133,6 +136,78 @@ impl TxSession {
         }
     }
 
+    /// DB 에 열린 트랜잭션이 있는지 묻는다. 묻는 도중 요청이 끊기거나 답이 없으면 연결을 다시 쓰지 않는다
+    async fn transaction_open(&mut self, ask: bool) -> Option<bool> {
+        let working = std::mem::replace(&mut self.in_flight, true);
+        let open = tokio::time::timeout(STATE_WAIT, self.conn.transaction_open(ask)).await;
+        self.in_flight = working;
+        open.unwrap_or_else(|_| {
+            self.broken = true;
+            None
+        })
+    }
+
+    /// 문장을 실행하기 전에: 커밋하지 않은 변경이 있는 트랜잭션이 정말 열려 있는지 (문장이 실패하면 잃을 것이 있는지)
+    async fn has_changes(&mut self) -> bool {
+        self.pending && self.transaction_open(false).await == Some(true)
+    }
+
+    /// 실행한 뒤 대기 중인 변경 여부를 DB 의 실제 상태에 맞춘다. `had` 는 실행하기 전의 `has_changes` 다.
+    /// 문장이 실패하면서 트랜잭션이 사라졌으면 앞선 변경이 어떻게 됐는지 오류에 덧붙인다
+    async fn settle_transaction<T>(&mut self, had: bool, sql: &str, result: Result<T, DbError>) -> Result<T, DbError> {
+        if self.broken || self.abandoned {
+            return result;
+        }
+        let e = match result {
+            Ok(v) => {
+                if mentions_transaction_end(sql) {
+                    self.lost = false;
+                }
+                // SQL Server: 겹친 트랜잭션의 COMMIT 과 저장점으로 돌아가는 ROLLBACK 은 트랜잭션을 끝내지 않는다
+                if self.kind == DatabaseKind::Mssql && ends_transaction_sql(sql) {
+                    self.pending = self.transaction_open(true).await == Some(true);
+                }
+                return Ok(v);
+            }
+            Err(e) => e,
+        };
+        match self.transaction_open(true).await {
+            Some(true) => {
+                // 실패한 COMMIT, ROLLBACK (SQLite 의 database is locked 등): 변경은 그대로 남아 있다
+                self.pending |= had;
+                return Err(e);
+            }
+            Some(false) => self.pending = false,
+            None => return Err(e),
+        }
+        let note = match fate_of_ended_transaction(self.kind, sql) {
+            _ if !had => return Err(e),
+            TransactionFate::Committed => return Err(e),
+            TransactionFate::RolledBack => ALL_ROLLED_BACK,
+            TransactionFate::Unsure => TRANSACTION_ENDED,
+        };
+        self.lost = true;
+        Err(DbError::TransactionLost(Box::new(e), note))
+    }
+
+    /// 커밋하기 전에: 앞선 변경이 이미 롤백됐고 그 뒤로 커밋할 것이 없으면 오류를 돌려준다
+    async fn check_lost(&mut self) -> Result<(), DbError> {
+        if std::mem::take(&mut self.lost) && (!self.pending || self.transaction_open(true).await == Some(false)) {
+            self.pending = false;
+            return Err(DbError::RolledBack(LOST_BEFORE.into()));
+        }
+        Ok(())
+    }
+
+    /// 실행을 시작하기 전에 확인할 것. 잃을 변경이 있는지 돌려준다
+    async fn prepare_run(&mut self, target: &QueryTarget) -> Result<bool, DbError> {
+        self.settle_abandoned().await?;
+        if self.lost && is_commit_sql(&target.sql) {
+            self.check_lost().await?;
+        }
+        Ok(self.has_changes().await)
+    }
+
     async fn run_pre(&mut self, target: &QueryTarget, cancel: &CancellationToken) -> Result<(), DbError> {
         for stmt in &target.pre {
             self.conn.execute_statement(stmt, &[], cancel.clone()).await?;
@@ -146,7 +221,7 @@ impl TxSession {
 
     /// 전체 결과를 한 번에 가져온다
     pub async fn execute(&mut self, target: &QueryTarget, cancel: CancellationToken) -> Result<QueryResult, DbError> {
-        self.settle_abandoned().await?;
+        let had = self.prepare_run(target).await?;
         let start = Instant::now();
         let handle = self.begin_work();
         let run = run_cancellable(handle, &cancel, async {
@@ -160,6 +235,7 @@ impl TxSession {
         self.end_work(run.clean);
         self.track(&Self::sqls(target));
         let result = self.cancel_result(&cancel, run.result);
+        let result = self.settle_transaction(had, &target.sql, result).await;
         let connect = self.connect_time.take().unwrap_or_default();
         result.map(|mut r| {
             r.connect_time_ms = connect.as_millis() as u64;
@@ -175,7 +251,7 @@ impl TxSession {
         fetch_size: usize,
         cancel: CancellationToken,
     ) -> Result<(QueryResult, Option<Box<dyn RowCursor>>), DbError> {
-        self.settle_abandoned().await?;
+        let had = self.prepare_run(target).await?;
         let start = Instant::now();
         let handle = self.begin_work();
         let kind = self.kind;
@@ -202,6 +278,7 @@ impl TxSession {
         self.end_work(run.clean);
         self.track(&Self::sqls(target));
         let opened = self.cancel_result(&cancel, run.result);
+        let opened = self.settle_transaction(had, &target.sql, opened).await;
         let connect = self.connect_time.take().unwrap_or_default();
         let (cursor, mut result, db_time) = opened?;
         result.db_time_ms = db_time.as_millis() as u64;
@@ -212,6 +289,7 @@ impl TxSession {
 
     pub async fn commit(&mut self) -> Result<(), DbError> {
         self.settle_abandoned().await?;
+        self.check_lost().await?;
         self.in_flight = true;
         let r = self.conn.commit().await;
         self.in_flight = false;
@@ -228,7 +306,7 @@ impl TxSession {
         let r = self.conn.rollback().await;
         self.in_flight = false;
         r?;
-        self.pending = false;
+        (self.pending, self.lost) = (false, false);
         Ok(())
     }
 
@@ -306,10 +384,12 @@ impl TxSession {
         if let Err(e) = self.settle_abandoned().await {
             return ApplyOutcome { statements: done, error: Some(e.to_string()) };
         }
+        let had = self.has_changes().await;
         let savepoint = match self.set_savepoint().await {
             Ok(s) => s,
             Err(e) => return ApplyOutcome { statements: done, error: Some(e.to_string()) },
         };
+        let opened = self.transaction_open(false).await == Some(true);
         let mut failure = None;
         for (i, (sql, params)) in stmts.into_iter().enumerate() {
             if cancel.is_cancelled() {
@@ -371,6 +451,12 @@ impl TxSession {
                 error: Some(format!("{msg} The session connection was closed; all uncommitted changes in this console were rolled back.")),
             };
         }
+        // DB 가 트랜잭션 전체를 롤백했으면 되돌릴 세이브포인트도 없다
+        if opened && self.transaction_open(true).await == Some(false) {
+            (self.pending, self.lost) = (false, had);
+            let note = if had { ALL_ROLLED_BACK } else { "Rolled back." };
+            return ApplyOutcome { statements: done, error: Some(format!("{msg} {note}")) };
+        }
         let error = match self.undo_apply(savepoint).await {
             Ok(()) if savepoint => format!("{msg} This apply was rolled back; earlier changes in the transaction are kept."),
             Ok(()) => {
@@ -389,6 +475,14 @@ impl TxSession {
 /// 취소한 문장이 서버에서 끝나지 않은 세션의 안내
 const STILL_WAITING: &str = "The server has not stopped the cancelled statement yet (it is probably waiting for another session's lock). \
     It will be undone when it ends, and your earlier uncommitted changes are kept. Commit again after that, or roll back now to discard everything";
+
+/// 트랜잭션 상태를 물을 때 답을 기다리는 시간
+const STATE_WAIT: Duration = Duration::from_secs(10);
+
+// 아래 세 문장은 화면이 그대로 찾아 번역한다 (frontend/src/utils/serverNotes.ts)
+const ALL_ROLLED_BACK: &str = "The database rolled back the whole transaction: all uncommitted changes, including earlier ones, were discarded";
+const TRANSACTION_ENDED: &str = "The database ended the transaction while running this statement: changes it had not committed by then were discarded. Check the data";
+const LOST_BEFORE: &str = "the database had already rolled back the transaction when an earlier statement failed or was cancelled";
 
 const APPLY_SAVEPOINT: &str = "dbtool_apply";
 
@@ -482,6 +576,7 @@ impl TxSessions {
             broken: false,
             abandoned: false,
             undo_apply_later: false,
+            lost: false,
             reset_notice: reset,
         }));
         // 동시에 같은 세션을 연 쪽이 있으면 먼저 들어간 것을 쓴다 (이쪽 연결은 닫힌다)
