@@ -22,7 +22,7 @@ use std::ops::ControlFlow;
 
 use db_core::DatabaseKind;
 
-use crate::oracle_syntax;
+use crate::{mssql_syntax, oracle_syntax};
 
 /// 테이블명(소문자) → 컬럼명 목록(소문자)
 pub type Schema = HashMap<String, HashSet<String>>;
@@ -129,12 +129,18 @@ pub fn validate_full(sql: &str, kind: DatabaseKind, schema: Option<&Schema>, nam
 fn parse_and_check(sql: &str, dialect: &dyn Dialect, kind: DatabaseKind, schema: Option<&Schema>, names: Option<&Names>, checks: Checks) -> Vec<Marker> {
     // Oracle 고유 문법은 토큰을 파서가 받는 모양으로 바꿔 읽는다
     let mut oracle_words = HashSet::new();
+    let mut outputs = Vec::new();
     let parsed = if kind == DatabaseKind::Oracle {
         Tokenizer::new(dialect, sql).tokenize_with_location().map_err(ParserError::from).and_then(|tokens| {
             let r = oracle_syntax::rewrite(tokens);
             oracle_words = r.words;
             let dialect = if r.versioned { &oracle_syntax::OracleVersioned } else { dialect };
             Parser::new(dialect).with_tokens_with_locations(r.tokens).parse_statements()
+        })
+    } else if kind == DatabaseKind::Mssql {
+        mssql_syntax::parse(sql, dialect).map(|(statements, found)| {
+            outputs = found;
+            statements
         })
     } else if kind == DatabaseKind::Sqlite {
         Tokenizer::new(dialect, sql).tokenize_with_location().map_err(ParserError::from).and_then(|mut tokens| {
@@ -154,7 +160,7 @@ fn parse_and_check(sql: &str, dialect: &dyn Dialect, kind: DatabaseKind, schema:
                 }
             }
             let mut markers = match schema {
-                Some(schema) => check_schema(&statements, schema, names.unwrap_or(&Names::default()), kind),
+                Some(schema) => check_schema(&statements, &outputs, schema, names.unwrap_or(&Names::default()), kind),
                 None => vec![],
             };
             if checks.nolock && kind == DatabaseKind::Mssql {
@@ -559,6 +565,8 @@ const NOLOCK_HINTS: &[&str] = &["nolock", "readuncommitted"];
 /// CTE 이름, 테이블 변수(@t), 임시 테이블(#t), 파생 테이블·테이블 함수는 건너뛴다. INSERT/UPDATE/DELETE 의 대상은 보지 않는다.
 #[derive(Default)]
 struct NolockCheck {
+    /// `WITH ... DELETE / MERGE` 의 바깥 깊이: 대상과 FROM 은 SELECT 가 아니다
+    outer: Vec<usize>,
     /// 지금 SELECT(쿼리) 안인지 (중첩 깊이)
     depth: usize,
     ctes: HashSet<String>,
@@ -567,6 +575,20 @@ struct NolockCheck {
 
 impl Visitor for NolockCheck {
     type Break = ();
+
+    fn pre_visit_statement(&mut self, stmt: &Statement) -> ControlFlow<()> {
+        if matches!(stmt, Statement::Delete(_) | Statement::Merge { .. }) {
+            self.outer.push(std::mem::take(&mut self.depth));
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn post_visit_statement(&mut self, stmt: &Statement) -> ControlFlow<()> {
+        if matches!(stmt, Statement::Delete(_) | Statement::Merge { .. }) {
+            self.depth = self.outer.pop().unwrap_or(0);
+        }
+        ControlFlow::Continue(())
+    }
 
     fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
         self.depth += 1;
@@ -847,7 +869,7 @@ fn last_word_range(sql: &str) -> (u64, u64, u64) {
     (1, 2, 1)
 }
 
-fn parse_location(msg: &str) -> Option<(u64, u64)> {
+pub(crate) fn parse_location(msg: &str) -> Option<(u64, u64)> {
     let re = regex::Regex::new(r"Line: (\d+), Column: (\d+)").ok()?;
     let caps = re.captures(msg)?;
     Some((caps[1].parse().ok()?, caps[2].parse().ok()?))
@@ -1088,6 +1110,8 @@ struct Frame {
     /// INSERT 의 `ON CONFLICT DO UPDATE` / `ON DUPLICATE KEY UPDATE` / `RETURNING` 의 범위.
     /// 한정자를 붙인 이름만 검사한다
     insert_clause: bool,
+    /// SQL Server `OUTPUT` 절의 범위. 컬럼에는 한정자가 꼭 있어야 한다
+    output: bool,
 }
 
 struct Collector {
@@ -1147,6 +1171,22 @@ struct Collector {
     insert_source: Option<(Pos, usize)>,
     /// MySQL `VALUES (...) AS new(a, b)`: 행 별칭과 그 컬럼들
     row_alias: Option<(String, HashSet<String>)>,
+    /// SQL Server: `UPDATE a SET ... FROM t a` 의 대상 a 위치. 테이블이 아니라 FROM 의 별칭이다
+    alias_targets: HashSet<Pos>,
+    /// SQL Server: OUTPUT 절이 볼 INSERT / UPDATE / DELETE / MERGE
+    dml: Option<Dml>,
+}
+
+/// SQL Server 의 DML 과 그 대상
+struct Dml {
+    /// FROM 범위를 가진 쿼리
+    frame: usize,
+    /// 문장이 대상을 부르는 이름
+    target: String,
+    /// 대상 테이블. 인라인 뷰나 CTE 면 None (컬럼을 모름)
+    table: Option<String>,
+    inserted: bool,
+    deleted: bool,
 }
 
 #[derive(Default)]
@@ -1242,6 +1282,8 @@ impl Default for Collector {
             select_joins: Vec::new(),
             insert_source: None,
             row_alias: None,
+            alias_targets: HashSet::new(),
+            dml: None,
         }
     }
 }
@@ -1312,6 +1354,81 @@ impl Collector {
                 _ => None,
             }));
         }
+    }
+
+    /// SQL Server DML 의 대상을 찾는다. UPDATE 와 DELETE 는 대상 이름을 먼저 FROM 의 별칭에서 찾는다
+    fn register_dml(&mut self, stmt: &Statement) {
+        use sqlparser::ast::{FromTable, UpdateTableFromKind};
+        // (이름, 부르는 이름이 따로 있으면 그것, FROM, inserted, deleted)
+        let (factor, name, alias, from, inserted, deleted) = match stmt {
+            Statement::Insert(Insert { table: TableObject::TableName(name), .. }) => (None, name, None, &[][..], true, false),
+            Statement::Update { table, from, .. } => {
+                let TableFactor::Table { name, alias, .. } = &table.relation else { return };
+                let from = match from {
+                    Some(UpdateTableFromKind::BeforeSet(f) | UpdateTableFromKind::AfterSet(f)) => f.as_slice(),
+                    None => &[],
+                };
+                (Some(&table.relation), name, alias.as_ref(), from, true, true)
+            }
+            Statement::Delete(delete) => {
+                let (FromTable::WithFromKeyword(from) | FromTable::WithoutKeyword(from)) = &delete.from;
+                match (delete.tables.first(), from.first().map(|t| &t.relation)) {
+                    (Some(name), _) => (None, name, None, from.as_slice(), false, true),
+                    (None, Some(f @ TableFactor::Table { name, alias, .. })) => (Some(f), name, alias.as_ref(), &[][..], false, true),
+                    _ => return,
+                }
+            }
+            Statement::Merge { table: f @ TableFactor::Table { name, alias, .. }, .. } => (Some(f), name, alias.as_ref(), &[][..], true, true),
+            _ => return,
+        };
+        let Some(id) = last_ident(name) else { return };
+        // `UPDATE TOP (1) t SET ...` 를 파서는 별칭이 t 인 함수 TOP 으로 읽는다
+        let top = alias.filter(|_| id.value.eq_ignore_ascii_case("top") && matches!(factor, Some(TableFactor::Table { args: Some(_), .. })));
+        let id = top.map_or(id, |a| &a.name);
+        let written = id.value.to_lowercase();
+        let hit = (name.0.len() == 1 && (alias.is_none() || top.is_some()))
+            .then(|| from.iter().find_map(|t| find_factor(t, &written)))
+            .flatten();
+        let table = match hit {
+            Some(TableFactor::Table { name, args: None, .. }) => last_ident(name).map(|t| (t.value.to_lowercase(), name.0.len() == 1)),
+            Some(_) => None,
+            None => Some((written.clone(), name.0.len() == 1)),
+        };
+        if matches!(hit, Some(TableFactor::Table { alias: Some(_), .. })) || matches!(hit, Some(f) if !matches!(f, TableFactor::Table { .. })) {
+            self.alias_targets.insert(span_key(id));
+        }
+        // `DELETE x FROM t a` 의 x 는 파서가 관계로 방문하지 않는다
+        if hit.is_none() && matches!(stmt, Statement::Delete(d) if !d.tables.is_empty()) && !written.starts_with(['@', '#']) {
+            self.tables.push(name.clone());
+        }
+        self.dml = Some(Dml {
+            frame: self.current(None),
+            target: top.or(alias).map_or(written, |a| a.name.value.to_lowercase()),
+            table: table.filter(|(t, bare)| !(*bare && self.ctes.contains(t))).map(|(t, _)| t),
+            inserted,
+            deleted,
+        });
+    }
+
+    /// SQL Server OUTPUT 절을 방문한다. 보이는 이름은 `inserted`, `deleted` 와 대상이 아닌 FROM (MERGE 는 USING) 의 테이블이다.
+    /// SQL Server 2025 에서 확인: 대상 자신의 이름·별칭과 한정자 없는 컬럼은 쓸 수 없고, INSERT 에는 deleted, DELETE 에는 inserted 가 없다
+    fn visit_output(&mut self, output: &mssql_syntax::Output) {
+        let Some(dml) = self.dml.take() else { return };
+        let from = &self.frames[dml.frame];
+        let mut scope: Vec<_> = from.scope.iter().filter(|(name, _)| *name != dml.target).cloned().collect();
+        for (name, _) in [("inserted", dml.inserted), ("deleted", dml.deleted)].iter().filter(|(_, visible)| *visible) {
+            scope.insert(0, (name.to_string(), dml.table.clone()));
+        }
+        let opaque = from.opaque;
+        self.frames.push(Frame { scope, opaque, output: true, ..Frame::default() });
+        self.stack.push(self.frames.len() - 1);
+        for item in &output.items {
+            let _ = item.visit(self);
+        }
+        self.stack.pop();
+        // 테이블 변수와 임시 테이블은 스키마 캐시에 없다
+        self.tables.extend(output.into.iter().filter(|n| last_ident(n).is_some_and(|i| !i.value.starts_with(['@', '#']))).cloned());
+        self.dml = Some(dml);
     }
 
     /// INSERT 의 갱신 절과 RETURNING 에서 쓸 수 있는 이름의 범위를 만든다. INSERT 의 다른 부분에서는 보이지 않는다.
@@ -1432,6 +1549,9 @@ impl Visitor for Collector {
         if let (Statement::Insert(insert), Some(kind)) = (stmt, self.kind) {
             self.register_insert(insert, kind);
         }
+        if self.kind == Some(DatabaseKind::Mssql) {
+            self.register_dml(stmt);
+        }
         ControlFlow::Continue(())
     }
 
@@ -1522,7 +1642,7 @@ impl Visitor for Collector {
                         if MSSQL_TABLE_HINTS.contains(&id.value.to_lowercase().as_str()))
                 };
                 let function = args.as_ref().is_some_and(|a| a.args.is_empty() || !a.args.iter().all(is_hint));
-                if let Some(id) = last_ident(name) {
+                if let Some(id) = last_ident(name).filter(|id| !self.alias_targets.contains(&span_key(id))) {
                     let pos = Some(span_key(id));
                     let table = id.value.to_lowercase();
                     // `FROM emp@remote`: 별칭이 없으면 emp 로 부른다
@@ -1574,7 +1694,9 @@ impl Visitor for Collector {
     }
 
     fn pre_visit_relation(&mut self, name: &ObjectName) -> ControlFlow<()> {
-        self.tables.push(name.clone());
+        if !last_ident(name).is_some_and(|id| self.alias_targets.contains(&span_key(id))) {
+            self.tables.push(name.clone());
+        }
         ControlFlow::Continue(())
     }
 
@@ -1656,6 +1778,18 @@ fn twj_aliases(twj: &sqlparser::ast::TableWithJoins, out: &mut HashSet<String>) 
     for j in &twj.joins {
         factor_aliases(&j.relation, out);
     }
+}
+
+/// FROM 항목에서 그 이름으로 부르는 테이블이나 인라인 뷰
+fn find_factor<'a>(twj: &'a sqlparser::ast::TableWithJoins, name: &str) -> Option<&'a TableFactor> {
+    std::iter::once(&twj.relation).chain(twj.joins.iter().map(|j| &j.relation)).find_map(|tf| match tf {
+        TableFactor::NestedJoin { table_with_joins, alias: None } => find_factor(table_with_joins, name),
+        _ => {
+            let mut names = HashSet::new();
+            factor_aliases(tf, &mut names);
+            names.contains(name).then_some(tf)
+        }
+    })
 }
 
 /// ON 절은 그 JOIN 의 양쪽(지금까지 JOIN 한 테이블과 오른쪽 테이블)만 본다.
@@ -1938,18 +2072,30 @@ const ORACLE_PSEUDO_COLUMNS: &[&str] = &["ora_rowscn", "object_value"];
 /// PostgreSQL: 모든 테이블에 있는 시스템 컬럼
 const PG_SYSTEM_COLUMNS: &[&str] = &["ctid", "xmin", "xmax", "cmin", "cmax", "tableoid"];
 
-fn check_schema(statements: &[Statement], schema: &Schema, names: &Names, kind: DatabaseKind) -> Vec<Marker> {
+/// SQL Server: `OUTPUT` 에서 컬럼 이름이 아니어도 쓸 수 있는 단어 (괄호 없는 함수)
+const MSSQL_OUTPUT_FUNCTIONS: &[&str] = &["user", "system_user", "current_timezone"];
+
+fn check_schema(statements: &[Statement], outputs: &[(usize, mssql_syntax::Output)], schema: &Schema, names: &Names, kind: DatabaseKind) -> Vec<Marker> {
     let mut markers = Vec::new();
 
-    for stmt in statements {
+    for (n, stmt) in statements.iter().enumerate() {
+        let outputs = || outputs.iter().filter(move |(at, _)| *at == n).map(|(_, o)| o);
+        // SQL Server 의 MERGE 는 OUTPUT 절만 검사한다
+        let output_only = kind == DatabaseKind::Mssql && matches!(stmt, Statement::Merge { .. }) && outputs().next().is_some();
         // DDL 은 새 테이블/컬럼을 만들 수 있으므로 검증 대상에서 제외
         let dml = matches!(stmt, Statement::Query(_) | Statement::Insert(_) | Statement::Update { .. } | Statement::Delete(_));
-        if !(dml || (kind == DatabaseKind::Oracle && matches!(stmt, Statement::Merge { .. }))) {
+        if !(dml || output_only || (kind == DatabaseKind::Oracle && matches!(stmt, Statement::Merge { .. }))) {
             continue;
         }
 
         let mut c = Collector { kind: Some(kind), dateparts: dateparts_for(kind), ..Collector::default() };
         let _ = stmt.visit(&mut c);
+        if output_only {
+            c.tables.clear();
+            c.idents.clear();
+            c.hidden_on_refs.clear();
+        }
+        outputs().for_each(|o| c.visit_output(o));
 
         // 1) 존재하지 않는 테이블
         for name in &c.tables {
@@ -2034,6 +2180,13 @@ fn check_schema(statements: &[Statement], schema: &Schema, names: &Names, kind: 
 
             if ids.len() == 1 {
                 if c.frames[*frame].insert_clause {
+                    continue;
+                }
+                // OUTPUT 의 컬럼에는 한정자가 꼭 있어야 한다 (Msg 207). 한정자가 없는 것은 변수와 함수뿐이다
+                if c.frames[*frame].output {
+                    if !lname.starts_with('@') && !MSSQL_OUTPUT_FUNCTIONS.contains(&lname.as_str()) {
+                        markers.extend(marker_for(last, format!("Unknown column '{}'", last.value)));
+                    }
                     continue;
                 }
                 if unresolved || known_scope.is_empty() {
@@ -2286,6 +2439,119 @@ mod tests {
             "INSERT INTO users (id) SELECT s.id FROM users s ON DUPLICATE KEY UPDATE name = s.nope",
         ] {
             assert_eq!(marks(sql, Mysql).len(), 1, "{sql}");
+        }
+    }
+
+    fn mssql_marks(sql: &str) -> Vec<String> {
+        let mut s = schema();
+        s.insert("log".into(), ["id", "output"].iter().map(|c| c.to_string()).collect());
+        validate(sql, DatabaseKind::Mssql, Some(&s)).into_iter().map(|m| format!("{}:{} {}", m.line, m.start_col, m.message)).collect()
+    }
+
+    #[test]
+    fn mssql_targets_named_by_a_from_alias() {
+        for sql in [
+            "UPDATE a SET a.name = 'x' FROM users a WHERE a.id = 1",
+            "UPDATE [a] SET name = l.id FROM log l INNER JOIN users AS A WITH (ROWLOCK) ON l.id = a.id",
+            "UPDATE a SET name = 'x' FROM log l JOIN (users a LEFT JOIN log m ON m.id = a.id) ON l.id = a.id",
+            "UPDATE a SET a.n = 1 FROM (SELECT id, name AS n FROM users) a WHERE a.id = 1",
+            "WITH c AS (SELECT id FROM users) UPDATE x SET id = 1 FROM c x JOIN log l ON l.id = x.id",
+            "UPDATE TOP (5) a SET name = 'x' FROM users a",
+            "DELETE a FROM users a WHERE a.id = 1",
+            "DELETE FROM a FROM users a JOIN log l ON l.id = a.id",
+            "DELETE FROM a WITH (ROWLOCK) FROM users a",
+            "DELETE users WHERE id = 1",
+            "DELETE users",
+            "DELETE TOP (10) FROM users WHERE id = 1",
+            "DELETE TOP (@n) PERCENT users",
+            "WITH c AS (SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS n FROM users) DELETE FROM c WHERE n > 1",
+            "WITH c AS (SELECT id FROM users) DELETE a FROM users a JOIN c ON c.id = a.id",
+            "WITH c AS (SELECT id FROM users) MERGE users t USING c s ON t.id = s.id WHEN MATCHED THEN DELETE;",
+        ] {
+            assert_eq!(mssql_marks(sql), Vec::<String>::new(), "{sql}");
+        }
+        for (sql, expected) in [
+            ("UPDATE a SET name = 'x' FROM users b", "1:8 Unknown table 'a'"),
+            ("UPDATE a SET name = 'x'", "1:8 Unknown table 'a'"),
+            ("UPDATE dbo.a SET name = 'x' FROM users a", "1:12 Unknown table 'a'"),
+            ("UPDATE a SET name = 'x' FROM nope a", "1:30 Unknown table 'nope'"),
+            ("UPDATE a SET name = a.nope FROM users a", "1:23 Unknown column 'nope' in table 'users'"),
+            ("DELETE FROM a FROM users a WHERE a.nope = 1", "1:36 Unknown column 'nope' in table 'users'"),
+            ("DELETE FROM a FROM users b", "1:13 Unknown table 'a'"),
+            ("DELETE nope WHERE id = 1", "1:8 Unknown table 'nope'"),
+            ("DELETE users WHERE nope = 1", "1:20 Unknown column 'nope'"),
+            ("WITH c AS (SELECT nope FROM users) DELETE FROM c", "1:19 Unknown column 'nope'"),
+            // 다른 구문 오류는 같은 자리에
+            ("DELETE a FROM users a WHERE a.id = = 1", "1:36 Expected: an expression, found: ="),
+            ("WITH c AS (SELECT id FROM users) DELETE FROM c WHERE (id = 1", "1:60 Expected: ), found: EOF"),
+        ] {
+            assert_eq!(mssql_marks(sql), [expected], "{sql}");
+        }
+        assert_eq!(mssql_marks("DELETE FRM users WHERE id = 1").len(), 1);
+        // 다른 DB 는 이 문법을 받지 않는다
+        for kind in [DatabaseKind::Postgres, DatabaseKind::Mysql, DatabaseKind::Sqlite] {
+            assert_eq!(marks("UPDATE a SET name = 'x' FROM users a", kind).len(), 1, "{kind:?}");
+            assert_eq!(marks("UPDATE users SET name = 'x' OUTPUT inserted.id", kind).len(), 1, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn mssql_output_clause() {
+        for sql in [
+            "INSERT INTO users (id) OUTPUT inserted.id, inserted.name AS n VALUES (1)",
+            "INSERT users OUTPUT inserted.* DEFAULT VALUES",
+            "INSERT INTO users (id) OUTPUT inserted.id INTO @t SELECT id FROM log",
+            "INSERT INTO users (id) OUTPUT inserted.id INTO log (id) VALUES (1), (2)",
+            "INSERT INTO users (id) OUTPUT inserted.id INTO @t (SELECT id FROM log)",
+            "UPDATE users SET name = 'x' OUTPUT deleted.name, INSERTED.name, [inserted].[id] + 1, 'k', GETDATE(), @v, SYSTEM_USER WHERE id = 1",
+            "UPDATE a SET name = 'x' OUTPUT l.id, inserted.id INTO #t FROM users a JOIN log l ON l.id = a.id",
+            "UPDATE users SET name = 'x' OUTPUT inserted.id INTO log (id) OUTPUT deleted.id WHERE id = 1",
+            "UPDATE TOP (1) users SET name = 'x' OUTPUT inserted.id",
+            "DELETE FROM users OUTPUT deleted.id WHERE id = 1",
+            "DELETE users OUTPUT deleted.id",
+            "DELETE TOP (1) FROM users WITH (ROWLOCK, READPAST) OUTPUT deleted.* INTO @t",
+            "DELETE FROM a OUTPUT deleted.id, l.id FROM users a JOIN log l ON l.id = a.id WHERE a.id = 1",
+            "WITH c AS (SELECT id AS x FROM users) UPDATE c SET x = 1 OUTPUT inserted.x",
+            "WITH c AS (SELECT id AS x FROM users) DELETE FROM c OUTPUT deleted.x WHERE x > 1",
+            "MERGE INTO users AS t USING log AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET name = 'x' WHEN NOT MATCHED THEN INSERT (id) VALUES (s.id) OUTPUT $action, inserted.id, deleted.name, s.id;",
+            "MERGE users t USING log s ON t.id = s.id WHEN MATCHED THEN DELETE OUTPUT deleted.id INTO @t (id);",
+            "UPDATE users SET name = 'x' OUTPUT inserted.id; DELETE users OUTPUT deleted.id; SELECT id FROM users",
+            // 이름이 output 인 컬럼, 테이블 별칭, 컬럼 별칭
+            "SELECT output, l.output o FROM log l WHERE output = 1 ORDER BY output",
+            "UPDATE log SET output = output OUTPUT inserted.output WHERE output = 1",
+            "UPDATE log SET output = CASE WHEN id = 1 THEN output END WHERE id = 1 AND output IS NULL",
+            "INSERT INTO log (output) OUTPUT inserted.output VALUES (1)",
+            "UPDATE output SET id = 1 FROM log output",
+            "DELETE output FROM log output WHERE output.id = 1",
+            "SELECT id output FROM log",
+        ] {
+            assert_eq!(mssql_marks(sql), Vec::<String>::new(), "{sql}");
+        }
+        for (sql, expected) in [
+            ("INSERT INTO users (id) OUTPUT inserted.nope VALUES (1)", "1:40 Unknown column 'nope' in table 'users'"),
+            ("INSERT INTO users (id) OUTPUT deleted.id VALUES (1)", "1:31 Unknown table or alias 'deleted'"),
+            ("DELETE users OUTPUT inserted.id", "1:21 Unknown table or alias 'inserted'"),
+            ("UPDATE a SET name = 'x'\nOUTPUT inserted.id,\n  deleted.nope FROM users a", "3:11 Unknown column 'nope' in table 'users'"),
+            ("UPDATE a SET name = 'x' OUTPUT a.id FROM users a", "1:32 Unknown table or alias 'a'"),
+            ("UPDATE users SET name = 'x' OUTPUT name", "1:36 Unknown column 'name'"),
+            ("UPDATE a SET name = 'x' OUTPUT l.nope FROM users a JOIN log l ON l.id = a.id", "1:34 Unknown column 'nope' in table 'log'"),
+            ("UPDATE users SET name = 'x' OUTPUT inserted.id INTO nope", "1:53 Unknown table 'nope'"),
+            ("MERGE users t USING log s ON t.id = s.id WHEN MATCHED THEN DELETE OUTPUT deleted.nope;", "1:82 Unknown column 'nope' in table 'users'"),
+            ("UPDATE users SET name = inserted.name OUTPUT inserted.id", "1:25 Unknown table or alias 'inserted'"),
+            ("SELECT inserted.id FROM users", "1:8 Unknown table or alias 'inserted'"),
+            ("SELECT id FROM users; UPDATE users SET name = 'x' OUTPUT inserted.nope; SELECT id FROM users", "1:67 Unknown column 'nope' in table 'users'"),
+            // 구문 오류는 있는 자리에
+            ("UPDATE users SET name = 'x' OUTPUT inserted.id WHERE id = = 1", "1:59 Expected: an expression, found: ="),
+            ("UPDATE users SET name = = 'x' OUTPUT inserted.id,", "1:25 Expected: an expression, found: ="),
+            ("UPDATE users SET name = 'x' OUTPUT inserted.id nope zz WHERE id = 1", "1:53 Expected: end of statement, found: zz"),
+            ("UPDATE users SET name = 'x' WHERE id = 1 OUTPUT inserted.id", "1:42 Expected: end of statement, found: OUTPUT"),
+            ("UPDATE users SET name = 'x' OUTPUT WHERE id = 1", "1:29 Expected: end of statement, found: OUTPUT"),
+            ("UPDATE users SET name = 'x' OUTPUT (SELECT 1) WHERE id = 1", "1:37 Subqueries are not allowed in the OUTPUT clause"),
+            ("UPDATE users SET name = 'x' OUTPUT n = inserted.id", "1:38 Expected: AS for a column alias in the OUTPUT clause, found: ="),
+            ("UPDATE users SET name = 'x' OUTPUT inserted.id SELECT 1", "1:48 Expected: end of statement, found: SELECT"),
+            ("SELECT id OUTPUT inserted.id FROM users", "1:18 Expected: end of statement, found: inserted"),
+        ] {
+            assert_eq!(mssql_marks(sql), [expected], "{sql}");
         }
     }
 
