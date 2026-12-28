@@ -57,11 +57,33 @@ fn supported_syntax_passes() {
 }
 
 #[test]
+fn rare_statements_are_skipped_alone() {
+    for sql in lines(SKIPPED) {
+        assert!(super::prepare(&sql).is_some_and(|t| t.trim().is_empty()), "{sql}");
+        assert_eq!(oracle(&sql), [""; 0], "{sql}");
+        assert_neighbours(&sql);
+    }
+}
+
+#[test]
+fn supported_statements_are_not_skipped() {
+    for sql in lines(SUPPORTED) {
+        assert!(!super::prepare(&sql).is_some_and(|t| t.trim().is_empty()), "{sql}");
+    }
+}
+
+#[test]
 fn errors_inside_and_near_the_syntax_are_reported() {
     let mut list = ERRORS.lines().filter(|l| !l.is_empty());
     while let (Some(sql), Some(expected)) = (list.next(), list.next()) {
         assert_eq!(oracle(sql).join(" || "), expected.trim(), "{sql}");
     }
+}
+
+#[test]
+fn a_syntax_error_next_to_a_rare_statement_is_reported_in_place() {
+    let doc = "ALTER SESSION SET x = 1;\nSELECT empno FORM emp;\nSELECT * FROM emp MODEL DIMENSION BY (empno) MEASURES (sal) RULES ();";
+    assert_eq!(oracle(doc), ["2:14-18 Unknown keyword 'FORM'. Did you mean FROM?"]);
 }
 
 #[test]
@@ -79,6 +101,7 @@ fn statement_ends_are_the_ones_used_to_run() {
     // `/` 만 있는 줄은 문장 끝이고, 줄 가운데의 나누기와 들여 쓴 `/` 는 아니다
     assert_eq!(oracle("SELECT 1 FROM dual\n/\r\nSELECT nope FROM emp\n/ \n"), ["3:8-12 Unknown column 'nope'"]);
     assert_eq!(oracle("SELECT sal\n / \n 2, nope FROM emp"), ["3:5-9 Unknown column 'nope'"]);
+    assert_eq!(oracle("ALTER SESSION SET a = 1\n/\nSELECT nope FROM emp"), ["3:8-12 Unknown column 'nope'"]);
 }
 
 #[test]
@@ -356,6 +379,71 @@ CREATE OR REPLACE VIEW v AS SELECT deptno, MAX(sal) KEEP (DENSE_RANK LAST ORDER 
 CREATE TABLE t (a INTERVAL DAY(3) TO SECOND(6), b TIMESTAMP(6) WITH LOCAL TIME ZONE, c CHAR(1 BYTE), d NUMBER(*,0), e INTERVAL YEAR TO MONTH)
 SELECT NVL(DBTIMEZONE, SESSIONTIMEZONE) || UID FROM emp
 SELECT * FROM (SELECT empno FROM emp ORDER BY sal) limit WHERE limit.empno > 1
+"##;
+
+/// 그 문장만 검사하지 않는 드문 문법
+const SKIPPED: &str = r##"
+SELECT SUM(sal) FILTER (WHERE sal > 1) FROM emp
+SELECT SUM(sal) OVER (ORDER BY hiredate ROWS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE CURRENT ROW) FROM emp
+SELECT JSON_TRANSFORM(doc, SET '$.a' = 2) FROM emp
+SELECT JSON_TRANSFORM(doc, REMOVE '$.a') FROM emp
+SELECT j.* FROM emp e, JSON_TABLE(e.doc, '$' COLUMNS a NUMBER PATH '$.a', c VARCHAR2(10) PATH '$.c') j
+SELECT j.* FROM emp e, JSON_TABLE(e.doc, '$' COLUMNS (a)) j
+SELECT j.* FROM emp e, JSON_TABLE(e.doc, '$' COLUMNS (b VARCHAR2(100) FORMAT JSON PATH '$.b')) j
+SELECT j.* FROM emp e, JSON_TABLE(e.doc, '$' ERROR ON ERROR COLUMNS (a NUMBER PATH '$.a')) j
+SELECT j.a FROM emp NESTED doc COLUMNS (a NUMBER) j
+SELECT XMLSERIALIZE(CONTENT x AS CLOB) FROM emp
+SELECT XMLSERIALIZE(DOCUMENT x AS CLOB INDENT SIZE = 2) FROM emp
+SELECT XMLPARSE(CONTENT '<a/>') FROM emp
+SELECT XMLPARSE(DOCUMENT '<a/>' WELLFORMED) FROM emp
+SELECT XMLROOT(x, VERSION '1.0', STANDALONE YES) FROM emp
+SELECT XMLPI(NAME "a", 'b') FROM emp
+SELECT XMLQUERY('/a/b' PASSING x RETURNING CONTENT) FROM emp
+SELECT XMLCAST(XMLQUERY('/a/b' PASSING x RETURNING CONTENT) AS VARCHAR2(10)) FROM emp
+SELECT empno FROM emp WHERE XMLEXISTS('/a/b' PASSING x)
+SELECT t.* FROM emp e, XMLTABLE('/a/b' PASSING e.x COLUMNS v VARCHAR2(10) PATH '.') t
+SELECT t.* FROM emp e, XMLTABLE('/a/b' PASSING e.x COLUMNS n FOR ORDINALITY, v VARCHAR2(10) PATH '.' DEFAULT 'z') t
+SELECT * FROM emp e PARTITION BY (e.job) RIGHT OUTER JOIN dept d ON e.deptno = d.deptno
+SELECT * FROM emp e LEFT OUTER JOIN dept d PARTITION BY (d.loc) ON e.deptno = d.deptno
+SELECT * FROM (SELECT job, deptno, sal FROM emp) PIVOT (SUM(sal) FOR deptno IN (10 d10, 20 d20))
+SELECT * FROM (SELECT job, deptno, sal FROM emp) PIVOT (SUM(sal) FOR (deptno, job) IN ((10, 'A') AS a, (20, 'B') AS b))
+SELECT * FROM (SELECT job, deptno, sal FROM emp) PIVOT XML (SUM(sal) FOR deptno IN (ANY))
+SELECT * FROM (SELECT empno, sal, comm FROM emp) UNPIVOT INCLUDE NULLS (v FOR k IN (sal AS 'S', comm AS 'C'))
+SELECT empno, k, v FROM (SELECT empno, sal, comm FROM emp) UNPIVOT (v FOR k IN (sal AS 'S', comm AS 'C'))
+SELECT * FROM (SELECT empno, sal, comm, deptno, mgr FROM emp) UNPIVOT ((a, b) FOR k IN ((sal, comm) AS 'X', (deptno, mgr) AS 'Y'))
+SELECT * FROM (SELECT deptno, empno, sal FROM emp) MODEL PARTITION BY (deptno) DIMENSION BY (empno) MEASURES (sal s) RULES (s[999] = 1)
+SELECT deptno, n, s FROM emp MODEL PARTITION BY (deptno) DIMENSION BY (ROW_NUMBER() OVER (PARTITION BY deptno ORDER BY empno) n) MEASURES (sal s) RULES UPSERT (s[ANY] = s[CV()] * 2)
+WITH FUNCTION f(p NUMBER) RETURN NUMBER IS BEGIN RETURN p; END; SELECT f(1) FROM dual
+SELECT VERSIONS_STARTTIME, VERSIONS_ENDTIME, VERSIONS_XID, VERSIONS_OPERATION, empno FROM emp VERSIONS BETWEEN TIMESTAMP MINVALUE AND MAXVALUE
+SELECT versions_startscn, versions_endscn, sal FROM emp VERSIONS BETWEEN SCN MINVALUE AND MAXVALUE WHERE empno = 1
+SELECT * FROM emp VERSIONS BETWEEN TIMESTAMP SYSTIMESTAMP - INTERVAL '1' HOUR AND SYSTIMESTAMP
+SELECT * FROM emp VERSIONS PERIOD FOR valid_time BETWEEN DATE '2024-01-01' AND DATE '2024-02-01'
+INSERT INTO (SELECT deptno, dname FROM dept) VALUES (1, 'A')
+ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY-MM-DD'
+ALTER SESSION SET CURRENT_SCHEMA = scott
+LOCK TABLE emp IN EXCLUSIVE MODE
+CREATE TABLE t (id NUMBER) TABLESPACE users
+CREATE TABLE t (id NUMBER, d DATE) PARTITION BY RANGE (d) (PARTITION p1 VALUES LESS THAN (MAXVALUE))
+ALTER TABLE emp ADD (c1 NUMBER, c2 VARCHAR2(10))
+ALTER TABLE emp MODIFY (ename VARCHAR2(20))
+ALTER INDEX ix REBUILD
+CREATE UNIQUE INDEX ix ON emp (UPPER(ename)) TABLESPACE users ONLINE
+CREATE OR REPLACE FORCE VIEW v AS SELECT * FROM emp WITH READ ONLY
+CREATE SYNONYM s FOR scott.emp
+CREATE OR REPLACE PUBLIC SYNONYM s FOR scott.emp
+DROP TABLE emp CASCADE CONSTRAINTS
+PURGE RECYCLEBIN
+FLASHBACK TABLE emp TO BEFORE DROP
+CREATE MATERIALIZED VIEW mv REFRESH FAST ON DEMAND AS SELECT * FROM emp
+SELECT CLUSTER_ID(km USING *) FROM emp
+ALTER SYSTEM FLUSH SHARED_POOL
+ALTER TABLE emp TRUNCATE PARTITION p1
+ALTER USER scott IDENTIFIED BY abc
+CREATE USER scott2 IDENTIFIED BY abc
+RENAME emp TO emp2
+GRANT CONNECT, RESOURCE TO scott
+GRANT CREATE SESSION, CREATE TABLE TO scott
+REVOKE resource FROM scott
 "##;
 
 /// 지원하는 문법 안의 없는 이름, 비슷하게 생긴 잘못된 문법, 문법 단어를 이름으로 쓴 것: 쿼리와 결과가 번갈아 나온다

@@ -747,6 +747,14 @@ ORDER BY o.amount DESC;</code></pre>
       <li>Changes: <code>WHERE</code> and <code>DELETE WHERE</code> in <code>MERGE</code>, <code>INSERT ALL</code> and <code>INSERT FIRST</code>, <code>RETURNING … INTO</code>, <code>LOG ERRORS</code>, and <code>SET x = DEFAULT</code>. Unknown tables and columns in <code>MERGE</code> are reported too.</li>
       <li>The statement after <code>EXPLAIN PLAN FOR</code> is checked. A line with only <code>/</code> ends a statement, as it does when you run it.</li>
     </ul> <a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
+  <li id="check-oracle-skip">These Oracle statements are <b>not checked</b>, so errors inside them are not reported. The other statements in the tab are still checked.
+    <ul>
+      <li>Queries: <code>MODEL</code>, <code>PIVOT XML</code>, <code>PIVOT</code> and <code>UNPIVOT</code> over several columns, outer joins with <code>PARTITION BY</code>, <code>VERSIONS BETWEEN</code>, <code>AS OF PERIOD FOR</code>, <code>WITH FUNCTION</code>, aggregates with <code>FILTER (WHERE …)</code>, and window frames with <code>EXCLUDE</code></li>
+      <li>Functions: <code>JSON_TRANSFORM</code>, <code>JSON_TABLE</code> in its short form or with <code>FORMAT JSON</code> or <code>ON ERROR</code>, <code>NESTED … COLUMNS</code>, <code>XMLTABLE</code>, <code>XMLQUERY</code>, <code>XMLEXISTS</code>, <code>XMLSERIALIZE</code>, <code>XMLPARSE</code>, <code>XMLROOT</code>, <code>XMLPI</code>, <code>XMLCAST</code>, and prediction functions with <code>USING</code> (<code>PREDICTION</code>, <code>CLUSTER_ID</code> and so on)</li>
+      <li>Changes: <code>INSERT INTO (SELECT …)</code></li>
+      <li>Session and administration: <code>ALTER SESSION</code>, <code>SYSTEM</code> and <code>USER</code>, <code>CREATE USER</code>, <code>LOCK TABLE</code>, <code>PURGE</code>, <code>FLASHBACK</code>, <code>RENAME</code>, and <code>GRANT</code> and <code>REVOKE</code> of roles and system privileges</li>
+      <li>DDL: synonyms, <code>CREATE TABLE</code> and <code>INDEX</code> with <code>TABLESPACE</code> or <code>PARTITION BY</code>, <code>ALTER TABLE</code> with <code>ADD (…)</code>, <code>MODIFY (…)</code>, <code>MOVE</code> or partition operations, <code>ALTER INDEX … REBUILD</code>, <code>DROP TABLE … CASCADE CONSTRAINTS</code>, views with <code>FORCE</code>, and materialized views with options</li>
+    </ul> <a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
   <li>Hover over a warning or error underline to see its description directly below the statement (above it only when there is not enough room below).</li>
   <li><b>NOLOCK warning</b> (SQL Server, connection option): every table in a SELECT without <code>WITH (NOLOCK)</code> gets an orange wavy underline. Subqueries, CTE bodies and the SELECT part of <code>INSERT ... SELECT</code> are checked too. Temporary tables (<code>#</code>), table variables (<code>@</code>), CTE names and the target table of a change are not checked. <code>READUNCOMMITTED</code> and the old syntax <code>t (NOLOCK)</code> are accepted as well.</li>
 </ul>
@@ -1382,7 +1390,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
   <li>Download the manual as an <a href="#manual-offline">offline copy</a> and read it without an internet connection. It is also available as <a href="#download-manual">a zip file in each release</a>.</li>
   <li>The <a href="#check-datepart">datepart of SQL Server date functions</a> (<code>day</code> in <code>DATEADD(day, …)</code>, <code>mi</code> and so on) is no longer reported as an unknown column.</li>
   <li><a href="#check-mysql-unit">MySQL and MariaDB date units</a> are no longer reported as unknown columns (<code>MINUTE</code> in <code>TIMESTAMPDIFF(MINUTE, …)</code>) or syntax errors (<code>EXTRACT(YEAR_MONTH FROM …)</code>, <code>INTERVAL '1 2' DAY_HOUR</code>).</li>
-  <li>Valid <a href="#check-oracle-syntax">Oracle-specific syntax</a> (<code>SYSTIMESTAMP</code>, <code>KEEP (DENSE_RANK …)</code>, <code>INSERT ALL</code>, <code>MERGE … WHERE</code>, <code>AS OF</code> and so on) is no longer reported as an error.</li>
+  <li>Valid <a href="#check-oracle-syntax">Oracle-specific syntax</a> (<code>SYSTIMESTAMP</code>, <code>KEEP (DENSE_RANK …)</code>, <code>INSERT ALL</code>, <code>MERGE … WHERE</code>, <code>AS OF</code> and so on) is no longer reported as an error. <a href="#check-oracle-skip">Oracle statements with rare syntax</a>, such as <code>MODEL</code> or <code>XMLTABLE</code>, are left unchecked, and only those statements.</li>
 </ul>
 <h3 id="v0.2.0-rc.27" class="ver-entry">v0.2.0-rc.27<span class="meta">2026-12-28</span></h3>
 <ul>

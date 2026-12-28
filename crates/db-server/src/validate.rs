@@ -91,7 +91,7 @@ pub fn validate_full(sql: &str, kind: DatabaseKind, schema: Option<&Schema>, nam
     }
     // MySQL 은 파서가 모르는 날짜 단위(`YEAR_MONTH` 등)를 더한 방언으로 검사한다
     let dialect = if kind == DatabaseKind::Mysql { Box::new(MySqlWithUnits(MySqlDialect {})) } else { dialect_for(kind) };
-    // Oracle: q 따옴표와 `/` 줄을 파서가 아는 모양으로 바꾼다 (줄/칸 위치는 그대로)
+    // Oracle: q 따옴표와 `/` 줄을 파서가 아는 모양으로 바꾸고, 드문 문법이 든 문장은 공백으로 지운다 (줄/칸 위치는 그대로)
     let prepared = if kind == DatabaseKind::Oracle { oracle_syntax::prepare(sql) } else { None };
     let sql = prepared.as_deref().unwrap_or(sql);
     // SQL 파서가 모르는 시퀀스 DDL 은 공백으로 지우고 나머지 문장만 검사한다 (줄/칸 위치는 그대로)
@@ -723,18 +723,24 @@ fn mask_mssql(sql: &str, dialect: &dyn Dialect) -> Option<String> {
 }
 
 /// 문서 안의 범위: ((시작 줄, 시작 칸), (끝 줄, 끝 칸 exclusive)). 줄·칸은 1부터
-type TextRange = ((u64, u64), (u64, u64));
+pub(crate) type TextRange = ((u64, u64), (u64, u64));
 
 /// [시작, 끝) 범위의 글자를 공백으로 바꾼 SQL (줄바꿈은 남겨 다른 문장의 마커 위치를 지킨다). 범위가 없으면 None
-fn blank_ranges(sql: &str, ranges: &[TextRange]) -> Option<String> {
+pub(crate) fn blank_ranges(sql: &str, ranges: &[TextRange]) -> Option<String> {
     if ranges.is_empty() {
         return None;
     }
     // (줄, 칸) 은 1부터, 끝은 다음 글자 위치(exclusive)
+    let mut ranges = ranges.to_vec();
+    ranges.sort_unstable();
+    let mut next = 0;
     let mut out = String::with_capacity(sql.len());
     let (mut line, mut col) = (1u64, 1u64);
     for c in sql.chars() {
-        let inside = ranges.iter().any(|&(s, e)| (line, col) >= s && (line, col) < e);
+        while next < ranges.len() && (line, col) >= ranges[next].1 {
+            next += 1;
+        }
+        let inside = next < ranges.len() && (line, col) >= ranges[next].0;
         out.push(if inside && c != '\n' && c != '\r' { ' ' } else { c });
         if c == '\n' {
             line += 1;

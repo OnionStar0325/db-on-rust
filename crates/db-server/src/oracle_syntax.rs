@@ -2,8 +2,9 @@
 //!
 //! - 자주 쓰는 문법: 파서가 받는 모양으로 토큰을 바꾼다 ([`rewrite`]). 토큰은 원래 줄·칸을 그대로 가지므로
 //!   오류 위치가 어긋나지 않고, 안의 식(KEEP 의 ORDER BY, MERGE 의 WHERE 등)은 남아 없는 컬럼을 계속 찾는다.
+//! - 드문 문법: 그 문장만 공백으로 지운다 ([`prepare`]). 앞뒤 문장은 그대로 검사한다.
 //!
-//! 문법의 모양이 토큰으로 확인될 때만 바꾼다. 모양이 다르면 손대지 않으므로 파서가 원래대로 오류를 낸다.
+//! 둘 다 문법의 모양이 토큰으로 확인될 때만 한다. 모양이 다르면 손대지 않으므로 파서가 원래대로 오류를 낸다.
 //! 문자열·주석·따옴표 이름은 토큰이 달라 걸리지 않는다.
 
 use sqlparser::dialect::{Dialect, GenericDialect};
@@ -12,6 +13,8 @@ use sqlparser::parser::{Parser, ParserError};
 use sqlparser::tokenizer::{Span, Token, TokenWithSpan, Tokenizer};
 use std::any::TypeId;
 use std::collections::{HashMap, HashSet};
+
+use crate::validate::{blank_ranges, TextRange};
 
 // ---------------------------------------------------------------- q 따옴표
 
@@ -314,14 +317,29 @@ fn solid(tokens: &[TokenWithSpan]) -> Vec<&TokenWithSpan> {
     tokens.iter().filter(|t| !matches!(t.token, Token::Whitespace(_) | Token::EOF)).collect()
 }
 
-// ---------------------------------------------------------------- 다듬기
+// ---------------------------------------------------------------- 건너뛰기
 
 /// 검사 전에 다듬은 SQL. 바꿀 것이 없으면 None. 길이와 줄바꿈은 그대로라 줄·칸이 어긋나지 않는다.
 /// - q 따옴표를 보통 문자열로
 /// - `/` 만 있는 줄(실행할 때의 문장 끝, frontend/src/utils/sqlStatements.ts)을 `;` 로
+/// - 드문 문법이 든 문장을 공백으로
 pub fn prepare(sql: &str) -> Option<String> {
     let plain = plain_q_quotes(sql);
-    slash_lines(plain.as_deref().unwrap_or(sql)).or(plain)
+    let text = plain.as_deref().unwrap_or(sql);
+    let slashed = slash_lines(text);
+    let text = slashed.as_deref().unwrap_or(text);
+    let blanked = Tokenizer::new(&GenericDialect {}, text).tokenize_with_location().ok().and_then(|tokens| {
+        let ranges: Vec<TextRange> = statements(&tokens)
+            .into_iter()
+            .filter_map(|(a, b)| {
+                let s = Stmt::new(solid(&tokens[a..b]));
+                let (start, end) = (s.t.first()?.span.start, s.t.last()?.span.end);
+                is_skipped(&s).then_some(((start.line, start.column), (end.line, end.column)))
+            })
+            .collect();
+        blank_ranges(text, &ranges)
+    });
+    blanked.or(slashed).or(plain)
 }
 
 /// 문자열·주석 밖에서 `/` 만 있는 줄의 `/` 를 `;` 로. 실행할 때와 같이 줄 첫 칸의 `/` 만 본다
@@ -340,6 +358,150 @@ fn slash_lines(sql: &str) -> Option<String> {
     Some(lines.join("\n"))
 }
 
+/// 파서가 모르는 드문 문법이 든 문장인지
+fn is_skipped(s: &Stmt) -> bool {
+    let h = s.explain_head();
+    is_skipped_kind(s, h) || (0..s.len()).any(|i| is_rare(s, i))
+}
+
+/// 문장 종류로 건너뛰는 것: 세션·관리 문장과 Oracle 고유 절이 든 DDL
+fn is_skipped_kind(s: &Stmt, h: usize) -> bool {
+    let Some(first) = s.word(h) else { return false };
+    let first = first.to_ascii_uppercase();
+    let at = h + 1;
+    match first.as_str() {
+        "ALTER" if s.one_of(at, &["SESSION", "SYSTEM", "USER"]) => true,
+        "ALTER" if s.is(at, "TABLE") => s.name_end(at + 1).is_some_and(|k| {
+            (s.one_of(k, &["ADD", "MODIFY"]) && s.open(k + 1))
+                || s.is(k, "MOVE")
+                || (s.one_of(k, &["TRUNCATE", "SPLIT", "EXCHANGE", "MERGE", "COALESCE"]) && s.one_of(k + 1, &["PARTITION", "SUBPARTITION", "PARTITIONS"]))
+        }),
+        "ALTER" if s.is(at, "INDEX") => {
+            s.name_end(at + 1).is_some_and(|k| s.one_of(k, &["REBUILD", "COALESCE", "UNUSABLE", "VISIBLE", "INVISIBLE"]))
+        }
+        "LOCK" => s.is(at, "TABLE") && s.find(at, s.len(), NONE, &["MODE"]).is_some(),
+        "PURGE" => s.one_of(at, &["TABLE", "INDEX", "RECYCLEBIN", "DBA_RECYCLEBIN", "TABLESPACE"]),
+        "FLASHBACK" => s.one_of(at, &["TABLE", "DATABASE", "PLUGGABLE", "STANDBY"]),
+        "RENAME" => s.any_word(at) && s.is(at + 1, "TO") && s.any_word(at + 2) && s.len() == at + 3,
+        "GRANT" => is_role_grant(s, at, "TO"),
+        "REVOKE" => is_role_grant(s, at, "FROM"),
+        "DROP" => s.is(at, "TABLE") && (at..s.len()).any(|k| s.seq(k, &["CASCADE", "CONSTRAINTS"])),
+        "CREATE" => is_skipped_create(s, at),
+        _ => false,
+    }
+}
+
+/// `GRANT 역할[, ...] TO ...`, `GRANT CREATE SESSION TO ...` (오브젝트 권한의 ON 이 없는 것)
+fn is_role_grant(s: &Stmt, from: usize, to: &str) -> bool {
+    const SYSTEM: &[&str] = &[
+        "CREATE", "ALTER", "DROP", "SELECT", "INSERT", "UPDATE", "DELETE", "EXECUTE", "READ", "UNLIMITED", "DEBUG", "FLASHBACK", "ADMINISTER",
+        "EXEMPT", "GRANT", "MANAGE", "BECOME", "ANALYZE", "COMMENT", "LOCK", "UNDER", "GLOBAL", "FORCE", "RESTRICTED",
+    ];
+    let Some(end) = s.find(from, s.len(), NONE, &[to]) else { return false };
+    if s.find(from, end, NONE, &["ON"]).is_some() {
+        return false;
+    }
+    let mut start = from;
+    for k in from..=end {
+        if k < end && !s.sym(k, &Token::Comma) {
+            if !s.any_word(k) {
+                return false;
+            }
+            continue;
+        }
+        if k == start || (k - start > 1 && !s.one_of(start, SYSTEM)) {
+            return false;
+        }
+        start = k + 1;
+    }
+    true
+}
+
+fn is_skipped_create(s: &Stmt, at: usize) -> bool {
+    let mut k = at;
+    if s.seq(k, &["OR", "REPLACE"]) {
+        k += 2;
+    }
+    let mods = k;
+    while s.one_of(k, &["PUBLIC", "EDITIONABLE", "NONEDITIONABLE", "FORCE", "NOFORCE", "NO", "GLOBAL", "PRIVATE", "TEMPORARY", "UNIQUE", "BITMAP", "MATERIALIZED"]) {
+        k += 1;
+    }
+    let has = |w: &str| (mods..k).any(|i| s.is(i, w));
+    if s.is(k, "SYNONYM") || (k == at && s.is(k, "USER")) {
+        return true;
+    }
+    if s.is(k, "VIEW") && has("MATERIALIZED") {
+        if s.is(k + 1, "LOG") {
+            return true;
+        }
+        let end = s.find(k, s.len(), NONE, &["AS"]).unwrap_or(s.len());
+        return s.find(k + 2, end, NONE, &["REFRESH", "BUILD", "NEVER", "TABLESPACE", "PARALLEL", "NOPARALLEL", "ENABLE", "DISABLE", "CACHE", "NOCACHE"]).is_some();
+    }
+    if s.is(k, "VIEW") {
+        return ["FORCE", "NOFORCE", "EDITIONABLE", "NONEDITIONABLE"].iter().any(|w| has(w));
+    }
+    if !s.one_of(k, &["TABLE", "INDEX"]) {
+        return false;
+    }
+    // 컬럼 목록 안의 이름이 아니라 절로 쓴 것만: `TABLESPACE ts`, `PARTITION BY RANGE (...)`
+    (k + 2..s.len()).any(|i| {
+        let clause = !matches!(s.tok(i - 1), Some(Token::LParen | Token::Comma | Token::Period));
+        clause
+            && ((s.is(i, "TABLESPACE") && s.any_word(i + 1))
+                || (s.seq(i, &["PARTITION", "BY"]) && s.one_of(i + 2, &["RANGE", "LIST", "HASH", "REFERENCE", "SYSTEM", "CONSISTENT", "PARTITIONSET"])))
+    })
+}
+
+/// i 번째 토큰에서 시작하는, 파서가 모르는 드문 절이나 함수
+fn is_rare(s: &Stmt, i: usize) -> bool {
+    let Some(word) = s.word(i) else { return false };
+    if s.after_dot(i) {
+        return false;
+    }
+    let mut buf = [0u8; 32];
+    let call = s.closed(i + 1);
+    // 함수 호출의 인수 자리에 그 단어가 있는지
+    let inside = |words: &[&str]| call.and_then(|c| s.find(i + 2, c, i + 1, words)).is_some();
+    match upper(word, &mut buf) {
+        "MODEL" => {
+            let (o, end) = (s.outer[i], s.end_of(s.outer[i]));
+            let clause = |w: &str, by: bool| {
+                (i + 1..end).any(|k| s.outer[k] == o && s.is(k, w) && if by { s.is(k + 1, "BY") && s.open(k + 2) } else { s.open(k + 1) })
+            };
+            clause("DIMENSION", true) && clause("MEASURES", false)
+        }
+        "PIVOT" => (s.is(i + 1, "XML") && s.open(i + 2)) || call.is_some_and(|c| is_rare_pivot(s, i + 1, c)),
+        "UNPIVOT" => (s.one_of(i + 1, &["INCLUDE", "EXCLUDE"]) && s.is(i + 2, "NULLS")) || call.is_some_and(|c| is_rare_unpivot(s, i + 1, c)),
+        "JSON_TABLE" => call.is_some_and(|c| is_rare_json_table(s, i + 1, c)),
+        "JSON_TRANSFORM" => call.is_some(),
+        // `FROM t NESTED doc COLUMNS (...)`. JSON_TABLE 안의 `NESTED PATH '$' COLUMNS` 는 아니다
+        "NESTED" => i > 0 && s.ends_operand(i - 1) && !s.is(i + 1, "PATH") && s.name_end(i + 1).is_some_and(|k| s.is(k, "COLUMNS")),
+        "XMLTABLE" => inside(&["PASSING", "COLUMNS"]),
+        "XMLQUERY" | "XMLEXISTS" => inside(&["PASSING"]),
+        "XMLSERIALIZE" | "XMLPARSE" => call.is_some() && s.one_of(i + 2, &["CONTENT", "DOCUMENT"]),
+        "XMLROOT" => inside(&["VERSION"]),
+        "XMLPI" => call.is_some() && s.one_of(i + 2, &["NAME", "EVALNAME"]),
+        "XMLCAST" => inside(&["AS"]),
+        // 파티션 외부 조인: `t PARTITION BY (c) RIGHT OUTER JOIN u`
+        "PARTITION" => {
+            s.is(i + 1, "BY") && s.closed(i + 2).is_some_and(|c| s.one_of(c + 1, &["LEFT", "RIGHT", "FULL", "ON", "USING"])) && !s.one_of(0, &["CREATE", "ALTER"])
+        }
+        "EXCLUDE" => {
+            i > 0
+                && s.one_of(i - 1, &["ROW", "PRECEDING", "FOLLOWING"])
+                && (s.seq(i + 1, &["CURRENT", "ROW"]) || s.one_of(i + 1, &["GROUP", "TIES"]) || s.seq(i + 1, &["NO", "OTHERS"]))
+        }
+        "FILTER" => i > 0 && s.sym(i - 1, &Token::RParen) && call.is_some() && s.is(i + 2, "WHERE"),
+        "VERSIONS" => i > 0 && s.ends_operand(i - 1) && ((s.is(i + 1, "BETWEEN") && s.one_of(i + 2, &["SCN", "TIMESTAMP"])) || s.seq(i + 1, &["PERIOD", "FOR"])),
+        "AS" => s.seq(i + 1, &["OF", "PERIOD", "FOR"]),
+        "INTO" => i > 0 && s.is(i - 1, "INSERT") && s.open(i + 1) && s.one_of(i + 2, &["SELECT", "WITH"]),
+        // 함수 본문의 `;` 와 그 뒤의 SELECT 까지 한 문장으로 묶인 것만 ([`statements`])
+        "WITH" => i == s.explain_head() && s.one_of(i + 1, &["FUNCTION", "PROCEDURE"]) && s.any_word(i + 2) && s.t.iter().any(|t| t.token == Token::SemiColon),
+        w if ["CLUSTER_", "FEATURE_", "PREDICTION"].iter().any(|p| w.starts_with(p)) => inside(&["USING"]),
+        _ => false,
+    }
+}
+
 /// 여는 괄호 o 안의 항목들: 쉼표로 나눈 [시작, 끝)
 fn items(s: &Stmt, o: usize, c: usize) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
@@ -351,6 +513,49 @@ fn items(s: &Stmt, o: usize, c: usize) -> Vec<(usize, usize)> {
         }
     }
     out
+}
+
+/// `PIVOT (... FOR (a, b) IN ...)`, `IN (10 d10)` (AS 없는 별칭)
+fn is_rare_pivot(s: &Stmt, o: usize, c: usize) -> bool {
+    let Some(f) = s.find(o + 1, c, o, &["FOR"]) else { return false };
+    if s.open(f + 1) {
+        return true;
+    }
+    let Some(list) = s.find(f, c, o, &["IN"]).map(|k| k + 1) else { return false };
+    let Some(end) = s.closed(list) else { return false };
+    items(s, list, end).iter().any(|&(a, b)| b - a == 2 && (s.string(a) || s.number(a)) && s.any_word(a + 1))
+}
+
+/// `UNPIVOT ((a, b) FOR ...)`, `IN (sal AS 'S')`
+fn is_rare_unpivot(s: &Stmt, o: usize, c: usize) -> bool {
+    if s.open(o + 1) {
+        return true;
+    }
+    let Some(list) = s.find(o + 1, c, o, &["IN"]).map(|k| k + 1) else { return false };
+    let Some(end) = s.closed(list) else { return false };
+    s.open(list + 1) || items(s, list, end).iter().any(|&(a, b)| b - a == 3 && s.is(a + 1, "AS") && (s.string(a + 2) || s.number(a + 2)))
+}
+
+/// 파서가 아는 컬럼 모양(`이름 자료형 [EXISTS] PATH '...' [값 ON EMPTY] [값 ON ERROR]`)을 벗어난 JSON_TABLE
+fn is_rare_json_table(s: &Stmt, o: usize, c: usize) -> bool {
+    let Some(columns) = s.find(o + 1, c, o, &["COLUMNS"]) else { return false };
+    if !s.open(columns + 1) || (o + 1..columns).any(|k| s.outer[k] == o && (s.seq(k, &["FORMAT", "JSON"]) || s.is(k, "ON"))) {
+        return true;
+    }
+    (columns..c).filter(|&k| s.is(k, "COLUMNS")).any(|k| {
+        let Some(end) = s.closed(k + 1) else { return !s.open(k + 1) };
+        items(s, k + 1, end).iter().any(|&(a, b)| {
+            if a >= b || s.is(a, "NESTED") || s.seq(a + 1, &["FOR", "ORDINALITY"]) {
+                return false;
+            }
+            let own = |w: &str| (a + 1..b).find(|&i| s.outer[i] == k + 1 && s.is(i, w));
+            s.any_word(a)
+                && match own("PATH") {
+                    None => b - a == 1 || s.type_end(a + 1) == Some(b),
+                    Some(p) => p == a + 1 || own("FORMAT").is_some() || own("WRAPPER").is_some() || own("SCALARS").is_some() || own("MISMATCH").is_some() || own("TRUNCATE").is_some(),
+                }
+        })
+    })
 }
 
 /// 짧은 단어를 할당 없이 대문자로. 길거나 ASCII 가 아니면 빈 문자열
