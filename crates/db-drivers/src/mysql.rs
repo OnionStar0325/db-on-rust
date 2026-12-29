@@ -36,6 +36,24 @@ fn mysql_param(v: &DataValue) -> Value {
     }
 }
 
+/// 바인드 값의 형식을 주석으로 앞에 붙인 문장. 값의 형식이 다르면 다른 문장으로 준비하게 한다.
+/// MySQL 은 준비한 문장에 처음 받은 형식을 기억하고 뒤에 받은 값을 그 형식으로 바꾼다: 실수(1.5)를 받은 문장에 긴 십진수를 글자로 보내면
+/// 배정밀도로 반올림해 DECIMAL 키가 이웃한 행을 찾거나, 반올림한 값을 오류 없이 저장한다
+fn typed_statement(sql: &str, values: &[Value]) -> String {
+    let types: String = values
+        .iter()
+        .map(|v| match v {
+            Value::NULL => 'n',
+            Value::Int(_) => 'i',
+            Value::UInt(_) => 'u',
+            Value::Float(_) | Value::Double(_) => 'd',
+            Value::Bytes(_) => 't',
+            Value::Date(..) | Value::Time(..) => 'c',
+        })
+        .collect();
+    format!("/* {types} */ {sql}")
+}
+
 fn qerr(e: mysql_async::Error) -> DbError {
     match &e {
         mysql_async::Error::Server(s) => DbError::QueryError(format!("{} (error {}, SQLSTATE {})", s.message, s.code, s.state)),
@@ -394,6 +412,16 @@ async fn read_all<P: Protocol>(mut result: mysql_async::QueryResult<'_, '_, P>) 
     Ok((cols, raw, affected))
 }
 
+/// 그리드 변경의 반영 행 수. MySQL 은 UPDATE 에서 값이 실제로 바뀐 행만 세므로 저장된 값으로 반올림되는 값을 쓰면 0 이고, 행이 없을 때와
+/// 구별되지 않는다. 서버가 함께 보내는 안내(`Rows matched: 1  Changed: 0  Warnings: 0`)에서 조건에 맞은 행 수를 읽는다.
+/// 안내는 서버의 언어로 오므로 (`lc_messages`) 글자 대신 첫 숫자를 본다. 안내가 없으면 바뀐 행 수 그대로.
+/// 연결 옵션(CLIENT_FOUND_ROWS)으로 바꾸면 사용자가 실행한 문장의 행 수까지 달라진다
+fn matched_rows(sql: &str, info: &str, changed: u64) -> u64 {
+    let update = sql.trim_start().get(..7).is_some_and(|s| s.eq_ignore_ascii_case("update "));
+    let first = info.split(|c: char| !c.is_ascii_digit()).find(|s| !s.is_empty()).and_then(|s| s.parse::<u64>().ok());
+    first.filter(|_| update).map_or(changed, |matched| matched.max(changed))
+}
+
 /// 커서 태스크의 본체: 시작을 알리고, 요청한 만큼씩 읽어 보낸다
 async fn serve_cursor<P: Protocol>(
     result: mysql_async::Result<mysql_async::QueryResult<'_, '_, P>>,
@@ -525,15 +553,15 @@ impl DbConnection for MysqlConnection {
         let mut conn = self.conn.lock().await;
         if !params.is_empty() {
             // 바인드 변수 (?): 서버 쪽 준비 문장으로 실행한다 (같은 문장은 연결의 문장 캐시를 재사용)
-            let values: Vec<mysql_async::Value> = params.iter().map(|p| mysql_param(&p.value)).collect();
-            let (stmt, _) = prepare(&mut conn, sql, &self.prepared).await.map_err(qerr)?;
+            let values: Vec<Value> = params.iter().map(|p| mysql_param(&p.value)).collect();
+            let (stmt, _) = prepare(&mut conn, &typed_statement(sql, &values), &self.prepared).await.map_err(qerr)?;
             let result = conn.exec_iter(stmt, mysql_async::Params::Positional(values)).await.map_err(qerr)?;
-            let affected = result.affected_rows();
+            let affected = matched_rows(sql, &result.info(), result.affected_rows());
             result.drop_result().await.map_err(qerr)?;
             return Ok(affected);
         }
         let result = conn.query_iter(sql).await.map_err(qerr)?;
-        let affected = result.affected_rows();
+        let affected = matched_rows(sql, &result.info(), result.affected_rows());
         result.drop_result().await.map_err(qerr)?;
         Ok(affected)
     }
@@ -799,6 +827,27 @@ impl SchemaProvider for MysqlSchemaProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn values_of_other_types_use_another_statement() {
+        let sql = "UPDATE `t` SET `x` = ? WHERE `k` = ?;";
+        let of = |k: DataValue| typed_statement(sql, &[Value::Int(1), mysql_param(&k)]);
+        assert_eq!(of(DataValue::Float(1.5)), format!("/* id */ {sql}"));
+        assert_eq!(of(DataValue::Text("1234567890123456.78".into())), format!("/* it */ {sql}"));
+        assert_eq!(of(DataValue::Float(1.5)), of(DataValue::Float(2.5)));
+    }
+
+    #[test]
+    fn update_counts_the_rows_the_condition_matched() {
+        let sql = "UPDATE `t` SET `n` = ? WHERE `id` = ?;";
+        assert_eq!(matched_rows(sql, "Rows matched: 1  Changed: 0  Warnings: 0", 0), 1);
+        assert_eq!(matched_rows(sql, "Rows matched: 2  Changed: 1  Warnings: 0", 1), 2);
+        assert_eq!(matched_rows(sql, "Rows matched: 0  Changed: 0  Warnings: 0", 0), 0);
+        assert_eq!(matched_rows(sql, "Datensätze gefunden: 1  Geändert: 0  Warnungen: 3", 0), 1);
+        assert_eq!(matched_rows(sql, "", 1), 1);
+        assert_eq!(matched_rows("INSERT INTO `t` VALUES (1)", "Records: 3  Duplicates: 0  Warnings: 0", 1), 1);
+        assert_eq!(matched_rows("DELETE FROM `t`", "", 0), 0);
+    }
 
     #[test]
     fn routine_script_is_qualified_and_delimited() {

@@ -18,7 +18,7 @@ fn table_name() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    format!("t_dbtool_aff_{}_{}", nanos % 1_000_000_000, SEQ.fetch_add(1, Ordering::Relaxed))
+    format!("orcatest_aff_{}_{}", nanos % 1_000_000_000, SEQ.fetch_add(1, Ordering::Relaxed))
 }
 
 fn target(kind: DatabaseKind, url: &str, sql: &str, pooled: bool) -> QueryTarget {

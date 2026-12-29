@@ -69,9 +69,7 @@ async fn run(kind: DatabaseKind, url: &str) {
         for v in [1e300, 1e-300, -1.5e-300, f64::MAX, f64::MIN_POSITIVE, 5e-324, 1e65, 1e-31, 0.1, 176745278.47520813] {
             let set = update(&mut conn, kind, &t, one(), (&d, DataValue::Float(v)), bound).await;
             let got = value(&mut conn, &format!("SELECT d FROM {t}")).await;
-            let found = update(&mut conn, kind, &t, (&d, DataValue::Float(v)), (&id, DataValue::Int(1)), bound).await;
-            // MySQL 은 값이 그대로면 반영 행 수가 0 이다: 찾는지는 조건으로 센다
-            let found = if kind == Mysql { value(&mut conn, &format!("SELECT COUNT(*) FROM {t} WHERE d = {v:e}")).await == DataValue::Int(1) } else { found == 1 };
+            let found = update(&mut conn, kind, &t, (&d, DataValue::Float(v)), (&id, DataValue::Int(1)), bound).await == 1;
             if set != 1 || got != DataValue::Float(v) || !found {
                 failures.push(format!("double {v:e} (bound={bound}): updated {set}, read {got:?}, found {found}"));
             }
