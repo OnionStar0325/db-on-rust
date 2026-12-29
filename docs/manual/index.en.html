@@ -998,6 +998,7 @@ ORDER BY id;</code></pre>
   <li>Column headers: click to sort; the menu on the right offers sorting, filtering, auto-fit width and copy column name; drag the border to resize (double-click to auto-fit). Primary key columns have a key mark.</li>
   <li id="grid-type">The small text to the right of a column name is its database type. For SQLite it is the type declared in the table (<code>INTEGER</code>, <code>VARCHAR(20)</code>). Expressions such as <code>count(*)</code> and columns created without a type show nothing.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
   <li id="grid-exact">Big integers and long decimals (<code>DECIMAL</code>, <code>NUMERIC</code>, <code>NUMBER</code>) are shown with every stored digit, never rounded (<code>9007199254740993</code>). The same is true for sorting, filtering, row compare, copying, exporting and editing cells.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
+  <li id="grid-float">Oracle <code>FLOAT</code>, <code>REAL</code> and <code>DOUBLE PRECISION</code> also show every stored digit. 32-bit floats (SQL Server <code>REAL</code>, Oracle <code>BINARY_FLOAT</code>) are shown as the shortest number that identifies the stored value (<code>0.1</code>), and MySQL <code>BIT</code> as an unsigned integer.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
   <li>If you query the same table again (with the same columns), the selected cell and the scroll position are kept. If the selected cell no longer exists in the new result (fewer rows), the grid returns to the top.</li>
   <li>If you sort a result that is only partly loaded, a note says that only the N loaded rows were sorted.</li>
   <li>The <b>client filter</b> on the toolbar filters the displayed rows by column name or value.</li>
@@ -1051,6 +1052,7 @@ SELECT status, COUNT(*) FROM doc_orders GROUP BY status;    -- aggregate result<
 <h3 id="grid-edit-cell">Changing cell values</h3>
 <ul>
   <li>Edit a cell with a double-click, <kbd>Enter</kbd> or <kbd>F2</kbd> (you edit the existing value). <kbd>Ctrl+Alt+N</kbd> enters NULL.</li>
+  <li id="edit-null-type">What you type is stored in the type of the column: exactly as typed in a text column (<code>007</code>, <code>1.50</code>), as a number in a numeric column. This is the same for empty (NULL) cells, new rows and pasting. In a NULL cell of a column whose type is unknown (a SQLite column declared without a type, SQL Server <code>sql_variant</code>), input that looks like a number is stored as a number.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
   <li id="grid-type-edit">With a cell selected, start typing (Korean input included): the cell value is cleared and your typing becomes the new value. Press <kbd>Enter</kbd> to confirm or <kbd>Esc</kbd> to cancel.<a class="since" href="#v0.2.0-rc.19" title="Changed in v0.2.0-rc.19 (version history)">v0.2.0-rc.19</a></li>
   <li>Pasting TSV (a table copied from Excel or similar) fills several cells; lines that go past the last row are added as new rows. The pasted area is selected, and the selected cell returns to where the paste started (top left).</li>
   <li>Edited cells are shown in yellow, and the result tab and editor tab get an unapplied-change mark (<code>*</code>, <span style="color:var(--warning)">●</span>).</li>
@@ -1421,6 +1423,11 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
   <li>SQLite: completion no longer suggests <code>default</code> instead of <code>main</code> as the <a href="#complete-sqlite-main">schema name</a>, which inserted SQL that could not run. SQL checking now also reports an unknown table written with <code>main.</code>.</li>
   <li><a href="#grid-exact">Big integers</a> of 16 digits or more (above 2<sup>53</sup>) are no longer rounded in their last digits. The rounded value was used not only for display, copying and exporting but also for editing cells and deleting rows, so in a table with such a key, a different row with a similar key could be changed or deleted.</li>
   <li>Excel export saves <a href="#export-excel-digits">integers of 16 digits or more</a> as text to keep their last digits.</li>
+  <li>Typing <code>007</code> into a <a href="#edit-null-type">NULL cell</a> of a text column no longer stores <code>7</code>.</li>
+  <li>Oracle: values in <a href="#grid-float"><code>FLOAT</code>, <code>REAL</code> and <code>DOUBLE PRECISION</code></a> columns are no longer rounded to about 17 digits.</li>
+  <li><code>0.1</code> in SQL Server <code>REAL</code> and Oracle <code>BINARY_FLOAT</code> columns is no longer shown as <a href="#grid-float"><code>0.10000000149011612</code></a>.</li>
+  <li>MySQL: large <a href="#grid-float"><code>BIT(64)</code></a> values are no longer shown as negative numbers, and a number typed into a <code>BIT</code> column of a new row is no longer stored as a different value (<code>5</code> as 53).</li>
+  <li>PostgreSQL: editing and deleting rows no longer fails in a table that has a <code>REAL</code> column and no primary key.</li>
 </ul>
 <h3 id="v0.2.0-rc.28" class="ver-entry">v0.2.0-rc.28<span class="meta">2026-12-29</span></h3>
 <ul>

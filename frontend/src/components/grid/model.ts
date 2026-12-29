@@ -1,5 +1,5 @@
 /** 결과 그리드의 모델: 정렬/필터 타입, 상수, 값 비교·필터·입력 해석 (ResultGrid.tsx 에서 분리) */
-import type { DataValue } from '../../types';
+import type { ColumnMeta, DataValue, DatabaseKind } from '../../types';
 import { compareNumberText } from '../../utils/canonicalNumber';
 import { rawOf, textOf } from '../../utils/dataValue';
 
@@ -84,6 +84,18 @@ export const typeHint = (dataType: string | Record<string, unknown>): DataValue 
 };
 
 export const NULL_VALUE: DataValue = { type: 'Null' };
+
+/**
+ * NULL 이던 셀에 입력한 글자를 해석할 기준 값: 원본 값에는 형식이 없으므로 컬럼의 형식을 본다.
+ * 글자 컬럼이면 입력한 그대로(007), 숫자 컬럼이면 숫자. 형식을 알 수 없으면 NULL 을 돌려준다 (숫자처럼 보이면 숫자로).
+ */
+export const nullHint = ({ data_type, raw_type_name }: ColumnMeta, kind: DatabaseKind): DataValue => {
+  // SQLite 는 모든 컬럼을 Text 로 알려 준다. 선언한 형식의 친화성(affinity) 규칙으로 글자 컬럼만 가려낸다
+  if (kind === 'sqlite') return !/int/i.test(raw_type_name) && /char|clob|text/i.test(raw_type_name) ? { type: 'Text', value: '' } : NULL_VALUE;
+  // SQL Server sql_variant 는 값마다 형식이 다르다
+  if (typeof data_type !== 'string' || /variant/i.test(raw_type_name)) return NULL_VALUE;
+  return typeHint(data_type);
+};
 
 /** 변경 적용 키: Ctrl+Enter (macOS 는 ⌘↩). Shift/Alt 를 함께 누르면 아니다 */
 export const isApplyKey = (e: { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }): boolean =>

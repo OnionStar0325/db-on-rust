@@ -66,6 +66,7 @@ fn pg_text_param(v: &DataValue) -> Option<String> {
         DataValue::Null => None,
         DataValue::Bool(b) => Some(if *b { "true" } else { "false" }.to_string()),
         DataValue::Int(n) => Some(n.to_string()),
+        DataValue::UInt(n) => Some(n.to_string()),
         DataValue::Float(f) => Some(f.to_string()),
         DataValue::Text(s) | DataValue::DateTime(s) => Some(s.clone()),
         DataValue::Json(j) => Some(j.to_string()),

@@ -368,6 +368,7 @@ fn sqlite_param(v: &DataValue) -> rusqlite::types::Value {
         DataValue::Null => V::Null,
         DataValue::Bool(b) => V::Integer(*b as i64),
         DataValue::Int(n) => V::Integer(*n),
+        DataValue::UInt(n) => V::Text(n.to_string()),
         DataValue::Float(f) => V::Real(*f),
         DataValue::Text(s) | DataValue::DateTime(s) => V::Text(s.clone()),
         DataValue::Json(j) => V::Text(j.to_string()),

@@ -7,7 +7,7 @@
  *  - 셀이 아닌 JSON 값(JSON View, 내보내기)은 그 숫자만 ExactNumber 로 둔다 (parseExactJson, stringifyExact)
  *  - 요청 본문은 exact 를 숫자 그대로 쓴다 (stringifyRequest). 서버와 주고받는 형식은 바뀌지 않는다
  */
-import type { ColumnMeta, DataValue, RowData } from '../types';
+import type { ColumnMeta, DataValue, DatabaseKind, RowData } from '../types';
 import { canonicalNumber } from './canonicalNumber';
 
 /** 원래 표기를 잠시 담아 두는 문자열의 머리말 (사용자 영역 문자 + 실행마다 다른 값이라 실제 값과 겹치지 않는다) */
@@ -110,13 +110,22 @@ const isI64 = (s: string) => /^-?\d+$/.test(s) && BigInt.asIntN(64, BigInt(s)) =
 const wireCell = ({ type, exact }: DataValue): DataValue =>
   type !== 'Json' && isI64(exact!) ? { type: 'Int', value: new ExactNumber(exact!) } : { type: 'Text', value: exact };
 
+/**
+ * 변경 내용으로 보낼 셀 값. MySQL BIT 는 따옴표로 감싼 숫자를 글자로 읽으므로 (b = '5' 는 53 이 된다), 64비트 정수보다 큰 값을
+ * 글자 대신 부호 없는 정수(UInt)로 보낸다. 다른 컬럼은 그대로 둔다
+ */
+export const editCell = (cell: DataValue, column: ColumnMeta | undefined, kind: DatabaseKind): DataValue =>
+  kind === 'mysql' && column?.raw_type_name === 'BIT' && cell.exact !== undefined && /^\d+$/.test(cell.exact) && !isI64(cell.exact) && BigInt(cell.exact) < 1n << 64n
+    ? { type: 'UInt', value: new ExactNumber(cell.exact) }
+    : cell;
+
 const isExactCell = (v: unknown): v is DataValue => !!v && typeof v === 'object' && 'type' in v && typeof (v as DataValue).exact === 'string';
 
 /** 요청 본문을 만든다. exact 가 있는 셀은 반올림하지 않은 값으로 쓴다 */
 export const stringifyRequest = (body: unknown): string => {
   const text = JSON.stringify(body);
   // 문자열 안의 따옴표는 \" 로 쓰이므로 이 검사는 실제 키만 찾는다
-  if (!text?.includes('"exact":')) return text;
+  if (!text?.includes('"exact":')) return text?.includes(MARK) ? text.replace(MARKED, '$1') : text;
   return JSON.stringify(body, (_k, v) => (isExactCell(v) ? wireCell(v) : v)).replace(MARKED, '$1');
 };
 

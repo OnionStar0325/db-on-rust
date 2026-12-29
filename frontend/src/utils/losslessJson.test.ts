@@ -3,7 +3,7 @@ import { compareCells, matchesFilter } from '../components/grid/model';
 import type { ColumnMeta, DataValue, QueryResult, RowDiff } from '../types';
 import { parseEdited, textOf, valuesEqual } from './dataValue';
 import { toCsv, toJson, toMarkdown, toTsv } from './exportResult';
-import { parseExactJson, parseResultResponse, restoreTextCells, stringifyExact, stringifyRequest } from './losslessJson';
+import { editCell, parseExactJson, parseResultResponse, restoreTextCells, stringifyExact, stringifyRequest } from './losslessJson';
 import { recordToJsonLines, makeMatcher } from './recordJson';
 import { compareRecords, toCompareJson, toCompareMarkdown, toRecordJsonViews } from './rowCompare';
 import { generateDml } from './sqlGenerate';
@@ -168,5 +168,26 @@ describe('numbers inside JSON', () => {
     expect(stringifyRequest(parseEdited('{"a": 1}', cell))).toBe('{"type":"Json","value":{"a":1}}');
     expect(toJson({ columns: ['doc'], rows: [[cell]] })).toContain('"id": 9007199254740993');
     expect(stringifyExact(parseExactJson(raw))).toBe(raw);
+  });
+});
+
+describe('MySQL BIT values above the signed 64-bit range', () => {
+  const column = (raw_type_name: string): ColumnMeta => ({ name: 'b', data_type: 'Integer', raw_type_name, is_nullable: true, is_primary_key: false });
+  const max = '18446744073709551615';
+  const cell = parseEdited(max, { type: 'Int', value: 0 });
+
+  it('are sent as an unsigned number, never as quoted text', () => {
+    expect(stringifyRequest({ v: editCell(cell, column('BIT'), 'mysql') })).toBe(`{"v":{"type":"UInt","value":${max}}}`);
+    // 같은 요청에 exact 를 지닌 다른 셀이 있어도 같다
+    expect(stringifyRequest([editCell(cell, column('BIT'), 'mysql'), cell])).toBe(`[{"type":"UInt","value":${max}},{"type":"Text","value":"${max}"}]`);
+  });
+
+  it('leaves every other column and value as it was', () => {
+    expect(editCell(cell, column('LONGLONG'), 'mysql')).toBe(cell);
+    expect(editCell(cell, column('BIT'), 'postgres')).toBe(cell);
+    for (const s of ['5', '9223372036854775807', '18446744073709551616', '-9223372036854775809', '1.5']) {
+      const c = parseEdited(s, { type: 'Int', value: 0 });
+      expect(editCell(c, column('BIT'), 'mysql')).toBe(c);
+    }
   });
 });

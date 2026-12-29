@@ -27,6 +27,7 @@ fn mysql_param(v: &DataValue) -> Value {
         DataValue::Null => Value::NULL,
         DataValue::Bool(b) => Value::Int(*b as i64),
         DataValue::Int(n) => Value::Int(*n),
+        DataValue::UInt(n) => Value::UInt(*n),
         DataValue::Float(f) => Value::Double(*f),
         DataValue::Text(s) | DataValue::DateTime(s) => Value::Bytes(s.as_bytes().to_vec()),
         DataValue::Json(j) => Value::Bytes(j.to_string().into_bytes()),
@@ -100,6 +101,11 @@ fn numeric_value(s: &str) -> DataValue {
     }
 }
 
+/// 부호 없는 정수. i64 보다 크면 글자 그대로 (화면이 정수 컬럼의 값으로 다룬다)
+fn unsigned_value(u: u64) -> DataValue {
+    i64::try_from(u).map(DataValue::Int).unwrap_or_else(|_| DataValue::Text(u.to_string()))
+}
+
 fn column_type_of(col: &Column) -> ColumnType {
     match col.column_type() {
         MyType::MYSQL_TYPE_TINY if col.column_length() == 1 => ColumnType::Boolean,
@@ -108,6 +114,7 @@ fn column_type_of(col: &Column) -> ColumnType {
         | MyType::MYSQL_TYPE_LONG
         | MyType::MYSQL_TYPE_LONGLONG
         | MyType::MYSQL_TYPE_INT24
+        | MyType::MYSQL_TYPE_BIT
         | MyType::MYSQL_TYPE_YEAR => ColumnType::Integer,
         MyType::MYSQL_TYPE_FLOAT
         | MyType::MYSQL_TYPE_DOUBLE
@@ -158,7 +165,7 @@ fn convert_value(v: &Value, col: &Column) -> DataValue {
     match v {
         Value::NULL => DataValue::Null,
         Value::Int(i) => DataValue::Int(*i),
-        Value::UInt(u) => i64::try_from(*u).map(DataValue::Int).unwrap_or_else(|_| DataValue::Text(u.to_string())),
+        Value::UInt(u) => unsigned_value(*u),
         Value::Float(f) => DataValue::Float(*f as f64),
         Value::Double(d) => DataValue::Float(*d),
         Value::Date(y, mo, d, h, mi, s, us) => {
@@ -195,7 +202,7 @@ fn convert_bytes(b: &[u8], col: &Column) -> DataValue {
             s.parse::<f64>().ok().filter(|f| f.is_finite()).map(DataValue::Float).unwrap_or(DataValue::Text(s))
         }
         MyType::MYSQL_TYPE_DECIMAL | MyType::MYSQL_TYPE_NEWDECIMAL => numeric_value(&text()),
-        MyType::MYSQL_TYPE_BIT if b.len() <= 8 => DataValue::Int(b.iter().fold(0i64, |acc, x| (acc << 8) | *x as i64)),
+        MyType::MYSQL_TYPE_BIT if b.len() <= 8 => unsigned_value(b.iter().fold(0, |acc, x| (acc << 8) | *x as u64)),
         MyType::MYSQL_TYPE_JSON => {
             crate::util::json_value(text())
         }
@@ -686,6 +693,17 @@ mod tests {
             assert_eq!(numeric_value(v), DataValue::Text(v.into()));
         }
         assert_eq!(numeric_value("1.5"), DataValue::Float(1.5));
+    }
+
+    #[test]
+    fn bit_values_are_unsigned_integers() {
+        let col = Column::new(MyType::MYSQL_TYPE_BIT);
+        assert_eq!(column_type_of(&col), ColumnType::Integer);
+        let bit = |b: &[u8]| convert_bytes(b, &col);
+        assert_eq!(bit(&[0xff; 8]), DataValue::Text("18446744073709551615".into()));
+        assert_eq!(bit(&[0x80, 0, 0, 0, 0, 0, 0, 0]), DataValue::Text("9223372036854775808".into()));
+        assert_eq!(bit(&[0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]), DataValue::Int(i64::MAX));
+        assert_eq!(bit(&[5]), DataValue::Int(5));
     }
 
     #[test]

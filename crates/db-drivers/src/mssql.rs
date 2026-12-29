@@ -291,6 +291,7 @@ fn mssql_param(v: &DataValue) -> Box<dyn tiberius::ToSql> {
         DataValue::Null => Box::new(Option::<String>::None),
         DataValue::Bool(b) => Box::new(*b as i64),
         DataValue::Int(n) => Box::new(*n),
+        DataValue::UInt(n) => Box::new(n.to_string()),
         DataValue::Float(f) => Box::new(*f),
         DataValue::Text(s) | DataValue::DateTime(s) => Box::new(s.clone()),
         DataValue::Json(j) => Box::new(j.to_string()),
@@ -626,7 +627,7 @@ fn convert_cell(data: &ColumnData<'_>) -> DataValue {
         ColumnData::I16(Some(v)) => DataValue::Int(*v as i64),
         ColumnData::I32(Some(v)) => DataValue::Int(*v as i64),
         ColumnData::I64(Some(v)) => DataValue::Int(*v),
-        ColumnData::F32(Some(v)) => DataValue::Float(*v as f64),
+        ColumnData::F32(Some(v)) => crate::util::single_value(*v),
         ColumnData::F64(Some(v)) => DataValue::Float(*v),
         ColumnData::Bit(Some(v)) => DataValue::Bool(*v),
         // 문자열은 JSON 모양이어도 원문 그대로 (줄바꿈·키 순서 유지. JSON View 는 문자열을 직접 푼다)

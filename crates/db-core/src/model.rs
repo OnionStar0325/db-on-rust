@@ -58,6 +58,9 @@ pub enum DataValue {
     Null,
     Bool(bool),
     Int(i64),
+    /// i64 보다 큰 부호 없는 정수. 화면이 MySQL BIT 컬럼의 값을 보낼 때만 쓴다: BIT 는 따옴표로 감싼 숫자를 글자로 읽는다.
+    /// 결과에는 쓰지 않는다 (드라이버는 i64 보다 큰 정수를 Text 로 돌려준다)
+    UInt(u64),
     Float(f64),
     Text(String),
     Json(serde_json::Value),
@@ -71,6 +74,7 @@ impl DataValue {
             DataValue::Null => "NULL".to_string(),
             DataValue::Bool(b) => b.to_string(),
             DataValue::Int(i) => i.to_string(),
+            DataValue::UInt(u) => u.to_string(),
             DataValue::Float(f) => f.to_string(),
             DataValue::Text(s) => s.clone(),
             DataValue::Json(v) => v.to_string(),

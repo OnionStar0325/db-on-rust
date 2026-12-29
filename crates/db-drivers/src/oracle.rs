@@ -429,7 +429,7 @@ impl DbDriver for OracleDriver {
 #[cfg(feature = "oracle")]
 mod native {
     use super::{normalize_oracle_sql, parse_oracle_url};
-    use crate::util::text_or_json;
+    use crate::util::{oracle_number, single_value, text_or_json};
     use async_trait::async_trait;
     use db_core::{
         AbandonedStatement, BoundValue, BufferedCursor, CancelHandle, ColumnMeta, ColumnType, DataValue, DbConnection, DbError, QueryResult, RowCursor,
@@ -477,6 +477,7 @@ mod native {
                 DataValue::Null => OraParam::Null,
                 DataValue::Bool(b) => OraParam::Int(*b as i64),
                 DataValue::Int(n) => OraParam::Int(*n),
+                DataValue::UInt(n) => OraParam::Text(n.to_string()),
                 DataValue::Float(f) => OraParam::Float(*f),
                 DataValue::Text(s) | DataValue::DateTime(s) => OraParam::Text(s.clone()),
                 DataValue::Json(j) => OraParam::Text(j.to_string()),
@@ -620,20 +621,10 @@ mod native {
                 continue;
             }
             let value = match info.oracle_type() {
-                OracleType::Number(_, _) | OracleType::Int64 | OracleType::UInt64 => {
-                    // 문자열로 읽어 정밀도 손실을 막는다 (i64 범위 밖은 텍스트로 유지)
-                    let s: String = sv.get().map_err(qerr)?;
-                    match s.parse::<i64>() {
-                        Ok(i) => DataValue::Int(i),
-                        Err(_) => match s.parse::<f64>() {
-                            Ok(f) if s.len() <= 15 => DataValue::Float(f),
-                            _ => DataValue::Text(s),
-                        },
-                    }
-                }
-                OracleType::Float(_) | OracleType::BinaryFloat | OracleType::BinaryDouble => {
-                    DataValue::Float(sv.get::<f64>().map_err(qerr)?)
-                }
+                // 문자열로 읽어 정밀도 손실을 막는다. FLOAT(p)·REAL·DOUBLE PRECISION 도 서버는 NUMBER 로 저장하므로 f64 에 다 담기지 않는다
+                OracleType::Number(_, _) | OracleType::Float(_) | OracleType::Int64 | OracleType::UInt64 => oracle_number(sv.get().map_err(qerr)?),
+                OracleType::BinaryFloat => single_value(sv.get::<f32>().map_err(qerr)?),
+                OracleType::BinaryDouble => DataValue::Float(sv.get::<f64>().map_err(qerr)?),
                 OracleType::Boolean => DataValue::Bool(sv.get::<bool>().map_err(qerr)?),
                 OracleType::Raw(_) | OracleType::BLOB | OracleType::LongRaw => {
                     DataValue::Bytes(sv.get::<Vec<u8>>().map_err(qerr)?)

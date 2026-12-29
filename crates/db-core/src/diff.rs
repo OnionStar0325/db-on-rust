@@ -143,7 +143,7 @@ impl SqlReverseGenerator {
             keys.into_iter()
                 .map(|k| match &diff.primary_keys[k] {
                     DataValue::Null => format!("{} IS NULL", Self::escape_identifier(k, dialect)),
-                    v => format!("{} = {}", Self::escape_identifier(k, dialect), bind(v, values)),
+                    v => format!("{} = {}", Self::escape_identifier(k, dialect), bind(&Self::bind_key(v, dialect), values)),
                 })
                 .collect::<Vec<_>>()
                 .join(" AND ")
@@ -184,6 +184,24 @@ impl SqlReverseGenerator {
             DatabaseKind::Mssql => format!("@P{n}"),
             DatabaseKind::Oracle => format!(":{n}"),
             DatabaseKind::Mysql | DatabaseKind::Sqlite | DatabaseKind::Custom => "?".to_string(),
+        }
+    }
+
+    /// WHERE 에 바인드할 값. SQL Server 는 REAL 컬럼을 배정밀도 값과 비교하면 컬럼을 배정밀도로 넓혀, 0.1 로 읽은 행을 0.1 로 찾지
+    /// 못한다. 단정밀도로 나타낼 수 있는 값은 글자로 보내 서버가 컬럼 형식으로 바꾸게 한다
+    fn bind_key(v: &DataValue, dialect: DatabaseKind) -> DataValue {
+        match v {
+            DataValue::Float(f) if dialect == DatabaseKind::Mssql && (*f as f32).to_string() == f.to_string() => DataValue::Text(f.to_string()),
+            other => other.clone(),
+        }
+    }
+
+    /// WHERE 에 쓸 리터럴. PostgreSQL 은 REAL 컬럼을 숫자 리터럴과 비교하면 배정밀도로 넓혀 비교하므로 (0.1 인 행을 0.1 로 찾지 못한다)
+    /// 따옴표로 감싸 컬럼 형식으로 읽게 한다
+    fn key_literal(v: &DataValue, dialect: DatabaseKind) -> String {
+        match v {
+            DataValue::Float(f) if dialect == DatabaseKind::Postgres => format!("'{f}'"),
+            other => Self::value_to_sql_literal(other, dialect),
         }
     }
 
@@ -252,6 +270,7 @@ impl SqlReverseGenerator {
                 _ => if *b { "TRUE" } else { "FALSE" }.to_string(),
             },
             DataValue::Int(i) => i.to_string(),
+            DataValue::UInt(u) => u.to_string(),
             DataValue::Float(f) => f.to_string(),
             // 문자열 계열은 quote_string 으로 만든다 (MySQL 의 백슬래시 이스케이프까지 처리)
             DataValue::Text(s) => match dialect {
@@ -309,7 +328,7 @@ impl SqlReverseGenerator {
                     other => format!(
                         "{} = {}",
                         Self::escape_identifier(pk_col, dialect),
-                        Self::value_to_sql_literal(other, dialect)
+                        Self::key_literal(other, dialect)
                     ),
                 });
             }
@@ -321,7 +340,7 @@ impl SqlReverseGenerator {
                     other => format!(
                         "{} = {}",
                         Self::escape_identifier(&cell.column_name, dialect),
-                        Self::value_to_sql_literal(other, dialect)
+                        Self::key_literal(other, dialect)
                     ),
                 };
                 clauses.push(val_str);
@@ -433,6 +452,40 @@ mod tests {
         let mut nopk = diff.clone();
         nopk.primary_keys.clear();
         assert!(SqlReverseGenerator::generate_bound(&nopk, DatabaseKind::Oracle).unwrap().1.is_empty());
+    }
+
+    #[test]
+    fn single_precision_keys_compare_in_the_column_type() {
+        let diff = |v: f64| RowDiff {
+            table_name: "t".into(),
+            schema_name: None,
+            action: RowChangeAction::Update,
+            primary_keys: HashMap::from([("r".to_string(), DataValue::Float(v))]),
+            changed_cells: vec![CellDiff { column_name: "r".into(), original_value: DataValue::Null, new_value: DataValue::Float(v) }],
+            insert_values: HashMap::new(),
+        };
+        // PostgreSQL: 조건만 따옴표로 감싼다
+        assert_eq!(SqlReverseGenerator::generate_sql(&diff(0.1), DatabaseKind::Postgres).unwrap(), "UPDATE \"t\" SET \"r\" = 0.1 WHERE \"r\" = '0.1';");
+        for kind in [DatabaseKind::Mssql, DatabaseKind::Oracle, DatabaseKind::Mysql, DatabaseKind::Sqlite] {
+            assert!(SqlReverseGenerator::generate_sql(&diff(0.1), kind).unwrap().ends_with(" = 0.1;"), "{kind:?}");
+        }
+        // PK 가 없는 표의 원본 값 비교도 같다
+        let mut nopk = diff(0.1);
+        nopk.primary_keys.clear();
+        nopk.changed_cells[0].original_value = DataValue::Float(0.1);
+        assert!(SqlReverseGenerator::generate_sql(&nopk, DatabaseKind::Postgres).unwrap().ends_with("WHERE \"r\" = '0.1';"));
+        // SQL Server 바인드: 조건만 글자로. 배정밀도에만 있는 값은 숫자 그대로 (FLOAT 컬럼과 정확히 비교)
+        let bound = |v: f64, kind| SqlReverseGenerator::generate_bound(&diff(v), kind).unwrap().1;
+        assert_eq!(bound(0.1, DatabaseKind::Mssql), [DataValue::Float(0.1), DataValue::Text("0.1".into())]);
+        assert_eq!(bound(0.30000000000000004, DatabaseKind::Mssql)[1], DataValue::Float(0.30000000000000004));
+        assert_eq!(bound(0.1, DatabaseKind::Oracle)[1], DataValue::Float(0.1));
+    }
+
+    #[test]
+    fn unsigned_integers_are_written_without_quotes() {
+        let v: DataValue = serde_json::from_str(r#"{"type":"UInt","value":18446744073709551615}"#).unwrap();
+        assert_eq!(v, DataValue::UInt(u64::MAX));
+        assert_eq!(SqlReverseGenerator::value_to_sql_literal(&v, DatabaseKind::Mysql), "18446744073709551615");
     }
 
     #[test]

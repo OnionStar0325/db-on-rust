@@ -2,6 +2,7 @@ import type { CellDiff, DataValue, RecordField, RowDiff } from '../types';
 import { postJson } from '../utils/api';
 import { valuesEqual } from '../utils/dataValue';
 import { dbKindFromUrl } from '../utils/dbKind';
+import { editCell } from '../utils/losslessJson';
 import { localizeServerNote } from '../utils/serverNotes';
 import { txModeOf } from './helpers';
 import type { QueryActions } from './queryActions';
@@ -47,6 +48,8 @@ export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx' | 'dr
     if (!queryResult || !gridContext?.table) return { diffs: [], error: t('app.notEditable') };
 
     const cols = queryResult.columns;
+    const kind = dbKindFromUrl(currentConnection!.connection_url);
+    const cell = (v: DataValue, i: number) => editCell(v, cols[i], kind);
     const colIndex = (name: string) => cols.findIndex((c) => c.name.toLowerCase() === name.toLowerCase());
     const pkNames = gridContext.primary_keys.map((pk) => cols[colIndex(pk)]?.name).filter(Boolean) as string[];
     const pkComplete = gridContext.primary_keys.length > 0 && pkNames.length === gridContext.primary_keys.length;
@@ -60,7 +63,7 @@ export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx' | 'dr
         ? pkNames
         : cols.filter((_, i) => original[i].type !== 'Json' && original[i].type !== 'Bytes').map((c) => c.name);
       if (keyCols.length === 0) return null;
-      return Object.fromEntries(keyCols.map((n) => [n, original[colIndex(n)]]));
+      return Object.fromEntries(keyCols.map((n) => [n, cell(original[colIndex(n)], colIndex(n))]));
     };
 
     const base = { table_name: gridContext.table, schema_name: gridContext.schema ?? undefined };
@@ -82,7 +85,9 @@ export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx' | 'dr
       const row = Number(key.slice(0, sep));
       if (deletedRows.has(row)) continue;
       const cells = byRow.get(row) ?? [];
-      cells.push({ column_name: key.slice(sep + 1), original_value: item.original, new_value: item.current });
+      const column = key.slice(sep + 1);
+      const i = colIndex(column);
+      cells.push({ column_name: column, original_value: cell(item.original, i), new_value: cell(item.current, i) });
       byRow.set(row, cells);
     }
     for (const [row, cells] of byRow) {
@@ -97,7 +102,7 @@ export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx' | 'dr
     for (const values of newRows) {
       const insert: Record<string, DataValue> = {};
       cols.forEach((c, i) => {
-        if (values[i] && values[i].type !== 'Null') insert[c.name] = values[i];
+        if (values[i] && values[i].type !== 'Null') insert[c.name] = cell(values[i], i);
       });
       diffs.push({ ...base, action: 'Insert', primary_keys: {}, changed_cells: [], insert_values: insert });
     }

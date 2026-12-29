@@ -17,7 +17,7 @@ import { ColumnMenu } from './grid/ColumnMenu';
 import { GridRow, RowHandlers } from './grid/GridRow';
 import {
   Cell, DEFAULT_ROW_HEIGHT, DEFAULT_WIDTH, FilterSpec, MAX_COMPARE, MIN_WIDTH, NULL_VALUE, OVERSCAN, PAGE_STEP, ROWNUM_WIDTH,
-  SortDir, SortSpec, compareCells, isApplyKey, matchesFilter, typeHint,
+  SortDir, SortSpec, compareCells, isApplyKey, matchesFilter, nullHint, typeHint,
 } from './grid/model';
 export type { Cell } from './grid/model';
 
@@ -538,7 +538,7 @@ export const ResultGrid = React.memo(function ResultGrid({
       return next;
     }
     const original = rows[row].values[col];
-    const next = parseEdited(text, original);
+    const next = parseEdited(text, rawOf(original) === null ? nullHint(columns[col], dbKind) : original);
     // 값이 바뀌지 않았으면 변경으로 취급하지 않는다
     if (!valuesEqual(next, current)) {
       before();

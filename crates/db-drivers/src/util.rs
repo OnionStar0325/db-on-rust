@@ -40,6 +40,25 @@ pub(crate) fn json_value(s: String) -> DataValue {
     }
 }
 
+/// 32비트 실수. f64 로 그대로 넓히면 저장한 값에 없던 자릿수가 보이므로 (0.1 → 0.10000000149011612),
+/// 저장한 값을 가리키는 가장 짧은 표기를 옮긴다
+#[cfg_attr(not(any(feature = "oracle", test)), allow(dead_code))]
+pub(crate) fn single_value(v: f32) -> DataValue {
+    DataValue::Float(v.to_string().parse().unwrap_or(v as f64))
+}
+
+/// Oracle NUMBER 의 글자 표기 → 자릿수를 잃지 않는 값 (i64 범위 정수 → Int, 짧은 소수 → Float, 그 외 문자열)
+#[cfg_attr(not(feature = "oracle"), allow(dead_code))]
+pub(crate) fn oracle_number(s: String) -> DataValue {
+    match s.parse::<i64>() {
+        Ok(i) => DataValue::Int(i),
+        Err(_) => match s.parse::<f64>() {
+            Ok(f) if s.len() <= 15 => DataValue::Float(f),
+            _ => DataValue::Text(s),
+        },
+    }
+}
+
 /// JSON 의 모든 숫자가 `serde_json::Value`(i64, u64, f64)에 값 그대로 담기는지
 fn json_numbers_fit(json: &str) -> bool {
     let bytes = json.as_bytes();
@@ -103,6 +122,26 @@ mod tests {
         assert!(matches!(text_or_json("plain".into()), DataValue::Text(_)));
         assert!(matches!(text_or_json("123".into()), DataValue::Text(_)));
         assert!(matches!(text_or_json(String::new()), DataValue::Text(_)));
+    }
+
+    #[test]
+    fn single_precision_values_use_their_shortest_text() {
+        for (v, want) in [(0.1f32, "0.1"), (1.2345678, "1.2345678"), (16777216.0, "16777216"), (-0.3, "-0.3"), (f32::MIN_POSITIVE, "1.1754944e-38"), (f32::MAX, "3.4028235e38")] {
+            let DataValue::Float(got) = single_value(v) else { panic!() };
+            assert_eq!(got, want.parse::<f64>().unwrap(), "{v}");
+            assert_eq!(got as f32, v, "the text identifies the stored value");
+        }
+        assert!(matches!(single_value(f32::NAN), DataValue::Float(f) if f.is_nan()));
+        assert!(matches!(single_value(f32::INFINITY), DataValue::Float(f) if f.is_infinite()));
+    }
+
+    #[test]
+    fn oracle_numbers_keep_every_digit() {
+        assert_eq!(oracle_number("42".into()), DataValue::Int(42));
+        assert_eq!(oracle_number("1234.5".into()), DataValue::Float(1234.5));
+        for s in ["1234567890.1234567890123456789", "0.3333333333333333333333333333333333333333", "18446744073709551615"] {
+            assert_eq!(oracle_number(s.into()), DataValue::Text(s.into()));
+        }
     }
 
     #[test]

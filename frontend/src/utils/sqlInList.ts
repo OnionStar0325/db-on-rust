@@ -107,6 +107,8 @@ export const sqlLiteral = (value: DataValue, kind: DatabaseKind, rawType = ''): 
   switch (value.type) {
     case 'Int':
     case 'Float':
+      // PostgreSQL 은 REAL 컬럼을 숫자 리터럴과 비교하면 배정밀도로 넓힌다 (0.1 인 행을 = 0.1 로 찾지 못한다)
+      if (kind === 'postgres' && rawType.toLowerCase() === 'float4') return `CAST(${String(value.value)} AS REAL)`;
       return value.exact ?? String(value.value);
     case 'Bool':
       if (kind === 'oracle' || kind === 'mssql') return value.value ? '1' : '0';

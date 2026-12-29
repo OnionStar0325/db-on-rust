@@ -89,4 +89,11 @@ describe('toSqlInList', () => {
     const out = toSqlInList(many, 'oracle', [], ['A', 'B']);
     expect(out.startsWith(`(("A", "B") IN ((0, 'x'),`)).toBe(true);
   });
+
+  it('compares a PostgreSQL REAL column in single precision', () => {
+    const f = { type: 'Float' as const, value: 0.1 };
+    expect(toSqlInList([[f]], 'postgres', ['FLOAT4'])).toBe('CAST(0.1 AS REAL)');
+    expect(toSqlInList([[f]], 'postgres', ['FLOAT8'])).toBe('0.1');
+    expect(toSqlInList([[f]], 'mssql', ['FLOAT4'])).toBe('0.1');
+  });
 });
