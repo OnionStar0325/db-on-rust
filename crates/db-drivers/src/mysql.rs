@@ -1,6 +1,7 @@
 //! MySQL / MariaDB 드라이버 (mysql_async).
 //!
-//! - 쿼리는 텍스트 프로토콜로 실행하고, 컬럼 타입/문자셋을 보고 값을 변환한다.
+//! - 쿼리는 텍스트 프로토콜로 실행하고, 컬럼 타입/문자셋을 보고 값을 변환한다. FLOAT 컬럼이 있는 조회만 바이너리 프로토콜로 읽는다
+//!   (`prepare_for_float`).
 //! - 커서: 전용 태스크가 연결과 결과 스트림을 소유하고 요청한 만큼만 읽는다 (서버가 결과를 스트리밍).
 //! - MySQL 에서 "스키마"는 데이터베이스다. 캐시 대상 스키마 = 데이터베이스 이름.
 //!
@@ -13,7 +14,7 @@ use db_core::{
 };
 use mysql_async::consts::ColumnType as MyType;
 use mysql_async::prelude::*;
-use mysql_async::{Column, Conn, Opts, Row, Value};
+use mysql_async::{Column, Conn, Opts, OptsBuilder, Row, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
@@ -57,6 +58,8 @@ pub async fn connect_conn(url: &str) -> Result<Conn, DbError> {
             "MySQL connection requires a user: mysql://user:password@host:3306/database".to_string(),
         ));
     }
+    // 준비한 문장은 `prepare` 가 모아서 닫는다: 드라이버가 하나씩 닫지 않게 그 개수보다 크게 둔다. URL 에 정한 값은 그대로 따른다
+    let opts = if opts.stmt_cache_size() == mysql_async::DEFAULT_STMT_CACHE_SIZE { OptsBuilder::from_opts(opts).stmt_cache_size(Some(2 * MAX_PREPARED)).into() } else { opts };
     Conn::new(opts).await.map_err(|e| {
         DbError::ConnectionError(format!(
             "MySQL connection failed: {}",
@@ -81,7 +84,7 @@ impl DbDriver for MysqlDriver {
     async fn connect(&self, connection_url: &str) -> Result<Box<dyn DbConnection>, DbError> {
         let conn = connect_conn(connection_url).await?;
         let cancel = Arc::new(MysqlCancel { url: connection_url.to_string(), id: conn.id() });
-        Ok(Box::new(MysqlConnection { conn: Arc::new(tokio::sync::Mutex::new(conn)), cancel }))
+        Ok(Box::new(MysqlConnection { conn: Arc::new(tokio::sync::Mutex::new(conn)), cancel, prepared: Arc::default() }))
     }
 
     async fn schema_provider(&self, connection_url: &str) -> Result<Box<dyn SchemaProvider>, DbError> {
@@ -155,10 +158,29 @@ fn column_meta(col: &Column) -> ColumnMeta {
     }
 }
 
-fn fmt_time(neg: bool, days: u32, h: u8, m: u8, s: u8, us: u32) -> String {
+fn fmt_time(neg: bool, days: u32, h: u8, m: u8, s: u8, us: u32, decimals: u8) -> String {
     let hours = days * 24 + h as u32;
     let base = format!("{}{:02}:{:02}:{:02}", if neg { "-" } else { "" }, hours, m, s);
-    if us > 0 { format!("{base}.{us:06}") } else { base }
+    base + &fraction(us, decimals)
+}
+
+/// 텍스트 프로토콜과 같은 소수 초: 컬럼에 정한 자릿수만큼 쓴다 (DATETIME(3) → `.500`, 0 이면 없음)
+fn fraction(us: u32, decimals: u8) -> String {
+    match decimals {
+        0 => String::new(),
+        d @ 1..=6 => format!(".{us:06}")[..1 + d as usize].to_string(),
+        _ if us > 0 => format!(".{us:06}"),
+        _ => String::new(),
+    }
+}
+
+/// 자릿수를 정하지 않은 실수 컬럼의 decimals
+const NOT_FIXED_DEC: u8 = 31;
+
+/// FLOAT(M,D), DOUBLE(M,D) 는 텍스트 프로토콜처럼 소수 D 자리로 쓴다
+fn fixed_decimals(v: f64, col: &Column) -> Option<DataValue> {
+    let d = Some(col.decimals()).filter(|d| *d < NOT_FIXED_DEC)?;
+    format!("{v:.*}", d as usize).parse().ok().map(DataValue::Float)
 }
 
 fn convert_value(v: &Value, col: &Column) -> DataValue {
@@ -166,20 +188,18 @@ fn convert_value(v: &Value, col: &Column) -> DataValue {
         Value::NULL => DataValue::Null,
         Value::Int(i) => DataValue::Int(*i),
         Value::UInt(u) => unsigned_value(*u),
-        Value::Float(f) => DataValue::Float(*f as f64),
-        Value::Double(d) => DataValue::Float(*d),
+        Value::Float(f) => fixed_decimals(*f as f64, col).unwrap_or_else(|| crate::util::single_value(*f)),
+        Value::Double(d) => fixed_decimals(*d, col).unwrap_or(DataValue::Float(*d)),
         Value::Date(y, mo, d, h, mi, s, us) => {
             let date_only = matches!(col.column_type(), MyType::MYSQL_TYPE_DATE | MyType::MYSQL_TYPE_NEWDATE);
             let mut out = format!("{y:04}-{mo:02}-{d:02}");
             if !date_only {
                 out.push_str(&format!(" {h:02}:{mi:02}:{s:02}"));
-                if *us > 0 {
-                    out.push_str(&format!(".{us:06}"));
-                }
+                out.push_str(&fraction(*us, col.decimals()));
             }
             DataValue::DateTime(out)
         }
-        Value::Time(neg, days, h, m, s, us) => DataValue::DateTime(fmt_time(*neg, *days, *h, *m, *s, *us)),
+        Value::Time(neg, days, h, m, s, us) => DataValue::DateTime(fmt_time(*neg, *days, *h, *m, *s, *us, col.decimals())),
         Value::Bytes(b) => convert_bytes(b, col),
     }
 }
@@ -247,6 +267,7 @@ fn convert_row(row: &Row, cols: &[Column]) -> RowData {
 pub struct MysqlConnection {
     conn: Arc<tokio::sync::Mutex<Conn>>,
     cancel: Arc<MysqlCancel>,
+    prepared: Arc<PreparedList>,
 }
 
 /// MySQL/MariaDB 취소 요청: 새 연결에서 `KILL QUERY <연결 ID>` 로 실행 중인 문장만 멈춘다 (연결은 유지)
@@ -297,6 +318,132 @@ impl RowCursor for MysqlCursor {
     }
 }
 
+type CursorStart = Result<(Vec<ColumnMeta>, Option<u64>), DbError>;
+
+/// 연결에 준비해 둔 문장 (준비한 순서)
+type PreparedList = std::sync::Mutex<Vec<mysql_async::Statement>>;
+
+/// 연결 하나에 준비해 두는 문장 수
+const MAX_PREPARED: usize = 128;
+
+/// 문장을 준비한다 (같은 문장은 연결의 캐시를 재사용). 캐시에서 꺼냈는지도 알려 준다.
+/// 문장이 많아지면 오래된 절반을 한꺼번에 닫는다: 닫기 요청에는 응답이 없어서, 바로 이어 다른 요청을 보내면 포트 포워딩 같은
+/// 중계를 거치는 연결에서 40ms 쯤 기다린다. 하나씩 닫으면 새 문장마다 기다리게 된다
+async fn prepare(conn: &mut Conn, sql: &str, list: &PreparedList) -> mysql_async::Result<(mysql_async::Statement, bool)> {
+    let stmt = conn.prep(sql).await?;
+    let old: Vec<_> = {
+        let mut list = list.lock().unwrap_or_else(|e| e.into_inner());
+        if list.iter().any(|s| s.id() == stmt.id()) {
+            return Ok((stmt, true));
+        }
+        list.push(stmt.clone());
+        if list.len() > MAX_PREPARED { list.drain(..MAX_PREPARED / 2).collect() } else { Vec::new() }
+    };
+    for s in old {
+        conn.close(s).await?;
+    }
+    Ok((stmt, false))
+}
+
+/// 텍스트 프로토콜은 FLOAT 를 6자리로 줄여 보낸다 (1.2345678 → 1.23457). 그 값으로는 행을 다시 찾지 못하고 잘못된 값을 보여 준다.
+/// 결과에 자릿수를 정하지 않은 FLOAT 컬럼이 있으면 준비한 문장을 돌려준다: 바이너리 프로토콜은 저장한 32비트 값을 그대로 보낸다.
+/// 준비만으로는 실행되지 않으므로 사용자의 문장은 한 번만 실행된다.
+/// 준비한 문장은 연결의 캐시에 남는다 (`prepare`). 캐시에서 꺼낸 문장은 컬럼 형식이 그 뒤에 바뀌었을 수 있으므로 FLOAT 가 없어도 그대로 실행한다
+/// (서버가 바뀐 형식으로 다시 준비한다). 그래서 같은 조회를 다시 하면 요청도 한 번뿐이다.
+/// 준비할 수 없는 문장(여러 문장 등)은 None 이고, 오류가 있으면 텍스트로 실행할 때 서버가 같은 오류를 알린다
+async fn prepare_for_float(conn: &mut Conn, sql: &str, list: &PreparedList, token: &CancellationToken) -> Result<Option<mysql_async::Statement>, DbError> {
+    const QUERY_INTERRUPTED: u16 = 1317;
+    if !may_return_float(sql) {
+        return Ok(None);
+    }
+    let prepared = prepare(conn, sql, list).await;
+    // 준비하는 동안 취소했으면 실행하지 않는다
+    if token.is_cancelled() {
+        return Err(DbError::Cancelled);
+    }
+    match prepared {
+        Ok((stmt, cached)) => Ok((stmt.num_params() == 0 && (cached || stmt.columns().iter().any(is_plain_float))).then_some(stmt)),
+        Err(mysql_async::Error::Server(e)) if e.code != QUERY_INTERRUPTED => Ok(None),
+        Err(e) => Err(qerr(e)),
+    }
+}
+
+/// 준비한 문장을 서버가 다시 준비하지 못해 실행하지 않았다는 오류인지
+fn not_reprepared(e: &mysql_async::Error) -> bool {
+    matches!(e, mysql_async::Error::Server(e) if e.code == 1615)
+}
+
+/// 테이블을 읽는 조회문인지. ROW_COUNT() 처럼 앞 문장의 상태를 묻는 `SELECT` 는 준비 요청을 끼워 넣지 않는다
+fn may_return_float(sql: &str) -> bool {
+    let sql = sql.trim_start_matches(|c: char| c == '(' || c.is_whitespace());
+    let has = |word: &str| sql.as_bytes().windows(word.len()).any(|w| w.eq_ignore_ascii_case(word.as_bytes()));
+    db_core::is_query_sql(sql) && has("from") && !has("row_count") && !has("found_rows")
+}
+
+/// 표시 자릿수를 정하지 않은 FLOAT. FLOAT(M,D) 는 텍스트로도 값을 알아볼 만큼 보낸다
+fn is_plain_float(col: &Column) -> bool {
+    col.column_type() == MyType::MYSQL_TYPE_FLOAT && col.decimals() >= NOT_FIXED_DEC
+}
+
+/// 결과를 끝까지 읽는다: 컬럼, 행, 반영 행 수
+async fn read_all<P: Protocol>(mut result: mysql_async::QueryResult<'_, '_, P>) -> Result<(Vec<Column>, Vec<Row>, u64), DbError> {
+    let cols: Vec<Column> = result.columns_ref().to_vec();
+    let raw: Vec<Row> = result.collect().await.map_err(qerr)?;
+    let affected = result.affected_rows();
+    result.drop_result().await.map_err(qerr)?;
+    Ok((cols, raw, affected))
+}
+
+/// 커서 태스크의 본체: 시작을 알리고, 요청한 만큼씩 읽어 보낸다
+async fn serve_cursor<P: Protocol>(
+    result: mysql_async::Result<mysql_async::QueryResult<'_, '_, P>>,
+    init_tx: tokio::sync::oneshot::Sender<CursorStart>,
+    mut cmd_rx: tokio::sync::mpsc::UnboundedReceiver<FetchCmd>,
+) {
+    let mut result = match result {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = init_tx.send(Err(qerr(e)));
+            return;
+        }
+    };
+    let cols: Vec<Column> = result.columns_ref().to_vec();
+    // 결과 집합이 없는 문장(DML 등)은 이미 실행이 끝났다: 반영 행 수를 함께 알린다
+    let affected = cols.is_empty().then(|| result.affected_rows());
+    let _ = init_tx.send(Ok((cols.iter().map(column_meta).collect(), affected)));
+
+    // 한 행 미리 읽어 "더 있는지"를 정확히 알려 준다
+    let mut pending: Option<RowData> = None;
+    let mut finished = cols.is_empty();
+
+    while let Some(cmd) = cmd_rx.recv().await {
+        let mut out: Vec<RowData> = Vec::new();
+        let mut error: Option<DbError> = None;
+        if let Some(p) = pending.take() {
+            out.push(p);
+        }
+        while error.is_none() && !finished && out.len() < cmd.n {
+            match result.next().await {
+                Ok(Some(row)) => out.push(convert_row(&row, &cols)),
+                Ok(None) => finished = true,
+                Err(e) => error = Some(qerr(e)),
+            }
+        }
+        if error.is_none() && !finished && out.len() >= cmd.n {
+            match result.next().await {
+                Ok(Some(row)) => pending = Some(convert_row(&row, &cols)),
+                Ok(None) => finished = true,
+                Err(e) => error = Some(qerr(e)),
+            }
+        }
+        let done = finished && pending.is_none();
+        let _ = cmd.reply.send(match error {
+            Some(e) => Err(e),
+            None => Ok((out, done)),
+        });
+    }
+}
+
 #[async_trait]
 impl DbConnection for MysqlConnection {
     fn cancel_handle(&self) -> Option<Arc<dyn CancelHandle>> {
@@ -307,15 +454,21 @@ impl DbConnection for MysqlConnection {
         &mut self,
         sql: &str,
         _params: &[BoundValue],
-        _cancel_token: CancellationToken,
+        token: CancellationToken,
     ) -> Result<QueryResult, DbError> {
         let start = Instant::now();
         let mut conn = self.conn.lock().await;
-        let mut result = conn.query_iter(sql).await.map_err(qerr)?;
-        let cols: Vec<Column> = result.columns_ref().to_vec();
-        let raw: Vec<Row> = result.collect().await.map_err(qerr)?;
-        let affected = result.affected_rows();
-        result.drop_result().await.map_err(qerr)?;
+        let mut read = None;
+        if let Some(stmt) = prepare_for_float(&mut conn, sql, &self.prepared, &token).await? {
+            match conn.exec_iter(stmt, ()).await {
+                Err(e) if not_reprepared(&e) => {}
+                result => read = Some(read_all(result.map_err(qerr)?).await?),
+            }
+        }
+        let (cols, raw, affected) = match read {
+            Some(r) => r,
+            None => read_all(conn.query_iter(sql).await.map_err(qerr)?).await?,
+        };
 
         let rows: Vec<RowData> = raw.iter().map(|r| convert_row(r, &cols)).collect();
         let total_rows = rows.len();
@@ -333,57 +486,28 @@ impl DbConnection for MysqlConnection {
         &mut self,
         sql: &str,
         _params: &[BoundValue],
-        _cancel_token: CancellationToken,
+        token: CancellationToken,
     ) -> Result<Box<dyn RowCursor>, DbError> {
         let conn = Arc::clone(&self.conn);
+        let prepared = Arc::clone(&self.prepared);
         let sql = sql.to_string();
-        let (init_tx, init_rx) = tokio::sync::oneshot::channel::<Result<(Vec<ColumnMeta>, Option<u64>), DbError>>();
-        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<FetchCmd>();
+        let (init_tx, init_rx) = tokio::sync::oneshot::channel::<CursorStart>();
+        let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel::<FetchCmd>();
 
         tokio::spawn(async move {
             let mut guard = conn.lock_owned().await;
-            let mut result = match guard.query_iter(sql.as_str()).await {
-                Ok(r) => r,
+            match prepare_for_float(&mut guard, &sql, &prepared, &token).await {
+                Ok(Some(stmt)) => match guard.exec_iter(stmt, ()).await {
+                    Err(e) if not_reprepared(&e) => {}
+                    result => return serve_cursor(result, init_tx, cmd_rx).await,
+                },
+                Ok(None) => {}
                 Err(e) => {
-                    let _ = init_tx.send(Err(qerr(e)));
+                    let _ = init_tx.send(Err(e));
                     return;
                 }
-            };
-            let cols: Vec<Column> = result.columns_ref().to_vec();
-            // 결과 집합이 없는 문장(DML 등)은 이미 실행이 끝났다: 반영 행 수를 함께 알린다
-            let affected = cols.is_empty().then(|| result.affected_rows());
-            let _ = init_tx.send(Ok((cols.iter().map(column_meta).collect(), affected)));
-
-            // 한 행 미리 읽어 "더 있는지"를 정확히 알려 준다
-            let mut pending: Option<RowData> = None;
-            let mut finished = cols.is_empty();
-
-            while let Some(cmd) = cmd_rx.recv().await {
-                let mut out: Vec<RowData> = Vec::new();
-                let mut error: Option<DbError> = None;
-                if let Some(p) = pending.take() {
-                    out.push(p);
-                }
-                while error.is_none() && !finished && out.len() < cmd.n {
-                    match result.next().await {
-                        Ok(Some(row)) => out.push(convert_row(&row, &cols)),
-                        Ok(None) => finished = true,
-                        Err(e) => error = Some(qerr(e)),
-                    }
-                }
-                if error.is_none() && !finished && out.len() >= cmd.n {
-                    match result.next().await {
-                        Ok(Some(row)) => pending = Some(convert_row(&row, &cols)),
-                        Ok(None) => finished = true,
-                        Err(e) => error = Some(qerr(e)),
-                    }
-                }
-                let done = finished && pending.is_none();
-                let _ = cmd.reply.send(match error {
-                    Some(e) => Err(e),
-                    None => Ok((out, done)),
-                });
             }
+            serve_cursor(guard.query_iter(sql.as_str()).await, init_tx, cmd_rx).await;
         });
 
         let (columns, affected) = init_rx
@@ -402,7 +526,8 @@ impl DbConnection for MysqlConnection {
         if !params.is_empty() {
             // 바인드 변수 (?): 서버 쪽 준비 문장으로 실행한다 (같은 문장은 연결의 문장 캐시를 재사용)
             let values: Vec<mysql_async::Value> = params.iter().map(|p| mysql_param(&p.value)).collect();
-            let result = conn.exec_iter(sql, mysql_async::Params::Positional(values)).await.map_err(qerr)?;
+            let (stmt, _) = prepare(&mut conn, sql, &self.prepared).await.map_err(qerr)?;
+            let result = conn.exec_iter(stmt, mysql_async::Params::Positional(values)).await.map_err(qerr)?;
             let affected = result.affected_rows();
             result.drop_result().await.map_err(qerr)?;
             return Ok(affected);
@@ -720,8 +845,33 @@ mod tests {
 
     #[test]
     fn formats_time_values() {
-        assert_eq!(fmt_time(false, 0, 1, 2, 3, 0), "01:02:03");
-        assert_eq!(fmt_time(true, 1, 2, 3, 4, 500000), "-26:03:04.500000");
+        assert_eq!(fmt_time(false, 0, 1, 2, 3, 0, 0), "01:02:03");
+        assert_eq!(fmt_time(true, 1, 2, 3, 4, 500000, 6), "-26:03:04.500000");
+        assert_eq!(fmt_time(false, 0, 1, 2, 3, 0, 3), "01:02:03.000");
+        assert_eq!(fmt_time(false, 0, 1, 2, 3, 120000, 2), "01:02:03.12");
+    }
+
+    #[test]
+    fn floats_show_the_stored_single_precision_value() {
+        let plain = Column::new(MyType::MYSQL_TYPE_FLOAT).with_decimals(NOT_FIXED_DEC);
+        assert_eq!(convert_value(&Value::Float(1.2345678), &plain), DataValue::Float(1.2345678));
+        assert_eq!(convert_value(&Value::Float(0.1), &plain), DataValue::Float(0.1));
+        assert_eq!(convert_value(&Value::Float(f32::MAX), &plain), DataValue::Float(3.4028235e38));
+        assert!(is_plain_float(&plain));
+        // FLOAT(10,2): 텍스트 프로토콜과 같은 표기
+        let fixed = Column::new(MyType::MYSQL_TYPE_FLOAT).with_decimals(2);
+        assert_eq!(convert_value(&Value::Float(1234567.9), &fixed), DataValue::Float(1234567.88));
+        assert!(!is_plain_float(&fixed));
+    }
+
+    #[test]
+    fn only_table_queries_are_prepared_to_look_for_floats() {
+        for sql in ["SELECT f FROM t", "with a as (select 1) select * From a", "(SELECT f FROM t) UNION SELECT 1"] {
+            assert!(may_return_float(sql), "{sql}");
+        }
+        for sql in ["SELECT 1", "SELECT ROW_COUNT() FROM dual", "SELECT FOUND_ROWS() FROM dual", "UPDATE t SET a = 1", "DELETE FROM t", "SHOW TABLES FROM x"] {
+            assert!(!may_return_float(sql), "{sql}");
+        }
     }
 
     #[test]
