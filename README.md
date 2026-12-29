@@ -15,11 +15,45 @@ Rust와 비동기 런타임(Tokio)으로 구동되는 크로스플랫폼 멀티 
 - 📖 **사용 설명서**: [https://onionstar0325.github.io/db-on-rust/manual/](https://onionstar0325.github.io/db-on-rust/manual/) (인터넷 없이 보려면 Releases의 `db-on-rust-<버전>-manual.zip`)
 - ⬇️ **내려받기**: [Releases](https://github.com/OnionStar0325/db-on-rust/releases/latest) (Windows, macOS, Linux)
 
-![결과 그리드에서 셀 두 개를 고치고 UPDATE 문을 확인한 뒤 DB에 적용하는 화면](docs/manual/video/grid-edit.gif)
-
 ---
 
 ## 🌟 주요 기능
+
+### 1. 빠른 SQL 작성
+
+테이블, 별칭 뒤의 컬럼, 키워드를 입력하는 대로 추천합니다. 이름 몇 글자만 치고 <kbd>Enter</kbd>로 골라 조인 쿼리를 완성하고 바로 실행합니다.
+
+![자동 완성으로 테이블과 컬럼을 골라 조인 쿼리를 쓰고 실행하는 화면](docs/manual/video/readme-autocomplete.gif)
+
+### 2. 쉬운 데이터 탐색
+
+컬럼이 많은 결과에서는 <kbd>Ctrl</kbd>+<kbd>O</kbd>를 누르고 이름 일부를 입력해 원하는 컬럼으로 바로 이동합니다.
+
+![결과 그리드에서 컬럼 이름 일부를 입력해 멀리 있는 컬럼으로 이동하는 화면](docs/manual/video/readme-goto-column.gif)
+
+JSON View는 선택한 행을 JSON으로 펼쳐 보여 주고, 키워드나 정규식으로 거릅니다. 찾은 줄을 누르면 그리드도 그 컬럼으로 이동합니다.
+
+![JSON View에서 키워드와 정규식으로 값을 찾고, 찾은 줄을 눌러 그리드의 컬럼으로 이동하는 화면](docs/manual/video/readme-json-search.gif)
+
+### 3. 쉬운 업데이트
+
+그리드에서 셀을 고치면 실행할 `UPDATE` 문이 바로 만들어집니다. 문장을 확인하고 **Apply**를 눌러 DB에 적용합니다.
+
+![결과 그리드에서 셀 두 개를 고치고 UPDATE 문을 확인한 뒤 DB에 적용하는 화면](docs/manual/video/grid-edit.gif)
+
+### 4. 레코드 비교
+
+행을 여러 개 고르고 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd>를 누르면 나란히 놓고 다른 값을 강조합니다. 다른 컬럼만 모아 보거나 JSON으로 비교할 수도 있습니다.
+
+![행 세 개를 골라 나란히 비교하고 다른 컬럼만 모아 보는 화면](docs/manual/video/readme-row-compare.gif)
+
+### 5. 멀티 DB 실행 및 비교
+
+쿼리 하나를 여러 DB에서 함께 실행하고 결과를 한 그리드에 모아 봅니다. **차이**를 누르면 기준 DB와 값이 다르거나 한쪽에만 있는 행만 보여 줍니다.
+
+![운영, 스테이징, 개발 DB에서 같은 쿼리를 실행해 한 그리드로 보고 차이만 골라 보는 화면](docs/manual/video/readme-multi-db.gif)
+
+### 전체 기능
 
 1. **Multi-Database 지원 & 유연한 확장성**
    - Oracle, Microsoft SQL Server, MySQL / MariaDB, PostgreSQL, SQLite 기본 지원.

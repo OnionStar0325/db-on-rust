@@ -1,4 +1,4 @@
-"""사용 설명서 영상(docs/manual/video)을 녹화한다.
+"""사용 설명서와 README 의 영상(docs/manual/video)을 녹화한다.
 
     python scripts/record-manual.py [장면 이름 ...]      # 생략하면 모든 장면
 
@@ -8,6 +8,7 @@
 - 접속은 임시 서버의 메모리에만 두고 화면에는 접속 이름(CONN_NAME)만 나온다.
 - 실시간 녹화 대신 화면을 한 장씩 찍고 장마다 표시 시간을 정한다 (느린 PC 에서도 결과가 같고 글자가 또렷하다).
 - 결과: <장면>.mp4 (H.264, 소리 없음), <장면>.png (재생 전에 보이는 대표 화면, poster), README 에 쓰는 장면은 <장면>.gif
+- readme-* 장면은 README 에만 쓴다. Oracle 없이 임시 SQLite 파일로 찍고 <장면>.gif 만 남긴다.
 """
 import contextlib
 import json
@@ -16,6 +17,7 @@ import pathlib
 import re
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -32,6 +34,10 @@ SCALE = 1.5
 FPS = 25
 
 CONN_NAME = "Shop DB (Oracle)"
+
+# README 영상은 본문 폭에 맞춰 줄어들므로 같은 화면을 125% 로 확대한 상태로 찍는다 (이미지 크기는 다른 영상과 같다)
+README_ZOOM = 1.25
+README_CONNS = [("Shop DB (Prod)", "production"), ("Shop DB (Staging)", "staging"), ("Shop DB (Dev)", "development")]
 
 # 마우스 포인터와 누른 키 자막 (헤드리스 화면에는 포인터가 없다). 두 언어판이 함께 쓰므로 자막은 키 이름만 쓴다
 OVERLAY = """() => {
@@ -114,7 +120,12 @@ class Recorder:
                 self.page.wait_for_timeout(settle)
             self.shot(seconds)
 
-    def save(self, name, poster):
+    def save_gif(self, name):
+        """README 에만 쓰는 장면: GIF 만 남긴다"""
+        self.save(name, None, self.dir)
+        make_gif(name, width=1440, src=self.dir, colors=256, stats="full")  # 작은 아이콘의 색까지 남긴다
+
+    def save(self, name, poster, out=OUT):
         OUT.mkdir(parents=True, exist_ok=True)
         lst = self.dir / "list.txt"
         rows = [f"file '{p.name}'\nduration {d:.4f}" for p, d in self.frames]
@@ -122,17 +133,18 @@ class Recorder:
         subprocess.run(
             ["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(lst), "-an", "-r", str(FPS),
              "-c:v", "libx264", "-preset", "veryslow", "-crf", "24", "-tune", "animation", "-pix_fmt", "yuv420p",
-             "-movflags", "+faststart", str(OUT / f"{name}.mp4")], check=True)
-        shutil.copyfile(poster, OUT / f"{name}.png")
+             "-movflags", "+faststart", str(out / f"{name}.mp4")], check=True)
+        if poster:
+            shutil.copyfile(poster, out / f"{name}.png")
         total = sum(d for _, d in self.frames)
-        print(f"{name}: {total:.1f}s, {len(self.frames)} frames, {(OUT / f'{name}.mp4').stat().st_size // 1024} KB")
+        print(f"{name}: {total:.1f}s, {len(self.frames)} frames, {(out / f'{name}.mp4').stat().st_size // 1024} KB")
 
 
-def make_gif(name, width=900, fps=8):
+def make_gif(name, width=900, fps=8, src=OUT, colors=96, stats="diff"):
     """README 용 GIF (GitHub 는 README 안의 저장소 영상을 바로 재생하지 않는다)"""
     gif = OUT / f"{name}.gif"
-    vf = f"fps={fps},scale={width}:-2:flags=lanczos,split[a][b];[a]palettegen=max_colors=96:stats_mode=diff[p];[b][p]paletteuse=dither=none:diff_mode=rectangle"
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(OUT / f"{name}.mp4"), "-vf", vf, str(gif)], check=True)
+    vf = f"fps={fps},scale={width}:-2:flags=lanczos,split[a][b];[a]palettegen=max_colors={colors}:stats_mode={stats}[p];[b][p]paletteuse=dither=none:diff_mode=rectangle"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src / f"{name}.mp4"), "-vf", vf, str(gif)], check=True)
     print(f"{gif.name}: {gif.stat().st_size // 1024} KB")
 
 
@@ -394,6 +406,186 @@ def live_template(page, frames, db):
     r.save("live-template", poster)
 
 
+def ready(page, sql, wait_for, bottom=0):
+    """README 장면 준비: 쿼리를 실행해 두고, bottom 만큼 하단 패널 경계를 옮긴다"""
+    run_sql(page, sql)
+    page.locator("th", has_text=wait_for).first.wait_for()
+    if bottom:
+        drag(page, 0, bottom)
+    page.wait_for_timeout(600)
+
+
+def readme_autocomplete(page, frames, db):
+    """README 1. 자동 완성으로 조인 쿼리를 쓰고 실행 -> * 를 컬럼으로 바꿔 다시 실행"""
+    warm_up(page)
+    page.get_by_title("패널 닫기").click()
+    set_sql(page, "")
+    r = Recorder(page, frames)
+    popup = page.locator(".suggest-widget.visible")
+
+    def pick(text, want):
+        r.type(text, 0.12, settle=250)
+        popup.locator(".monaco-list-row", has_text=want).first.wait_for()
+        for _ in range(8):
+            if want in popup.locator(".monaco-list-row.focused").inner_text():
+                break
+            page.keyboard.press("ArrowDown")
+            page.wait_for_timeout(150)
+            r.shot(0.25)
+        assert want in popup.locator(".monaco-list-row.focused").inner_text()
+        r.shot(0.8)
+        r.key("Enter", hold=0.35)
+
+    def plain(text):
+        r.type(text, 0.045)
+        page.wait_for_timeout(300)
+        if popup.count():
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(100)
+
+    def run(col):
+        r.key("Control+Enter", hold=0.3)
+        page.locator("th", has_text=col).first.wait_for()
+        page.wait_for_timeout(500)
+
+    r.shot(0.5)
+    plain("SELECT * FROM ")
+    pick("ord", "orders")
+    plain(" o")
+    page.keyboard.press("Enter")
+    plain("JOIN ")
+    pick("cus", "customers")
+    plain(" c ON c.id = ")
+    pick("o.cus", "customer_id")
+    page.keyboard.press("Enter")
+    plain("WHERE ")
+    pick("o.st", "status")
+    plain(" = 'PAID';")
+    run("customer_id")
+    r.shot(1.2)
+    r.click(word(page, 1, "*"), double=True)
+    pick("c.na", "name")
+    plain(", ")
+    pick("c.gr", "grade")
+    plain(", ")
+    pick("o.am", "amount")
+    run("grade")
+    r.shot(2.2)
+    text = page.locator(".monaco-editor .view-lines").first.inner_text().replace("\u00a0", " ")
+    assert "SELECT c.name, c.grade, o.amount FROM orders o" in text and "ON c.id = o.customer_id" in text, text
+    r.save_gif("readme-autocomplete")
+
+
+def readme_goto_column(page, frames, db):
+    """README 2-1. 컬럼 바로가기: Ctrl+O -> 이름 일부로 찾아 멀리 있는 컬럼으로 이동 (두 번)"""
+    ready(page, "SELECT * FROM shipments ORDER BY id;", "tracking_no", bottom=-120)
+    page.get_by_title("패널 닫기").click()
+    r = Recorder(page, frames)
+    r.shot(0.8)
+    r.click(page.locator('td[data-cell="2_1"]'))
+    r.shot(0.4)
+    for text, want, hold in (("deliv", "delivered_at", 1.8), ("destcity", "dest_city", 1.8)):
+        r.key("Control+O", hold=0.7)
+        box = page.get_by_placeholder("이동할 컬럼 이름 또는 번호...")
+        r.type(text, 0.14, settle=80)
+        r.shot(0.7)
+        while want not in page.locator("[data-idx].bg-jb-accent\\/25").inner_text():
+            r.key("ArrowDown", "↓", hold=0.45)
+        r.shot(0.4)
+        r.key("Enter", hold=0.5)
+        box.wait_for(state="detached")
+        page.wait_for_timeout(300)
+        r.shot(hold)
+    r.save_gif("readme-goto-column")
+
+
+def readme_json_search(page, frames, db):
+    """README 2-2. JSON View: 행을 고르고 검색 -> 찾은 줄을 눌러 그 컬럼으로 이동"""
+    ready(page, "SELECT * FROM shipments ORDER BY id;", "tracking_no", bottom=-60)
+    drag(page, 1, -120)
+    r = Recorder(page, frames)
+    r.shot(0.6)
+    r.click(page.locator('td[data-cell="1_1"]'))
+    r.shot(1.4)
+    find = page.get_by_placeholder("키워드 또는")
+    r.click(find)
+    r.type("city", 0.16, settle=60)
+    r.shot(1.6)
+    r.click(page.locator("aside [data-hl], aside div.cursor-pointer", has_text='"dest_city"').first)
+    page.wait_for_timeout(400)
+    r.shot(1.8)
+    r.click(find)
+    r.key("Control+A", hold=0.3)
+    r.type("/_at$/", 0.16, settle=60)
+    r.shot(1.4)
+    r.click(page.locator("aside div.cursor-pointer", has_text='"delivered_at"').first)
+    page.wait_for_timeout(400)
+    r.shot(2.0)
+    r.save_gif("readme-json-search")
+
+
+def readme_row_compare(page, frames, db):
+    """README 4. 행 비교: 행 번호로 세 행 선택 -> Ctrl+Shift+D -> 다른 컬럼만 -> JSON"""
+    ready(page, "SELECT * FROM shipments WHERE order_id = 1042 ORDER BY id;", "tracking_no", bottom=-60)
+    r = Recorder(page, frames)
+    r.shot(0.8)
+    number = lambda i: page.locator(f'tbody tr[data-row="{i}"] td').first
+    r.click(number(0))
+    page.keyboard.down("Control")
+    r.caption("Ctrl+Click")
+    r.click(number(1))
+    r.click(number(2))
+    page.keyboard.up("Control")
+    r.shot(0.5)
+    r.caption(None)
+    r.key("Control+Shift+D", hold=0.4)
+    box = page.locator("[aria-labelledby=row-compare-title]")
+    box.wait_for()
+    page.wait_for_timeout(400)
+    r.shot(2.2)
+    r.click(box.get_by_text("다른 컬럼만"))
+    r.shot(2.4)
+    r.click(box.get_by_role("tab", name="JSON"))
+    r.shot(2.4)
+    r.save_gif("readme-row-compare")
+
+
+def readme_multi_db(page, frames, db):
+    """README 5. 멀티 탭: 대상 세 개 선택 -> 함께 실행 -> 한 그리드 -> 차이"""
+    page.get_by_title("패널 닫기").click()
+    drag(page, 0, -100)
+    r = Recorder(page, frames)
+    r.shot(0.5)
+    r.click(page.get_by_title("탭 종류 선택해서 추가"))
+    r.click(page.get_by_text("멀티 탭 (여러 DB 동시 실행)"))
+    page.get_by_text("멀티 탭 대상 DB 선택").wait_for()
+    r.shot(0.6)
+    for name, _ in README_CONNS:
+        row = page.locator("div.fixed label", has_text=name)
+        if not row.locator("input").is_checked():
+            r.click(row.locator("input"))
+    r.click(page.get_by_role("button", name="대상 3개 적용"))
+    page.wait_for_timeout(500)
+    page.evaluate("() => document.querySelector('.monaco-editor .native-edit-context, .monaco-editor textarea.inputarea').focus()")
+    page.keyboard.press("Control+A")
+    r.type("SELECT id, name, price, stock FROM products", 0.035)
+    page.keyboard.press("Escape")
+    r.shot(0.3)
+    r.key("Control+Enter", hold=0.3)
+    page.locator("th", has_text="CONNECTION").first.wait_for()
+    page.wait_for_timeout(600)
+    r.shot(1.4)
+    r.click(page.locator("th", has_text="id").first, at=(0.25, 0.5))  # 같은 상품끼리 모은다
+    r.shot(1.8)
+    r.click(page.get_by_role("button", name="차이", exact=True))
+    page.locator("[data-status]").first.wait_for()
+    page.wait_for_timeout(500)
+    r.shot(1.6)
+    r.move(page.locator("[data-status=diff]").nth(2), at=(0.7, 0.5))
+    r.shot(3.0)
+    r.save_gif("readme-multi-db")
+
+
 SCENES = {
     "grid-edit": grid_edit,
     "autocomplete": autocomplete,
@@ -401,7 +593,65 @@ SCENES = {
     "query-compare": query_compare,
     "multi-results": multi_results,
     "live-template": live_template,
+    "readme-autocomplete": readme_autocomplete,
+    "readme-goto-column": readme_goto_column,
+    "readme-json-search": readme_json_search,
+    "readme-row-compare": readme_row_compare,
+    "readme-multi-db": readme_multi_db,
 }
+
+
+def sample_sqlite(path, level):
+    """README 장면용 샘플 DB. 값은 모두 행 번호로 계산하고, 환경마다 products 몇 줄만 다르게 한다"""
+    given = ("Minji", "Junho", "Sora", "Daniel", "Hana", "Woojin", "Emma", "Lucas")
+    family = ("Kim", "Lee", "Park", "Choi", "Jung", "Han", "Yoon")
+    cities = ("Seoul", "Busan", "Incheon", "Daegu", "Jeju")
+    person = lambda n: f"{given[n % 8]} {family[n % 7]}"
+    con = sqlite3.connect(path)
+    con.executescript("""
+      CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, city TEXT, grade TEXT NOT NULL, joined_at TEXT NOT NULL);
+      CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, price INTEGER NOT NULL, stock INTEGER NOT NULL);
+      CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers (id), status TEXT NOT NULL, amount INTEGER NOT NULL, ordered_at TEXT NOT NULL);
+      CREATE TABLE shipments (
+        id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL, tracking_no TEXT, carrier TEXT, service TEXT, status TEXT, box_type TEXT, weight_g INTEGER,
+        fee INTEGER, insured INTEGER, origin_hub TEXT, origin_city TEXT, transit_hub TEXT, dest_hub TEXT, dest_city TEXT, receiver TEXT,
+        created_at TEXT, picked_up_at TEXT, departed_at TEXT, arrived_at TEXT, delivery_note TEXT, delivery_try INTEGER, delivered_at TEXT, signed_by TEXT, options TEXT);
+    """)
+    con.executemany("INSERT INTO customers VALUES (?,?,?,?,?,?)", [
+        (n, person(n), person(n).lower().replace(" ", ".") + f"{n}@example.com", cities[n % 5], ("GOLD", "SILVER", "SILVER", "BASIC", "BASIC", "BASIC")[n % 6], f"2026-0{n % 9 + 1}-15")
+        for n in range(1, 51)])
+    con.executemany("INSERT INTO orders VALUES (?,?,?,?,?)", [
+        (n, n * 17 % 50 + 1, ("PENDING", "PAID", "SHIPPED", "DELIVERED", "PAID")[n % 5], 9000 + n * 37 % 60 * 1000, f"2026-09-{n % 28 + 1:02}") for n in range(1, 201)])
+    items = ("Keyboard", "Mouse", "Desk Lamp", "Notebook", "Backpack", "Mug")
+    products = {n: [f"{('Compact', 'Classic', 'Pro', 'Light')[n % 4]} {items[n % 6]}", 5000 + n * 37 % 60 * 1000, n * 53 % 200] for n in range(1, 13)}
+    if level == "staging":
+        products[3][1] += 2000
+        products[8][2] = 0
+    if level == "development":
+        products[3][1] += 2000
+        products[5][0] += " (new)"
+        del products[10]
+        products[13] = ["Sample Item", 1000, 5]
+    con.executemany("INSERT INTO products VALUES (?,?,?,?)", [(n, *v) for n, v in products.items()])
+
+    def shipment(n):
+        # 1042 번 주문은 네 상자로 나눠 보냈다 (행 비교 장면)
+        order, k = (1042, n % 4) if 5 <= n <= 8 else (1036 + n if n < 5 else 1038 + n, n)
+        split = order == 1042
+        a, b = (0, 1) if split else (n % 5, (n + 2) % 5)
+        done = k != 3 if split else n % 3 != 0
+        day = 10 if split else n % 18 + 1
+        options = {"cold_chain": n % 4 == 0, "gift": {"wrap": n % 2 == 0, "message": "Happy birthday!" if n % 2 == 0 else None},
+                   "pickup": {"city": cities[a], "door": f"B{n % 7 + 1}"}, "tags": ["fragile", "express"] if n % 3 == 0 else ["standard"]}
+        return (n, order, f"TRK-{202609000 + n * 7}", "Hanbit Express" if split else ("Hanbit Express", "Blue Parcel")[n % 2], ("EXPRESS" if split and k == 3 else "STANDARD"),
+                "DELIVERED" if done else "IN_TRANSIT", "M" if split and k != 2 else "SML"[n % 3], 1200 if split and k != 2 else 400 + n * 130, 3500 if not (split and k == 3) else 6000, n % 2 if not split else 0,
+                f"{cities[a][:3].upper()}-1", cities[a], "DJN-2", f"{cities[b][:3].upper()}-4", cities[b], person(17 if split else n),
+                f"2026-09-{day:02} 09:10", f"2026-09-{day:02} 14:30", f"2026-09-{day:02} 21:05", f"2026-09-{day + 1:02} 06:40",
+                "Leave at the door" if split or n % 2 else "Call on arrival", 1 if done else 0, f"2026-09-{day + 1:02} 15:{20 + n:02}" if done else None,
+                person(17 if split else n) if done else None, json.dumps(options))
+    con.executemany(f"INSERT INTO shipments VALUES ({','.join('?' * 25)})", [shipment(n) for n in range(1, 31)])
+    con.commit()
+    con.close()
 
 
 def free_port():
@@ -419,11 +669,19 @@ def call(base, method, path, body=None):
 
 
 @contextlib.contextmanager
-def app(tmp):
-    """임시 서버를 띄우고 샘플 DB 접속 하나만 남긴다. (주소, SQL 실행 함수)를 돌려준다"""
-    url = os.environ.get("MANUAL_ORACLE_URL")
-    if not url:
-        sys.exit("MANUAL_ORACLE_URL is not set")
+def app(tmp, scene=""):
+    """임시 서버를 띄우고 샘플 DB 접속만 남긴다. (주소, SQL 실행 함수)를 돌려준다"""
+    if scene.startswith("readme-"):
+        conns = []
+        for name, level in README_CONNS if scene == "readme-multi-db" else [("Shop DB", "development")]:
+            file = pathlib.Path(tmp) / f"shop-{level}.db"
+            sample_sqlite(file, level)
+            conns.append((name, level, f"sqlite://{file.as_posix()}"))
+    else:
+        url = os.environ.get("MANUAL_ORACLE_URL")
+        if not url:
+            sys.exit("MANUAL_ORACLE_URL is not set")
+        conns = [(CONN_NAME, "development", url)]
     data = pathlib.Path(tmp) / "data"
     data.mkdir()
     base = f"http://127.0.0.1:{free_port()}"
@@ -438,7 +696,8 @@ def app(tmp):
                 time.sleep(0.25)
         for c in call(base, "GET", "/api/connections"):
             call(base, "DELETE", f"/api/connections/{c['id']}")
-        call(base, "POST", "/api/connections", {"name": CONN_NAME, "level": "development", "connection_url": url, "save_password": False})
+        for name, level, url in conns:
+            call(base, "POST", "/api/connections", {"name": name, "level": level, "connection_url": url, "save_password": False})
 
         def db(sql):
             res = call(base, "POST", "/api/query/execute", {"targets": [{"id": "manual", "kind": "oracle", "connection_url": url, "sql": sql}]})["outcomes"][0]
@@ -465,11 +724,13 @@ def seed():
 
 
 def record(name):
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp, app(tmp) as (base, db), sync_playwright() as pw:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp, app(tmp, name) as (base, db), sync_playwright() as pw:
         frames = pathlib.Path(tmp) / "frames"
         frames.mkdir()
         browser = pw.chromium.launch()
-        context = browser.new_context(viewport=SIZE, device_scale_factor=SCALE, locale="ko-KR", permissions=["clipboard-read", "clipboard-write"])
+        zoom = README_ZOOM if name.startswith("readme-") else 1
+        size = {k: round(v / zoom) for k, v in SIZE.items()}
+        context = browser.new_context(viewport=size, device_scale_factor=SCALE * zoom, locale="ko-KR", permissions=["clipboard-read", "clipboard-write"])
         page = context.new_page()
         page.set_default_timeout(12_000)
         page.goto(base)

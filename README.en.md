@@ -15,11 +15,45 @@ db-on-rust is a cross-platform database management tool built on Rust and the To
 - 📖 **User manual**: [https://onionstar0325.github.io/db-on-rust/manual/index.en.html](https://onionstar0325.github.io/db-on-rust/manual/index.en.html) (Korean: [index.html](https://onionstar0325.github.io/db-on-rust/manual/); to read it offline, get `db-on-rust-<version>-manual.zip` from Releases)
 - ⬇️ **Download**: [Releases](https://github.com/OnionStar0325/db-on-rust/releases/latest) (Windows, macOS, Linux)
 
-![Editing two cells in the result grid, reviewing the UPDATE statements, and applying them to the database](docs/manual/video/grid-edit.gif)
-
 ---
 
 ## 🌟 Features
+
+### 1. Write SQL faster
+
+Tables, columns after an alias, and keywords are suggested as you type. Type a few letters, press <kbd>Enter</kbd> to pick a name, and you have a join query ready to run.
+
+![Writing a join query by picking tables and columns from auto-completion, then running it](docs/manual/video/readme-autocomplete.gif)
+
+### 2. Explore data easily
+
+In a wide result, press <kbd>Ctrl</kbd>+<kbd>O</kbd> and type part of a column name to jump straight to that column.
+
+![Typing part of a column name in the result grid to jump to a column far to the right](docs/manual/video/readme-goto-column.gif)
+
+JSON View shows the selected row as expanded JSON and filters it by keyword or regular expression. Click a matching line and the grid moves to that column too.
+
+![Filtering JSON View by keyword and regular expression, then clicking a line to move the grid to that column](docs/manual/video/readme-json-search.gif)
+
+### 3. Update data easily
+
+Edit cells in the grid and the `UPDATE` statements are written for you. Review them, then click **Apply** to send them to the database.
+
+![Editing two cells in the result grid, reviewing the UPDATE statements, and applying them to the database](docs/manual/video/grid-edit.gif)
+
+### 4. Compare records
+
+Select several rows and press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> to see them side by side with the differences highlighted. You can show only the columns that differ, or compare the rows as JSON.
+
+![Comparing three rows side by side and showing only the columns that differ](docs/manual/video/readme-row-compare.gif)
+
+### 5. Run on several databases and compare
+
+Run one query on several databases at once and see all the results in a single grid. Click **Differences** (**차이** in the video) to keep only the rows that differ from the baseline database or exist on one side only.
+
+![Running one query on the production, staging and development databases, viewing one merged grid, then only the differences](docs/manual/video/readme-multi-db.gif)
+
+### All features
 
 1. **Multiple databases, extensible design**
    - Built-in support for Oracle, Microsoft SQL Server, MySQL / MariaDB, PostgreSQL and SQLite.
