@@ -997,7 +997,7 @@ ORDER BY id;</code></pre>
   <li>결과는 설정한 행 수(기본 500)씩 서버 커서에서 가져옵니다. 끝까지 스크롤하면 다음 청크를 이어 붙이고, 다음 청크는 미리 읽어 둡니다.</li>
   <li>컬럼 머리글: 클릭 정렬, 오른쪽 메뉴(정렬·필터·너비 자동 맞춤·컬럼명 복사), 경계 끌기로 너비 조절(더블클릭 자동 맞춤). PK는 열쇠 표시입니다.</li>
   <li id="grid-type">컬럼 이름 오른쪽의 작은 글자는 DB 형식입니다. SQLite는 테이블에 선언한 형식(<code>INTEGER</code>, <code>VARCHAR(20)</code>)을 보여 주고, <code>count(*)</code> 같은 식과 형식 없이 만든 컬럼은 비워 둡니다.<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></li>
-  <li id="grid-exact">큰 정수와 긴 소수(<code>DECIMAL</code>, <code>NUMERIC</code>, <code>NUMBER</code>)는 반올림하지 않고 저장된 자릿수 그대로 보여 줍니다(<code>9007199254740993</code>). 정렬, 필터, 행 비교, 복사, 내보내기, 셀 편집에서도 같습니다.<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></li>
+  <li id="grid-exact">큰 정수와 긴 소수(<code>DECIMAL</code>, <code>NUMERIC</code>, <code>NUMBER</code>, SQL Server <code>MONEY</code>)는 반올림하지 않고 저장된 자릿수 그대로 보여 줍니다(<code>9007199254740993</code>). 정렬, 필터, 행 비교, 복사, 내보내기, 셀 편집에서도 같습니다.<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></li>
   <li id="grid-float">Oracle의 <code>FLOAT</code>, <code>REAL</code>, <code>DOUBLE PRECISION</code>도 저장된 자릿수를 모두 보여 줍니다. 32비트 실수(SQL Server <code>REAL</code>, Oracle <code>BINARY_FLOAT</code>)는 저장된 값을 나타내는 가장 짧은 숫자로(<code>0.1</code>), MySQL <code>BIT</code>는 부호 없는 정수로 보여 줍니다.<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></li>
   <li>같은 테이블을 다시 조회하면(컬럼 구성이 같음) 선택 셀과 스크롤 위치가 그대로 유지됩니다. 선택 셀이 새 결과에 없으면(행 수가 줄어듦) 맨 위로 돌아갑니다.</li>
   <li>일부만 불러온 결과를 정렬하면 "불러온 N행만 정렬됨" 안내가 나옵니다.</li>
@@ -1425,6 +1425,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
   <li>Excel 내보내기는 <a href="#export-excel-digits">16자리 이상인 정수</a>를 텍스트로 저장해 끝자리를 지킵니다.</li>
   <li>텍스트 컬럼의 <a href="#edit-null-type">NULL 셀</a>에 <code>007</code>을 입력하면 <code>7</code>로 저장되던 오류를 고쳤습니다.</li>
   <li>Oracle: <a href="#grid-float"><code>FLOAT</code>, <code>REAL</code>, <code>DOUBLE PRECISION</code></a> 컬럼의 값이 17자리 정도로 반올림되던 오류를 고쳤습니다.</li>
+  <li>SQL Server: 큰 <a href="#grid-exact"><code>MONEY</code></a> 금액(약 5,497억 이상)의 끝자리가 반올림되던 오류를 고쳤습니다. 이런 금액이 든 행은 기본 키가 없는 테이블에서 편집할 수 없었습니다.</li>
   <li>SQL Server <code>REAL</code>과 Oracle <code>BINARY_FLOAT</code>의 <code>0.1</code>을 <a href="#grid-float"><code>0.10000000149011612</code>로 표시</a>하던 오류를 고쳤습니다.</li>
   <li>MySQL: <a href="#grid-float"><code>BIT(64)</code></a>의 큰 값을 음수로 표시하던 오류와, 새 행의 <code>BIT</code> 컬럼에 입력한 숫자가 다른 값(<code>5</code>가 53)으로 저장되던 오류를 고쳤습니다.</li>
   <li>PostgreSQL: 기본 키가 없고 <code>REAL</code> 컬럼이 있는 테이블에서 행을 찾지 못해 편집과 삭제가 실패하던 오류를 고쳤습니다.</li>

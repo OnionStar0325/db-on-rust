@@ -55,3 +55,5 @@ os-verify = { path = "crates/os-verify" }
 libsqlite3-sys = { path = "vendor/libsqlite3-sys" }
 # Oracle: 고유 JSON 컬럼을 문자열로 읽도록 한 곳을 고친 사본 (vendor/oracle/PATCHED.md)
 oracle = { path = "vendor/oracle" }
+# SQL Server: MONEY 를 실수로 바꾸지 않고 정확한 십진수로 읽도록 한 파일을 고친 사본 (vendor/tiberius/PATCHED.md)
+tiberius = { path = "vendor/tiberius" }

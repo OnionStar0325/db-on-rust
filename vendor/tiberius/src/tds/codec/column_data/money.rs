@@ -1,18 +1,20 @@
-use crate::{error::Error, sql_read_bytes::SqlReadBytes, ColumnData};
+use crate::{error::Error, sql_read_bytes::SqlReadBytes, tds::Numeric, ColumnData};
 
+// db-on-rust: MONEY and SMALLMONEY are integers counting 1/10000. The published crate divides them as f64, which
+// loses the last digits of large amounts; return the exact decimal instead (see PATCHED.md).
 pub(crate) async fn decode<R>(src: &mut R, len: u8) -> crate::Result<ColumnData<'static>>
 where
     R: SqlReadBytes + Unpin,
 {
-    let res = match len {
-        0 => ColumnData::F64(None),
-        4 => ColumnData::F64(Some(src.read_i32_le().await? as f64 / 1e4)),
-        8 => ColumnData::F64(Some({
+    let value = match len {
+        0 => return Ok(ColumnData::Numeric(None)),
+        4 => src.read_i32_le().await? as i64,
+        8 => {
             let high = src.read_i32_le().await? as i64;
-            let low = src.read_u32_le().await? as f64;
+            let low = src.read_u32_le().await? as i64;
 
-            ((high << 32) as f64 + low) / 1e4
-        })),
+            (high << 32) | low
+        }
         _ => {
             return Err(Error::Protocol(
                 format!("money: length of {} is invalid", len).into(),
@@ -20,5 +22,8 @@ where
         }
     };
 
-    Ok(res)
+    Ok(ColumnData::Numeric(Some(Numeric::new_with_scale(
+        value as i128,
+        4,
+    ))))
 }
