@@ -201,7 +201,7 @@
 <div class="layout">
 <nav class="toc" id="toc" aria-label="Contents">
   <div class="brand">db-on-rust</div>
-  <div class="ver">User manual · 2026-12-28 · <a href="#versions">Version history</a></div>
+  <div class="ver">User manual · 2026-12-29 · <a href="#versions">Version history</a></div>
   <div class="lang"><a href="index.html" hreflang="ko" lang="ko">한국어</a> · <b>English</b></div>
   <ol>
     <li><a href="#intro">1. Introduction and screen layout</a>
@@ -297,7 +297,7 @@
   </div>
 </div>
 <p class="offline-status" id="offline-status" role="status"></p>
-<p class="print-only">Edition of 2026-12-28</p>
+<p class="print-only">Edition of 2026-12-29</p>
 <p class="lead">A SQL client for multiple database systems, written in Rust. It connects to Oracle, SQL Server, MySQL/MariaDB, PostgreSQL and SQLite, runs SQL, and lets you edit results in a grid and apply the changes back to the database.</p>
 <p id="manual-offline">To read this manual without an internet connection, open it on the web and click <b>Offline copy</b> next to the title. You get a zip file with the Korean and English versions, the images and the videos. Extract all files, then open <code>index.html</code> (Korean) or <code>index.en.html</code> (English) in a browser. If any file fails to download, no zip is created and the names of the failed files are shown. Each release also includes <a href="#download-manual">a zip of the manual for that version</a>. <a class="since" href="#v0.2.0-rc.28" title="Changed in v0.2.0-rc.28 (version history)">v0.2.0-rc.28</a></p>
 <div class="note"><p>The screenshots in this manual show the Korean UI. You can switch the UI to English from the language menu in the status bar.</p></div>
@@ -998,7 +998,8 @@ ORDER BY id;</code></pre>
   <li>Column headers: click to sort; the menu on the right offers sorting, filtering, auto-fit width and copy column name; drag the border to resize (double-click to auto-fit). Primary key columns have a key mark.</li>
   <li id="grid-type">The small text to the right of a column name is its database type. For SQLite it is the type declared in the table (<code>INTEGER</code>, <code>VARCHAR(20)</code>). Expressions such as <code>count(*)</code> and columns created without a type show nothing.<a class="since" href="#v0.2.0-rc.29" title="Changed in v0.2.0-rc.29 (version history)">v0.2.0-rc.29</a></li>
   <li id="grid-exact">Big integers and long decimals (<code>DECIMAL</code>, <code>NUMERIC</code>, <code>NUMBER</code>, SQL Server <code>MONEY</code>) are shown with every stored digit, never rounded (<code>9007199254740993</code>). The same is true for sorting, filtering, row compare, copying, exporting and editing cells.<a class="since" href="#v0.2.0-rc.29" title="Changed in v0.2.0-rc.29 (version history)">v0.2.0-rc.29</a></li>
-  <li id="grid-float">Oracle <code>FLOAT</code>, <code>REAL</code> and <code>DOUBLE PRECISION</code> also show every stored digit. 32-bit floats (SQL Server <code>REAL</code>, Oracle <code>BINARY_FLOAT</code>) are shown as the shortest number that identifies the stored value (<code>0.1</code>), and MySQL <code>BIT</code> as an unsigned integer.<a class="since" href="#v0.2.0-rc.29" title="Changed in v0.2.0-rc.29 (version history)">v0.2.0-rc.29</a></li>
+  <li id="grid-float">Oracle <code>FLOAT</code>, <code>REAL</code> and <code>DOUBLE PRECISION</code> also show every stored digit. 32-bit floats (SQL Server <code>REAL</code>, Oracle <code>BINARY_FLOAT</code>, MySQL <code>FLOAT</code>) are shown as the shortest number that identifies the stored value (<code>0.1</code>, <code>1.2345678</code>), and MySQL <code>BIT</code> as an unsigned integer. In MySQL, a query without <code>FROM</code>, several statements sent at once, and the results of <code>CALL</code> show only the 6 digits the server sends.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
+  <li id="grid-nan">NaN and infinity in the floating-point columns of Oracle and PostgreSQL are shown as <code>NaN</code>, <code>Infinity</code> and <code>-Infinity</code>. Type the same text in a cell to store that value.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
   <li>If you query the same table again (with the same columns), the selected cell and the scroll position are kept. If the selected cell no longer exists in the new result (fewer rows), the grid returns to the top.</li>
   <li>If you sort a result that is only partly loaded, a note says that only the N loaded rows were sorted.</li>
   <li>The <b>client filter</b> on the toolbar filters the displayed rows by column name or value.</li>
@@ -1053,6 +1054,7 @@ SELECT status, COUNT(*) FROM doc_orders GROUP BY status;    -- aggregate result<
 <ul>
   <li>Edit a cell with a double-click, <kbd>Enter</kbd> or <kbd>F2</kbd> (you edit the existing value). <kbd>Ctrl+Alt+N</kbd> enters NULL.</li>
   <li id="edit-null-type">What you type is stored in the type of the column: exactly as typed in a text column (<code>007</code>, <code>1.50</code>), as a number in a numeric column. This is the same for empty (NULL) cells, new rows and pasting. In a NULL cell of a column whose type is unknown (a SQLite column declared without a type, SQL Server <code>sql_variant</code>), input that looks like a number is stored as a number.<a class="since" href="#v0.2.0-rc.29" title="Changed in v0.2.0-rc.29 (version history)">v0.2.0-rc.29</a></li>
+  <li id="edit-float-range">Double-precision columns store very large and very small values such as <code>1e300</code> and <code>1e-300</code> exactly. These are written with an exponent. Values that a decimal can hold exactly are written without one, so <code>DECIMAL</code>, <code>NUMBER</code> and <code>MONEY</code> values do not change. Copying as INSERT, UPDATE, MERGE or IN values and exporting SQL work the same way. SQLite and Oracle store <code>-0</code> as <code>0</code>.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
   <li id="grid-type-edit">With a cell selected, start typing (Korean input included): the cell value is cleared and your typing becomes the new value. Press <kbd>Enter</kbd> to confirm or <kbd>Esc</kbd> to cancel.<a class="since" href="#v0.2.0-rc.19" title="Changed in v0.2.0-rc.19 (version history)">v0.2.0-rc.19</a></li>
   <li>Pasting TSV (a table copied from Excel or similar) fills several cells; lines that go past the last row are added as new rows. The pasted area is selected, and the selected cell returns to where the paste started (top left).</li>
   <li>Edited cells are shown in yellow, and the result tab and editor tab get an unapplied-change mark (<code>*</code>, <span style="color:var(--warning)">●</span>).</li>
@@ -1100,7 +1102,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
   <li id="grid-edit-apply-key"><kbd>Ctrl+Enter</kbd>: when the grid has focus, opens the same confirmation dialog as <b>Apply (n)</b>. If you are editing a cell, the value is committed first. With no changes, nothing happens. When the editor has focus, it runs the query.<a class="since" href="#v0.2.0-rc.25" title="Changed in v0.2.0-rc.25 (version history)">v0.2.0-rc.25</a></li>
   <li><b>Apply to DB (Execute)</b> in the right panel applies right away without the confirmation dialog.</li>
   <li>The confirmation dialog shows a progress mark to the left of each statement (the same marks as in the editor): spinning for the running statement, green for applied statements, a red circle for a failed one.</li>
-  <li><b>Reuse statements (bind variables)</b>: when turned on in the confirmation dialog (the choice is saved in Settings), UPDATE runs as <code>SET column = :1 ... WHERE PK = :n</code>, with only the changed values and the primary key condition as bind variables. Changes of the same shape use the same statement, so each statement is parsed (prepared) only once per connection, and later runs only change the bound values (PostgreSQL, MySQL, Oracle and SQLite use the driver's statement cache; SQL Server uses the sp_executesql plan cache). The bound values are shown in a comment after each statement (<code>-- :1 = 'a', :2 = 10</code>). INSERT uses <code>VALUES (:1, :2, ...)</code> and DELETE uses <code>WHERE PK = :1</code> in the same way. UPDATE and DELETE without a primary key, and INSERT without values, run as statements with the values written in.</li>
+  <li id="grid-edit-reuse"><b>Reuse statements (bind variables)</b>: when turned on in the confirmation dialog (the choice is saved in Settings), UPDATE runs as <code>SET column = :1 ... WHERE PK = :n</code>, with only the changed values and the primary key condition as bind variables. Changes of the same shape use the same statement, so each statement is parsed (prepared) only once per connection, and later runs only change the bound values (PostgreSQL, MySQL, Oracle and SQLite use the driver's statement cache; SQL Server uses the sp_executesql plan cache). The bound values are shown in a comment after each statement (<code>-- :1 = 'a', :2 = 10</code>). INSERT uses <code>VALUES (:1, :2, ...)</code> and DELETE uses <code>WHERE PK = :1</code> in the same way. UPDATE and DELETE without a primary key, and INSERT without values, run as statements with the values written in. PostgreSQL never changes the variable types of a prepared statement, so there each statement is prepared again for every Apply. Changes are therefore stored in the new type after a table is recreated or a column type is changed.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
 </ul>
 <figure id="fig-07-apply-modal">
   <img src="img/07-apply-modal.png" alt="Apply confirmation dialog with two UPDATE statements" width="1440" height="860">
@@ -1415,6 +1417,16 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. Version history</h2>
 <p>What changed in each version. Each link in an entry jumps to the paragraph that describes the feature and highlights it. In the other direction, the version tag next to a feature (for example <a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a>) links here. Versions with <code>-rc</code> in the name are pre-releases.</p>
+<h3 id="next" class="ver-entry">Next version<span class="meta">In development</span></h3>
+<ul>
+  <li>MySQL: fixed <a href="#edit-float-range">very large and very small values</a> being stored as other values in <code>DOUBLE</code> columns without an error (<code>1e300</code> as <code>1e65</code>, <code>1e-300</code> as <code>0</code>). This happened in Apply with Reuse statements off, and in copied or exported SQL.</li>
+  <li>Fixed the error when storing <a href="#edit-float-range">very large and very small values</a> in SQL Server <code>FLOAT</code> and <code>REAL</code> and Oracle <code>BINARY_DOUBLE</code> columns.</li>
+  <li>SQL Server: fixed <a href="#edit-float-range"><code>0.1</code></a> being stored as <code>0.10000000000000000555</code> in <code>DECIMAL</code> columns with Reuse statements on.</li>
+  <li>SQL Server: fixed the last digits of <code>FLOAT</code> values being cut off when <a href="#edit-float-range">several rows are copied or exported as MERGE</a>.</li>
+  <li>MySQL: fixed <a href="#grid-float"><code>FLOAT</code></a> values being shown with only 6 digits (<code>1.2345678</code> as <code>1.23457</code>). Rows can now be edited and deleted in tables without a primary key and in tables with a <code>FLOAT</code> key.</li>
+  <li>PostgreSQL: fixed Reuse statements keeping the <a href="#grid-edit-reuse">previous type</a> after a table was recreated or a column type was changed. Changes could fail, or a large <code>BIGINT</code> value could be stored rounded.</li>
+  <li>Oracle: fixed <a href="#grid-nan">NaN and infinity</a> in floating-point columns being shown as NULL. In PostgreSQL, fixed the error when these values were typed in a number cell.</li>
+</ul>
 <h3 id="v0.2.0-rc.29" class="ver-entry">v0.2.0-rc.29<span class="meta">2026-12-29</span></h3>
 <ul>
   <li>JSON View has a <a href="#json-wrap">Wrap</a> check box that fits long values to the panel width (off by default).</li>
