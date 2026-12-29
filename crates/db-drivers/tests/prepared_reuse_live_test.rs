@@ -45,7 +45,7 @@ async fn mysql_prepares(conn: &mut Box<dyn DbConnection>) -> Option<i64> {
 async fn run(kind: DatabaseKind, url: &str) {
     let factory = DriverFactory::new();
     let mut conn = factory.get_driver(kind).unwrap().connect(url).await.unwrap();
-    let t = format!("prep_live_{}", std::process::id());
+    let t = format!("orcatest_prep_{}", std::process::id());
     let ph = |n: usize| db_core::SqlReverseGenerator::placeholder(kind, n);
     exec(&mut conn, &format!("CREATE TABLE {t} (id INT PRIMARY KEY, name VARCHAR(40))")).await;
     for i in 1..=RUNS {
@@ -58,6 +58,8 @@ async fn run(kind: DatabaseKind, url: &str) {
     let ora_q = "SELECT m.value FROM v$mystat m JOIN v$statname n ON n.statistic# = m.statistic# WHERE n.name = 'parse count (hard)'";
     let ora_before = if kind == DatabaseKind::Oracle { int(&mut conn, ora_q).await } else { None };
 
+    // 그리드 적용처럼 한 트랜잭션에서 실행한다 (PostgreSQL 은 트랜잭션 안에서만 준비한 문장을 재사용한다)
+    conn.begin_transaction().await.unwrap();
     let mut failure = None;
     for i in 1..=RUNS {
         let params = vec![
@@ -75,7 +77,8 @@ async fn run(kind: DatabaseKind, url: &str) {
 
     let report = match kind {
         DatabaseKind::Postgres => {
-            let n = int(&mut conn, &format!("SELECT count(*) FROM pg_prepared_statements WHERE statement LIKE 'UPDATE {t} %'")).await;
+            // 바꾸는 문장으로 보이는 SQL 은 준비한 문장을 비우므로 UPDATE 라는 단어를 그대로 쓰지 않는다
+            let n = int(&mut conn, &format!("SELECT count(*) FROM pg_prepared_statements WHERE statement LIKE 'UPDAT_ {t} %'")).await;
             assert_eq!(n, Some(1), "postgres: one prepared statement for {RUNS} runs");
             format!("pg_prepared_statements = {n:?}")
         }
@@ -105,6 +108,7 @@ async fn run(kind: DatabaseKind, url: &str) {
         },
         _ => String::new(),
     };
+    conn.commit().await.unwrap();
     exec(&mut conn, &format!("DROP TABLE {t}")).await;
     if let Some(f) = failure {
         panic!("{kind:?}: {f}");

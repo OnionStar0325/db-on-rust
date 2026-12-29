@@ -201,7 +201,7 @@ impl DbDriver for PostgresDriver {
             .map(|c| !matches!(c.get_ssl_mode(), tokio_postgres::config::SslMode::Disable))
             .unwrap_or(true);
         let cancel = Arc::new(PgCancel { token: client.cancel_token(), tls, hold: Default::default(), sent: Default::default(), sending: Default::default() });
-        Ok(Box::new(PostgresConnection { client, manual: false, cancel, prepared: HashMap::new() }))
+        Ok(Box::new(PostgresConnection { client, manual: false, cancel, prepared: HashMap::new(), in_transaction: false }))
     }
 
     async fn schema_provider(&self, connection_url: &str) -> Result<Box<dyn SchemaProvider>, DbError> {
@@ -333,8 +333,12 @@ pub struct PostgresConnection {
     /// 수동 커밋 모드: 문장 실행 전에 BEGIN 한다 (이미 트랜잭션 안이면 서버는 경고만 낸다)
     manual: bool,
     cancel: Arc<PgCancel>,
-    /// 바인드 변수 문장의 준비된 문장 (SQL 텍스트 → 서버 쪽 준비 문장). 같은 문장은 다시 준비하지 않고 실행만 한다
+    /// 바인드 변수 문장의 준비된 문장 (SQL 텍스트 → 서버 쪽 준비 문장). 같은 문장은 다시 준비하지 않고 실행만 한다.
+    /// 서버는 파라미터 형식을 준비할 때 정하고 바꾸지 않는다. 그 뒤에 테이블을 다시 만들거나 컬럼 형식을 바꾸면 값이 옛 형식을
+    /// 거쳐 저장되거나 행을 찾지 못하므로, 준비하면서 잡은 테이블 잠금이 이어지는 동안(한 트랜잭션)에만 재사용한다
     prepared: HashMap<String, tokio_postgres::Statement>,
+    /// begin_transaction 으로 연 트랜잭션 안인지
+    in_transaction: bool,
 }
 
 /// 연결마다 보관하는 준비된 문장 수. 넘으면 비우고 다시 쌓는다 (서버 쪽 문장은 drop 될 때 닫힌다)
@@ -505,7 +509,13 @@ impl PostgresConnection {
 
 impl PostgresConnection {
     async fn run_statement(&mut self, sql: &str, params: &[BoundValue]) -> Result<u64, DbError> {
-        if !params.is_empty() {
+        if params.is_empty() {
+            // Apply 마다 거는 세이브포인트, DDL, 커밋 등: 이 뒤에는 준비한 문장의 테이블이 바뀔 수 있다
+            self.prepared.clear();
+        } else {
+            if !self.in_transaction && !self.manual {
+                self.prepared.clear();
+            }
             // 바인드 변수 ($1, $2 ...): 서버가 문맥에서 정한 파라미터 타입에 값을 텍스트 형식으로 보낸다.
             // 리터럴을 쓸 때처럼 서버가 대상 컬럼 타입으로 해석한다 (정수·숫자·날짜·JSON·bytea 모두 같은 방법)
             // 같은 SQL 은 처음 한 번만 준비하고 그 뒤에는 준비된 문장으로 실행만 한다 (여러 행을 고친 Apply 등)
@@ -653,6 +663,9 @@ impl DbConnection for PostgresConnection {
         _params: &[BoundValue],
         token: CancellationToken,
     ) -> Result<QueryResult, DbError> {
+        if !db_core::is_read_only_sql(sql) {
+            self.prepared.clear();
+        }
         self.cancel.ready().await;
         if !self.manual {
             self.run_commit(sql).await?;
@@ -760,11 +773,15 @@ impl DbConnection for PostgresConnection {
     }
 
     async fn begin_transaction(&mut self) -> Result<(), DbError> {
+        self.prepared.clear();
+        self.in_transaction = true;
         self.client.simple_query("BEGIN").await.map(|_| ()).map_err(|e| DbError::TransactionError(e.to_string()))
     }
 
     /// 중단된 트랜잭션의 COMMIT 은 서버가 롤백하고도 성공처럼 답하므로, 같은 요청 안에서 먼저 `SELECT 1` 로 확인한다
     async fn commit(&mut self) -> Result<(), DbError> {
+        self.prepared.clear();
+        self.in_transaction = false;
         if self.client.is_closed() {
             return Err(DbError::TransactionError("the connection to the server is closed".into()));
         }
@@ -775,6 +792,8 @@ impl DbConnection for PostgresConnection {
     }
 
     async fn rollback(&mut self) -> Result<(), DbError> {
+        self.prepared.clear();
+        self.in_transaction = false;
         self.client.simple_query("ROLLBACK").await.map(|_| ()).map_err(|e| DbError::TransactionError(e.to_string()))
     }
 
