@@ -9,7 +9,7 @@
  *   PostgreSQL/SQLite `INSERT … ON CONFLICT … DO UPDATE`, MySQL `INSERT … ON DUPLICATE KEY UPDATE`
  */
 import type { DatabaseKind, DataValue } from '../types';
-import { sqlLiteral } from './sqlInList';
+import { sqlLiteral, type LiteralUse } from './sqlInList';
 
 export type DmlKind = 'insert' | 'update' | 'merge';
 
@@ -74,12 +74,12 @@ export const dmlUnavailable = (dml: DmlKind, t: DmlTarget, cols: number[]): 'noK
 export const generateDml = (dml: DmlKind, t: DmlTarget, rows: DataValue[][], cols: number[]): string => {
   if (dmlUnavailable(dml, t, cols) || rows.length === 0) return '';
   const q = (i: number) => quoteIdent(t.columns[i].name, t.kind);
-  const lit = (row: DataValue[], i: number) => sqlLiteral(row[i] ?? { type: 'Null' }, t.kind, t.columns[i].rawType ?? '');
+  const lit = (row: DataValue[], i: number, use?: LiteralUse) => sqlLiteral(row[i] ?? { type: 'Null' }, t.kind, t.columns[i].rawType ?? '', use);
   const table = tableRef(t);
   const keyEq = (row: DataValue[], prefix = '') =>
     t.keyCols
       .map((k) => {
-        const v = lit(row, k);
+        const v = lit(row, k, 'key');
         return v === 'NULL' ? `${prefix}${q(k)} IS NULL` : `${prefix}${q(k)} = ${v}`;
       })
       .join(' AND ');
@@ -101,7 +101,9 @@ export const generateDml = (dml: DmlKind, t: DmlTarget, rows: DataValue[][], col
   const setCols = all.filter((c) => !t.keyCols.includes(c));
   const names = all.map(q).join(', ');
   const on = t.keyCols.map((k) => `t.${q(k)} = s.${q(k)}`).join(' AND ');
-  const tuple = (r: DataValue[]) => `(${all.map((c) => lit(r, c)).join(', ')})`;
+  // MySQL, PostgreSQL, SQLite 는 INSERT 라서 값마다 컬럼 형식으로 바뀐다. 표로 묶이는 것은 MERGE 문의 원본뿐이다
+  const use: LiteralUse = t.kind === 'oracle' || t.kind === 'mssql' ? 'rows' : 'value';
+  const tuple = (r: DataValue[]) => `(${all.map((c) => lit(r, c, use)).join(', ')})`;
   const batches: DataValue[][][] = [];
   for (let i = 0; i < rows.length; i += MERGE_BATCH) batches.push(rows.slice(i, i + MERGE_BATCH));
   return batches
@@ -111,7 +113,7 @@ export const generateDml = (dml: DmlKind, t: DmlTarget, rows: DataValue[][], col
       const values = batch.map(tuple).join(sep);
       switch (t.kind) {
         case 'oracle': {
-          const src = batch.map((r) => `SELECT ${all.map((c) => `${lit(r, c)} AS ${q(c)}`).join(', ')} FROM DUAL`).join(batch.length > 1 ? '\n  UNION ALL ' : '');
+          const src = batch.map((r) => `SELECT ${all.map((c) => `${lit(r, c, use)} AS ${q(c)}`).join(', ')} FROM DUAL`).join(batch.length > 1 ? '\n  UNION ALL ' : '');
           const upd = setCols.length ? ` WHEN MATCHED THEN UPDATE SET ${setCols.map((c) => `t.${q(c)} = s.${q(c)}`).join(', ')}` : '';
           return `MERGE INTO ${table} t USING (${src}) s ON (${on})${upd} WHEN NOT MATCHED THEN INSERT (${names}) VALUES (${all.map((c) => `s.${q(c)}`).join(', ')});`;
         }

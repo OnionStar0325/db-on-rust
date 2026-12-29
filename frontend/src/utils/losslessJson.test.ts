@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { compareCells, matchesFilter } from '../components/grid/model';
-import type { ColumnMeta, DataValue, QueryResult, RowDiff } from '../types';
+import type { ColumnMeta, DatabaseKind, DataValue, QueryResult, RowDiff } from '../types';
 import { parseEdited, textOf, valuesEqual } from './dataValue';
 import { toCsv, toJson, toMarkdown, toTsv } from './exportResult';
-import { editCell, parseExactJson, parseResultResponse, restoreTextCells, stringifyExact, stringifyRequest } from './losslessJson';
+import { editCell, jsonOf, parseExactJson, parseResultResponse, restoreTextCells, stringifyExact, stringifyRequest } from './losslessJson';
 import { recordToJsonLines, makeMatcher } from './recordJson';
 import { compareRecords, toCompareJson, toCompareMarkdown, toRecordJsonViews } from './rowCompare';
 import { generateDml } from './sqlGenerate';
@@ -189,5 +189,24 @@ describe('MySQL BIT values above the signed 64-bit range', () => {
       const c = parseEdited(s, { type: 'Int', value: 0 });
       expect(editCell(c, column('BIT'), 'mysql')).toBe(c);
     }
+  });
+});
+
+describe('floating-point cells in grid changes', () => {
+  const column = (raw_type_name: string): ColumnMeta => ({ name: 'c', data_type: 'Float', raw_type_name, is_nullable: true, is_primary_key: false });
+  const send = (value: number, type: string, kind: DatabaseKind, key: boolean) => stringifyRequest(editCell({ type: 'Float', value }, column(type), kind, key));
+
+  it('MySQL FLOAT keys are sent as the double MySQL compares', () => {
+    expect(send(0.1, 'FLOAT', 'mysql', true)).toBe('{"type":"Float","value":0.10000000149011612}');
+    expect(send(0.1, 'FLOAT', 'mysql', false)).toBe('{"type":"Float","value":0.1}');
+    expect(send(3.4028235e38, 'FLOAT', 'mysql', false)).toBe('{"type":"Float","value":3.4028234663852886e+38}');
+    expect(send(1e300, 'FLOAT', 'mysql', false)).toBe('{"type":"Float","value":1e+300}');
+    expect(send(0.1, 'DOUBLE', 'mysql', true)).toBe('{"type":"Float","value":0.1}');
+    expect(send(0.1, 'FLOAT', 'sqlite', true)).toBe('{"type":"Float","value":0.1}');
+  });
+
+  it('negative zero keeps its sign', () => {
+    expect(send(-0, 'DOUBLE', 'mysql', false)).toBe('{"type":"Float","value":-0.0}');
+    expect(stringifyExact(jsonOf({ type: 'Float', value: -0 }))).toBe('-0.0');
   });
 });

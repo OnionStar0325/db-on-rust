@@ -460,7 +460,7 @@ fn to_sql_literal(raw: &str, target_db: DatabaseKind) -> String {
         && !body.starts_with('.')
         && !body.ends_with('.');
     if is_number {
-        return trimmed.to_string();
+        return crate::literal::long_number_literal(trimmed, target_db).unwrap_or_else(|| trimmed.to_string());
     }
     match target_db {
         DatabaseKind::Mssql => format!("N'{}'", raw.replace('\'', "''")),

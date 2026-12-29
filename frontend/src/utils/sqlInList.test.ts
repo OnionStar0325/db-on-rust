@@ -97,3 +97,48 @@ describe('toSqlInList', () => {
     expect(toSqlInList([[f]], 'mssql', ['FLOAT4'])).toBe('0.1');
   });
 });
+
+describe('doubles that do not fit a decimal', () => {
+  const F = (value: number, exact?: string): DataValue => ({ type: 'Float', value, ...(exact === undefined ? {} : { exact }) });
+  const kinds: DatabaseKind[] = ['mysql', 'mssql', 'oracle', 'postgres', 'sqlite'];
+
+  it('stay plain decimals while the database reads them exactly', () => {
+    for (const k of kinds) {
+      expect([0.1, -12345.678, 1e-7, 1e21].map((v) => sqlLiteral(F(v), k))).toEqual(['0.1', '-12345.678', '0.0000001', '1000000000000000000000']);
+      expect(sqlLiteral(F(Number('12345678901234567890123456789.12'), '12345678901234567890123456789.12'), k)).toBe('12345678901234567890123456789.12');
+    }
+  });
+
+  it('are written with an exponent where a decimal would be changed or refused', () => {
+    const lits = (v: number, type = '') => kinds.map((k) => sqlLiteral(F(v), k, type));
+    expect(lits(1e300)).toEqual(['1e300', '1e300', '1e300d', '1e300', '1e300']);
+    expect(lits(-1.5e-300)).toEqual(['-1.5e-300', '-1.5e-300', '-1.5e-300d', '-1.5e-300', '-1.5e-300']);
+    expect(lits(5e-324)).toEqual(['5e-324', '(6.26302612502804e-294 * 7.888609052210118e-31)', '5e-324d', '5e-324', '5e-324']);
+    expect(lits(-0)).toEqual(['-0e0', '-0e0', '0', "CAST('-0' AS DOUBLE PRECISION)", '0']);
+    // 각 DB 의 경계 (서버의 literal.rs 테스트와 같은 값)
+    const plain = (v: number, k: DatabaseKind) => !/e/.test(sqlLiteral(F(v), k));
+    expect([1e64, 1e-30, 1e65, 1e-31].map((v) => plain(v, 'mysql'))).toEqual([true, true, false, false]);
+    expect([1e37, 1e-38, 1e38, 1e-39].map((v) => plain(v, 'mssql'))).toEqual([true, true, false, false]);
+    expect([9.9e125, 1e-130, 1e126, 1e-131].map((v) => plain(v, 'oracle'))).toEqual([true, true, false, false]);
+  });
+
+  it('MySQL FLOAT: conditions use the value MySQL compares, new values keep the short form', () => {
+    expect(sqlLiteral(F(0.1), 'mysql', 'FLOAT')).toBe('0.1');
+    expect(sqlLiteral(F(0.1), 'mysql', 'FLOAT', 'key')).toBe('0.10000000149011612');
+    expect(toSqlInList([[F(1.2345678)], [F(0.5)]], 'mysql', ['FLOAT'])).toBe('1.2345677614212036, 0.5');
+    // 짧은 표기는 범위를 넘는다고 거부한다
+    expect(sqlLiteral(F(3.4028235e38), 'mysql', 'FLOAT')).toBe('340282346638528860000000000000000000000');
+    expect(sqlLiteral(F(0.1), 'mysql', 'DOUBLE', 'key')).toBe('0.1');
+  });
+
+  it('SQL Server REAL: an exponent literal is compared as REAL', () => {
+    expect(toSqlInList([[F(0.1)], [F(1e-40)]], 'mssql', ['FLOAT4'])).toBe('0.1, CAST(1e-40 AS REAL)');
+  });
+
+  it('Oracle NaN and infinity follow the column type', () => {
+    expect(sqlLiteral(T('NaN'), 'oracle', 'BINARY_DOUBLE')).toBe('BINARY_DOUBLE_NAN');
+    expect(sqlLiteral(T('-Infinity'), 'oracle', 'BINARY_FLOAT')).toBe('-BINARY_FLOAT_INFINITY');
+    expect(sqlLiteral(T('NaN'), 'oracle', 'VARCHAR2(10)')).toBe("'NaN'");
+    expect(sqlLiteral(T('NaN'), 'postgres', 'FLOAT8')).toBe("'NaN'");
+  });
+});

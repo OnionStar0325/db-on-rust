@@ -9,6 +9,7 @@ export const textOf = (c: DataValue): string => {
   const v = rawOf(c);
   if (v === null) return '';
   if (c.exact !== undefined) return c.exact;
+  if (Object.is(v, -0) && c.type === 'Float') return '-0'; // String(-0) 은 '0' 이다
   return typeof v === 'object' ? JSON.stringify(v) : String(v);
 };
 
@@ -31,9 +32,11 @@ const numberCell = (input: string, type: 'Int' | 'Float'): DataValue => {
   if (digits !== null && digits !== canonicalNumber(String(value))) {
     return { type: integer ? 'Int' : 'Float', value, exact: isJsonNumber(text) ? text : digits };
   }
+  // Infinity 는 JSON 숫자로 보낼 수 없다 (null 이 된다): 글자로 보내면 DB 가 컬럼 형식으로 읽거나 오류를 낸다
+  if (!Number.isFinite(value)) return { type: 'Text', value: text };
   if (type === 'Float' || !integer) return { type: 'Float', value };
   // 값은 정확하지만 64비트 정수보다 클 수 있다: 보낼 때 형식을 고르도록 표기를 남긴다
-  return Number.isSafeInteger(value) || digits === null ? { type: 'Int', value } : { type: 'Int', value, exact: digits };
+  return Number.isSafeInteger(value) || digits === null ? { type: 'Int', value: value || 0 } : { type: 'Int', value, exact: digits };
 };
 
 /** 편집 입력 문자열을 원본 값의 타입에 맞춰 DataValue 로 변환 (예: Text '007' 이 숫자 7 로 바뀌지 않도록) */

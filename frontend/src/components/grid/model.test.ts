@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ColumnMeta, DataValue, DatabaseKind } from '../../types';
 import { parseEdited } from '../../utils/dataValue';
-import { nullHint, typeHint } from './model';
+import { editBase, nullHint, typeHint } from './model';
 
 const col = (data_type: ColumnMeta['data_type'], raw_type_name = ''): ColumnMeta => ({ name: 'c', data_type, raw_type_name, is_nullable: true, is_primary_key: false });
 const intoNull = (input: string, c: ColumnMeta, kind: DatabaseKind = 'postgres') => parseEdited(input, nullHint(c, kind));
@@ -44,5 +44,15 @@ describe('typing into a NULL cell follows the column type', () => {
       expect(intoNull('007', c, kind)).toEqual({ type: 'Int', value: 7 });
       expect(intoNull('abc', c, kind)).toEqual(text('abc'));
     }
+  });
+});
+
+describe('typing over NaN or infinity', () => {
+  it('makes a number in a float column and leaves text columns alone', () => {
+    for (const s of ['NaN', 'Infinity', '-Infinity']) {
+      expect(parseEdited('1.5', editBase(text(s), col('Float', 'BINARY_DOUBLE'), 'oracle'))).toEqual({ type: 'Float', value: 1.5 });
+      expect(parseEdited('1.5', editBase(text(s), col('Text', 'VARCHAR2'), 'oracle'))).toEqual(text('1.5'));
+    }
+    expect(editBase({ type: 'Null' }, col('Float', 'FLOAT8'), 'postgres')).toEqual({ type: 'Float', value: 0 });
   });
 });

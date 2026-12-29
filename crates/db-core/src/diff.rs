@@ -1,5 +1,5 @@
 use crate::error::DbError;
-use crate::literal::quote_string;
+use crate::literal::{number_literal, plain_number, quote_string};
 use crate::model::{DataValue, DatabaseKind};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -188,19 +188,20 @@ impl SqlReverseGenerator {
     }
 
     /// WHERE 에 바인드할 값. SQL Server 는 REAL 컬럼을 배정밀도 값과 비교하면 컬럼을 배정밀도로 넓혀, 0.1 로 읽은 행을 0.1 로 찾지
-    /// 못한다. 단정밀도로 나타낼 수 있는 값은 글자로 보내 서버가 컬럼 형식으로 바꾸게 한다
+    /// 못한다. 단정밀도로 나타낼 수 있는 값은 글자로 보내 서버가 컬럼 형식으로 바꾸게 한다 (나머지는 `bind_value`)
     fn bind_key(v: &DataValue, dialect: DatabaseKind) -> DataValue {
         match v {
-            DataValue::Float(f) if dialect == DatabaseKind::Mssql && (*f as f32).to_string() == f.to_string() => DataValue::Text(f.to_string()),
+            DataValue::Float(f) if dialect == DatabaseKind::Mssql && is_single(*f) && plain_number(*f, dialect).is_none() => DataValue::Text(format!("{f:e}")),
             other => other.clone(),
         }
     }
 
     /// WHERE 에 쓸 리터럴. PostgreSQL 은 REAL 컬럼을 숫자 리터럴과 비교하면 배정밀도로 넓혀 비교하므로 (0.1 인 행을 0.1 로 찾지 못한다)
-    /// 따옴표로 감싸 컬럼 형식으로 읽게 한다
+    /// 따옴표로 감싸 컬럼 형식으로 읽게 한다. SQL Server 도 지수 리터럴에서 그렇다 (십진수 리터럴은 컬럼 형식으로 바꾼다)
     fn key_literal(v: &DataValue, dialect: DatabaseKind) -> String {
         match v {
-            DataValue::Float(f) if dialect == DatabaseKind::Postgres => format!("'{f}'"),
+            DataValue::Float(f) if dialect == DatabaseKind::Postgres => format!("'{}'", number_literal(*f, dialect).trim_matches('\'')),
+            DataValue::Float(f) if dialect == DatabaseKind::Mssql && is_single(*f) && plain_number(*f, dialect).is_none() => format!("'{f:e}'"),
             other => Self::value_to_sql_literal(other, dialect),
         }
     }
@@ -208,6 +209,8 @@ impl SqlReverseGenerator {
     /// 바인드할 값과, 자리표시자를 감쌀 변환 함수 (Oracle 날짜: 세션 NLS 와 상관없이 형식을 지정)
     fn bind_value(v: &DataValue, dialect: DatabaseKind) -> (DataValue, Option<(&'static str, &'static str)>) {
         match (v, dialect) {
+            // SQL Server: 배정밀도로 바인드하면 DECIMAL 컬럼에 0.1 이 0.10000000000000000555 로 저장된다. 글자는 컬럼 형식으로 정확히 바뀐다
+            (DataValue::Float(f), DatabaseKind::Mssql) => (plain_number(*f, dialect).map_or(v.clone(), DataValue::Text), None),
             // BOOLEAN 이 없거나 숫자 플래그로 쓰는 DB
             (DataValue::Bool(b), DatabaseKind::Oracle | DatabaseKind::Mssql) => (DataValue::Int(*b as i64), None),
             (DataValue::DateTime(dt), DatabaseKind::Oracle) => {
@@ -271,7 +274,7 @@ impl SqlReverseGenerator {
             },
             DataValue::Int(i) => i.to_string(),
             DataValue::UInt(u) => u.to_string(),
-            DataValue::Float(f) => f.to_string(),
+            DataValue::Float(f) => number_literal(*f, dialect),
             // 문자열 계열은 quote_string 으로 만든다 (MySQL 의 백슬래시 이스케이프까지 처리)
             DataValue::Text(s) => match dialect {
                 DatabaseKind::Mssql => format!("N'{}'", s.replace('\'', "''")),
@@ -353,6 +356,11 @@ impl SqlReverseGenerator {
 
         Ok(clauses.join(" AND "))
     }
+}
+
+/// 단정밀도(REAL) 컬럼에서 읽은 값일 수 있는지: 단정밀도로 옮겨도 가장 짧은 표기가 같다
+fn is_single(f: f64) -> bool {
+    (f as f32).to_string() == f.to_string()
 }
 
 // 16진수 인코딩용 경량 모듈
@@ -474,10 +482,21 @@ mod tests {
         nopk.primary_keys.clear();
         nopk.changed_cells[0].original_value = DataValue::Float(0.1);
         assert!(SqlReverseGenerator::generate_sql(&nopk, DatabaseKind::Postgres).unwrap().ends_with("WHERE \"r\" = '0.1';"));
-        // SQL Server 바인드: 조건만 글자로. 배정밀도에만 있는 값은 숫자 그대로 (FLOAT 컬럼과 정확히 비교)
+        // SQL Server 바인드: 글자로 보내 컬럼 형식(REAL, FLOAT, DECIMAL)으로 정확히 바꾸게 한다
         let bound = |v: f64, kind| SqlReverseGenerator::generate_bound(&diff(v), kind).unwrap().1;
-        assert_eq!(bound(0.1, DatabaseKind::Mssql), [DataValue::Float(0.1), DataValue::Text("0.1".into())]);
-        assert_eq!(bound(0.30000000000000004, DatabaseKind::Mssql)[1], DataValue::Float(0.30000000000000004));
+        assert_eq!(bound(0.1, DatabaseKind::Mssql), [DataValue::Text("0.1".into()), DataValue::Text("0.1".into())]);
+        assert_eq!(bound(0.30000000000000004, DatabaseKind::Mssql)[1], DataValue::Text("0.30000000000000004".into()));
+        // 십진수에 담기지 않는 값: 단정밀도일 수 있으면 조건만 글자로, 아니면 배정밀도로
+        assert_eq!(bound(1e-40, DatabaseKind::Mssql), [DataValue::Float(1e-40), DataValue::Text("1e-40".into())]);
+        assert_eq!(bound(1e300, DatabaseKind::Mssql), [DataValue::Float(1e300), DataValue::Float(1e300)]);
+        // 리터럴 조건도 같다
+        let sql = |v: f64, kind| SqlReverseGenerator::generate_sql(&diff(v), kind).unwrap();
+        assert_eq!(sql(1e-40, DatabaseKind::Mssql), "UPDATE [t] SET [r] = 1e-40 WHERE [r] = '1e-40';");
+        assert_eq!(sql(1e300, DatabaseKind::Mssql), "UPDATE [t] SET [r] = 1e300 WHERE [r] = 1e300;");
+        assert_eq!(sql(1e300, DatabaseKind::Mysql), "UPDATE `t` SET `r` = 1e300 WHERE `r` = 1e300;");
+        assert_eq!(sql(1e300, DatabaseKind::Oracle), "UPDATE \"t\" SET \"r\" = 1e300d WHERE \"r\" = 1e300d;");
+        assert_eq!(sql(1e300, DatabaseKind::Postgres), "UPDATE \"t\" SET \"r\" = 1e300 WHERE \"r\" = '1e300';");
+        assert_eq!(sql(-0.0, DatabaseKind::Postgres), "UPDATE \"t\" SET \"r\" = '-0' WHERE \"r\" = '-0';");
         assert_eq!(bound(0.1, DatabaseKind::Oracle)[1], DataValue::Float(0.1));
     }
 

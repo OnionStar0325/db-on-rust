@@ -49,7 +49,7 @@ export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx' | 'dr
 
     const cols = queryResult.columns;
     const kind = dbKindFromUrl(currentConnection!.connection_url);
-    const cell = (v: DataValue, i: number) => editCell(v, cols[i], kind);
+    const cell = (v: DataValue, i: number, key = false) => editCell(v, cols[i], kind, key);
     const colIndex = (name: string) => cols.findIndex((c) => c.name.toLowerCase() === name.toLowerCase());
     const pkNames = gridContext.primary_keys.map((pk) => cols[colIndex(pk)]?.name).filter(Boolean) as string[];
     const pkComplete = gridContext.primary_keys.length > 0 && pkNames.length === gridContext.primary_keys.length;
@@ -63,7 +63,7 @@ export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx' | 'dr
         ? pkNames
         : cols.filter((_, i) => original[i].type !== 'Json' && original[i].type !== 'Bytes').map((c) => c.name);
       if (keyCols.length === 0) return null;
-      return Object.fromEntries(keyCols.map((n) => [n, cell(original[colIndex(n)], colIndex(n))]));
+      return Object.fromEntries(keyCols.map((n) => [n, cell(original[colIndex(n)], colIndex(n), true)]));
     };
 
     const base = { table_name: gridContext.table, schema_name: gridContext.schema ?? undefined };
@@ -87,7 +87,7 @@ export function createGridActions(s: AppState & Pick<TxActions, 'setTabTx' | 'dr
       const cells = byRow.get(row) ?? [];
       const column = key.slice(sep + 1);
       const i = colIndex(column);
-      cells.push({ column_name: column, original_value: cell(item.original, i), new_value: cell(item.current, i) });
+      cells.push({ column_name: column, original_value: cell(item.original, i, true), new_value: cell(item.current, i) });
       byRow.set(row, cells);
     }
     for (const [row, cells] of byRow) {

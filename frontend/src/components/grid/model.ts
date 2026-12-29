@@ -97,6 +97,15 @@ export const nullHint = ({ data_type, raw_type_name }: ColumnMeta, kind: Databas
   return typeHint(data_type);
 };
 
+/**
+ * 셀에 입력한 글자를 해석할 기준 값. NULL 은 컬럼의 형식을 본다. 실수 컬럼의 NaN 과 무한대는 글자로 오므로 역시 컬럼의 형식을 본다
+ * (그대로 두면 새로 입력한 숫자가 글자로 전달된다)
+ */
+export const editBase = (original: DataValue, column: ColumnMeta, kind: DatabaseKind): DataValue => {
+  if (original.type === 'Null' || original.value === undefined || original.value === null) return nullHint(column, kind);
+  return original.type === 'Text' && column.data_type === 'Float' && /^(NaN|-?Infinity)$/.test(original.value) ? { type: 'Float', value: 0 } : original;
+};
+
 /** 변경 적용 키: Ctrl+Enter (macOS 는 ⌘↩). Shift/Alt 를 함께 누르면 아니다 */
 export const isApplyKey = (e: { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }): boolean =>
   e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey;

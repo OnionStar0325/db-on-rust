@@ -9,6 +9,7 @@
  */
 import type { ColumnMeta, DataValue, DatabaseKind, RowData } from '../types';
 import { canonicalNumber } from './canonicalNumber';
+import { mysqlFloat } from './sqlInList';
 
 /** 원래 표기를 잠시 담아 두는 문자열의 머리말 (사용자 영역 문자 + 실행마다 다른 값이라 실제 값과 겹치지 않는다) */
 const MARK = `\uE000${Math.random().toString(36).slice(2)}#`;
@@ -95,10 +96,13 @@ export const stringifyExact = (v: unknown, indent?: number): string => {
   return text?.includes(MARK) ? text.replace(MARKED, '$1') : text;
 };
 
+/** JSON.stringify 는 -0 을 0 으로 쓴다 */
+const NEGATIVE_ZERO = new ExactNumber('-0.0');
+
 /** 셀 값을 JSON 으로 내보낼 값 (숫자·불리언·JSON 은 형식 유지, NULL 은 null) */
 export const jsonOf = (c: DataValue): unknown => {
   if (c.type === 'Null' || c.value === undefined || c.value === null) return null;
-  if (c.exact === undefined) return c.value;
+  if (c.exact === undefined) return Object.is(c.value, -0) ? NEGATIVE_ZERO : c.value;
   return c.type === 'Json' ? parseExactJson(c.exact) : new ExactNumber(c.exact);
 };
 
@@ -112,12 +116,18 @@ const wireCell = ({ type, exact }: DataValue): DataValue =>
 
 /**
  * 변경 내용으로 보낼 셀 값. MySQL BIT 는 따옴표로 감싼 숫자를 글자로 읽으므로 (b = '5' 는 53 이 된다), 64비트 정수보다 큰 값을
- * 글자 대신 부호 없는 정수(UInt)로 보낸다. 다른 컬럼은 그대로 둔다
+ * 글자 대신 부호 없는 정수(UInt)로 보낸다. MySQL FLOAT 는 `mysqlFloat` 의 값으로 보낸다. 다른 컬럼은 그대로 둔다.
+ * key: 행을 찾는 조건에 쓰는 원래 값인지
  */
-export const editCell = (cell: DataValue, column: ColumnMeta | undefined, kind: DatabaseKind): DataValue =>
-  kind === 'mysql' && column?.raw_type_name === 'BIT' && cell.exact !== undefined && /^\d+$/.test(cell.exact) && !isI64(cell.exact) && BigInt(cell.exact) < 1n << 64n
-    ? { type: 'UInt', value: new ExactNumber(cell.exact) }
-    : cell;
+export const editCell = (cell: DataValue, column: ColumnMeta | undefined, kind: DatabaseKind, key = false): DataValue => {
+  if (kind === 'mysql' && column?.raw_type_name === 'BIT' && cell.exact !== undefined && /^\d+$/.test(cell.exact) && !isI64(cell.exact) && BigInt(cell.exact) < 1n << 64n) {
+    return { type: 'UInt', value: new ExactNumber(cell.exact) };
+  }
+  if (cell.type !== 'Float' && cell.type !== 'Int') return cell;
+  const n = kind === 'mysql' && column?.raw_type_name === 'FLOAT' && typeof cell.value === 'number' ? mysqlFloat(cell.value, key) : cell.value;
+  if (cell.type === 'Float' && cell.exact === undefined && Object.is(n, -0)) return { type: 'Float', value: NEGATIVE_ZERO };
+  return n === cell.value ? cell : { type: 'Float', value: n };
+};
 
 const isExactCell = (v: unknown): v is DataValue => !!v && typeof v === 'object' && 'type' in v && typeof (v as DataValue).exact === 'string';
 

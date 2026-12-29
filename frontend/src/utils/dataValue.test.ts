@@ -35,3 +35,15 @@ describe('valuesEqual / textOf', () => {
     expect(textOf({ type: 'Json', value: { a: [1, 2] } })).toBe('{"a":[1,2]}');
   });
 });
+
+describe('special floating-point values', () => {
+  it('negative zero is shown and differs from zero', () => {
+    expect(textOf({ type: 'Float', value: -0 })).toBe('-0');
+    expect(parseEdited('-0', { type: 'Float', value: 1 })).toEqual({ type: 'Float', value: -0 });
+    expect(parseEdited('-0', { type: 'Int', value: 1 })).toEqual({ type: 'Int', value: 0 });
+  });
+
+  it('infinity is sent as text, not as a JSON null', () => {
+    for (const s of ['Infinity', '-Infinity', 'NaN']) expect(parseEdited(s, { type: 'Float', value: 1 })).toEqual({ type: 'Text', value: s });
+  });
+});

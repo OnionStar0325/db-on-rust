@@ -84,3 +84,23 @@ describe('generateDml', () => {
     expect(generateDml('merge', target('postgres'), many.slice(0, 2), [0, 1])).toContain(`VALUES (0, 'n0'),\n  (1, 'n1') ON CONFLICT`);
   });
 });
+
+describe('floating-point columns', () => {
+  const F = (value: number): DataValue => ({ type: 'Float', value });
+  const t = (kind: DatabaseKind, r: string, d: string): DmlTarget => ({ kind, table: 't', schema: null, columns: [{ name: 'r', rawType: r }, { name: 'd', rawType: d }], keyCols: [0] });
+
+  it('UPDATE finds a MySQL FLOAT key and stores the exact double', () => {
+    expect(generateDml('update', t('mysql', 'FLOAT', 'DOUBLE'), [[F(0.1), F(1e300)]], [0, 1])).toBe('UPDATE `t` SET `d` = 1e300 WHERE `r` = 0.10000000149011612;');
+    expect(generateDml('insert', t('mysql', 'FLOAT', 'DOUBLE'), [[F(0.1), F(1e-300)]], [0, 1])).toBe('INSERT INTO `t` (`r`, `d`) VALUES (0.1, 1e-300);');
+  });
+
+  it('MERGE rows share one type, so floats are written in the column type and decimals stay decimals', () => {
+    expect(generateDml('merge', t('mssql', 'FLOAT4', 'FLOAT8'), [[F(0.1), F(176745278.47520813)], [F(1), F(-2.087e-7)]], [0, 1])).toContain(
+      '(CAST(1e-1 AS REAL), 1.7674527847520813e8),\n  (CAST(1e0 AS REAL), -2.087e-7)',
+    );
+    expect(generateDml('merge', t('oracle', 'BINARY_FLOAT', 'BINARY_DOUBLE'), [[F(0.1), { type: 'Text', value: 'NaN' }], [F(2), F(0.1)]], [0, 1])).toContain(
+      'SELECT 1e-1f AS "r", BINARY_DOUBLE_NAN AS "d" FROM DUAL\n  UNION ALL SELECT 2e0f AS "r", 1e-1d AS "d" FROM DUAL',
+    );
+    expect(generateDml('merge', t('mssql', 'DECIMALN', 'MONEY'), [[F(0.1), F(1.5)]], [0, 1])).toContain('VALUES (0.1, 1.5)');
+  });
+});

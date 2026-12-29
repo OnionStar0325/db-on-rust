@@ -42,9 +42,18 @@ pub(crate) fn json_value(s: String) -> DataValue {
 
 /// 32비트 실수. f64 로 그대로 넓히면 저장한 값에 없던 자릿수가 보이므로 (0.1 → 0.10000000149011612),
 /// 저장한 값을 가리키는 가장 짧은 표기를 옮긴다
-#[cfg_attr(not(any(feature = "oracle", test)), allow(dead_code))]
 pub(crate) fn single_value(v: f32) -> DataValue {
-    DataValue::Float(v.to_string().parse().unwrap_or(v as f64))
+    double_value(v.to_string().parse().unwrap_or(v as f64))
+}
+
+/// 배정밀도 실수. NaN 과 무한대는 JSON 숫자로 옮길 수 없어(null 이 된다) NULL 처럼 보이므로, PostgreSQL 이 보내는 표기의 글자로 둔다.
+/// Oracle 과 PostgreSQL 은 이 글자를 컬럼 형식의 값으로 읽는다
+pub(crate) fn double_value(v: f64) -> DataValue {
+    match v {
+        _ if v.is_nan() => DataValue::Text("NaN".into()),
+        _ if v.is_infinite() => DataValue::Text(if v > 0.0 { "Infinity" } else { "-Infinity" }.into()),
+        _ => DataValue::Float(v),
+    }
 }
 
 /// Oracle NUMBER 의 글자 표기 → 자릿수를 잃지 않는 값 (i64 범위 정수 → Int, 짧은 소수 → Float, 그 외 문자열)
@@ -131,8 +140,15 @@ mod tests {
             assert_eq!(got, want.parse::<f64>().unwrap(), "{v}");
             assert_eq!(got as f32, v, "the text identifies the stored value");
         }
-        assert!(matches!(single_value(f32::NAN), DataValue::Float(f) if f.is_nan()));
-        assert!(matches!(single_value(f32::INFINITY), DataValue::Float(f) if f.is_infinite()));
+    }
+
+    #[test]
+    fn nan_and_infinity_are_values_not_null() {
+        for (v, want) in [(f64::NAN, "NaN"), (f64::INFINITY, "Infinity"), (f64::NEG_INFINITY, "-Infinity")] {
+            assert_eq!(double_value(v), DataValue::Text(want.into()));
+            assert_eq!(single_value(v as f32), DataValue::Text(want.into()));
+        }
+        assert_eq!(double_value(5e-324), DataValue::Float(5e-324));
     }
 
     #[test]

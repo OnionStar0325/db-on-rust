@@ -429,7 +429,7 @@ impl DbDriver for OracleDriver {
 #[cfg(feature = "oracle")]
 mod native {
     use super::{normalize_oracle_sql, parse_oracle_url};
-    use crate::util::{oracle_number, single_value, text_or_json};
+    use crate::util::{double_value, oracle_number, single_value, text_or_json};
     use async_trait::async_trait;
     use db_core::{
         AbandonedStatement, BoundValue, BufferedCursor, CancelHandle, ColumnMeta, ColumnType, DataValue, DbConnection, DbError, QueryResult, RowCursor,
@@ -467,8 +467,23 @@ mod native {
         Null,
         Int(i64),
         Float(f64),
+        /// NUMBER 에 담기지 않는 실수 (1e300, 1e-300)
+        Double(BinaryDouble),
         Text(String),
         Bytes(Vec<u8>),
+    }
+
+    /// BINARY_DOUBLE 로 보내는 실수. 드라이버는 f64 를 NUMBER 로 보내서 그 범위를 넘으면 실패한다.
+    /// 모든 실수를 이렇게 보내면 NUMBER 컬럼과 근삿값으로 비교하므로 범위를 넘는 값에만 쓴다
+    struct BinaryDouble(f64);
+
+    impl oracle::sql_type::ToSql for BinaryDouble {
+        fn oratype(&self, _conn: &Connection) -> oracle::Result<OracleType> {
+            Ok(OracleType::BinaryDouble)
+        }
+        fn to_sql(&self, val: &mut oracle::SqlValue) -> oracle::Result<()> {
+            self.0.to_sql(val)
+        }
     }
 
     impl OraParam {
@@ -478,6 +493,7 @@ mod native {
                 DataValue::Bool(b) => OraParam::Int(*b as i64),
                 DataValue::Int(n) => OraParam::Int(*n),
                 DataValue::UInt(n) => OraParam::Text(n.to_string()),
+                DataValue::Float(f) if db_core::literal::plain_number(*f, db_core::DatabaseKind::Oracle).is_none() => OraParam::Double(BinaryDouble(*f)),
                 DataValue::Float(f) => OraParam::Float(*f),
                 DataValue::Text(s) | DataValue::DateTime(s) => OraParam::Text(s.clone()),
                 DataValue::Json(j) => OraParam::Text(j.to_string()),
@@ -491,6 +507,7 @@ mod native {
                 OraParam::Null => &NULL,
                 OraParam::Int(n) => n,
                 OraParam::Float(f) => f,
+                OraParam::Double(f) => f,
                 OraParam::Text(s) => s,
                 OraParam::Bytes(b) => b,
             }
@@ -624,7 +641,7 @@ mod native {
                 // 문자열로 읽어 정밀도 손실을 막는다. FLOAT(p)·REAL·DOUBLE PRECISION 도 서버는 NUMBER 로 저장하므로 f64 에 다 담기지 않는다
                 OracleType::Number(_, _) | OracleType::Float(_) | OracleType::Int64 | OracleType::UInt64 => oracle_number(sv.get().map_err(qerr)?),
                 OracleType::BinaryFloat => single_value(sv.get::<f32>().map_err(qerr)?),
-                OracleType::BinaryDouble => DataValue::Float(sv.get::<f64>().map_err(qerr)?),
+                OracleType::BinaryDouble => double_value(sv.get::<f64>().map_err(qerr)?),
                 OracleType::Boolean => DataValue::Bool(sv.get::<bool>().map_err(qerr)?),
                 OracleType::Raw(_) | OracleType::BLOB | OracleType::LongRaw => {
                     DataValue::Bytes(sv.get::<Vec<u8>>().map_err(qerr)?)
