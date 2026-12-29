@@ -288,13 +288,18 @@ fn sqlite_row_to_data(row: &rusqlite::Row<'_>, ncols: usize) -> Result<RowData, 
     Ok(RowData { values })
 }
 
-fn text_columns(names: Vec<String>) -> Vec<ColumnMeta> {
-    names
-        .into_iter()
-        .map(|name| ColumnMeta {
-            name,
+/// 결과 컬럼. `raw_type_name` 은 테이블에 선언한 형식 그대로다 (`INTEGER`, `VARCHAR(20)`). SQLite 는 식(`count(*)`, `a + b`)과
+/// 형식 없이 만든 컬럼의 형식을 알려 주지 않으므로 빈 문자열로 둔다 (값에서 짐작하면 행마다 다르고 빈 결과에서는 알 수 없다).
+///
+/// `data_type` 은 Text 로 둔다: 화면은 이것으로 새 행의 입력을 해석하고 멀티 DB 값을 비교한다. SQLite 의 형식은 저장 형식을
+/// 강제하지 않으므로 입력은 글자로 보내 컬럼의 친화성(affinity)에 맡긴다 (숫자로 바꾸면 2^53 을 넘는 정수가 깨진다).
+fn result_columns(stmt: &rusqlite::Statement<'_>) -> Vec<ColumnMeta> {
+    stmt.columns()
+        .iter()
+        .map(|c| ColumnMeta {
+            name: c.name().to_string(),
             data_type: ColumnType::Text,
-            raw_type_name: "TEXT".to_string(),
+            raw_type_name: c.decl_type().unwrap_or_default().to_string(),
             is_nullable: true,
             is_primary_key: false,
             comment: None,
@@ -399,11 +404,7 @@ impl DbConnection for SqliteConnection {
             ensure_tx(&conn, manual, &sql)?;
             let mut stmt = conn.prepare(&sql).map_err(|e| DbError::QueryError(e.to_string()))?;
 
-            let column_names: Vec<String> = stmt
-                .column_names()
-                .into_iter()
-                .map(|s| s.to_string())
-                .collect();
+            let columns = result_columns(&stmt);
 
             let mut rows_data = Vec::new();
             let mut rows = stmt
@@ -411,25 +412,13 @@ impl DbConnection for SqliteConnection {
                 .map_err(|e| DbError::QueryError(e.to_string()))?;
 
             while let Some(row) = rows.next().map_err(|e| DbError::QueryError(e.to_string()))? {
-                rows_data.push(sqlite_row_to_data(row, column_names.len())?);
+                rows_data.push(sqlite_row_to_data(row, columns.len())?);
             }
             drop(rows);
             // 결과 집합이 없는 DML 의 반영 행 수 (changes() 는 DDL 에서 갱신되지 않으므로 DML 만)
-            let affected_rows = if column_names.is_empty() && db_core::is_dml_sql(&sql) { conn.changes() } else { 0 };
+            let affected_rows = if columns.is_empty() && db_core::is_dml_sql(&sql) { conn.changes() } else { 0 };
 
             let elapsed = start.elapsed().as_millis() as u64;
-
-            let columns: Vec<ColumnMeta> = column_names
-                .into_iter()
-                .map(|name| ColumnMeta {
-                    name,
-                    data_type: ColumnType::Text,
-                    raw_type_name: "TEXT".to_string(),
-                    is_nullable: true,
-                    is_primary_key: false,
-                    comment: None,
-                })
-                .collect();
 
             let total_rows = rows_data.len();
             Ok(QueryResult {
@@ -453,7 +442,7 @@ impl DbConnection for SqliteConnection {
     ) -> Result<Box<dyn RowCursor>, DbError> {
         let sql = sql.to_string();
         let conn_arc = Arc::clone(&self.conn);
-        let (init_tx, init_rx) = tokio::sync::oneshot::channel::<Result<(Vec<String>, Option<u64>), DbError>>();
+        let (init_tx, init_rx) = tokio::sync::oneshot::channel::<Result<(Vec<ColumnMeta>, Option<u64>), DbError>>();
         let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<FetchCmd>();
         let manual = self.manual;
 
@@ -476,8 +465,8 @@ impl DbConnection for SqliteConnection {
                     return;
                 }
             };
-            let names: Vec<String> = stmt.column_names().into_iter().map(|s| s.to_string()).collect();
-            let ncols = names.len();
+            let columns = result_columns(&stmt);
+            let ncols = columns.len();
             let mut rows = match stmt.query([]) {
                 Ok(r) => r,
                 Err(e) => {
@@ -496,7 +485,7 @@ impl DbConnection for SqliteConnection {
                 finished = true;
                 affected = Some(conn.changes());
             }
-            let _ = init_tx.send(Ok((names, affected)));
+            let _ = init_tx.send(Ok((columns, affected)));
 
             // 한 행 미리 읽어 두어 "더 있는지"를 정확히 알려 준다 (빈 마지막 청크 요청 방지)
             let mut pending: Option<RowData> = None;
@@ -538,10 +527,10 @@ impl DbConnection for SqliteConnection {
             }
         });
 
-        let (names, affected) = init_rx
+        let (columns, affected) = init_rx
             .await
             .map_err(|_| DbError::QueryError("cursor thread ended".to_string()))??;
-        Ok(Box::new(SqliteCursor { columns: text_columns(names), tx: cmd_tx, affected }))
+        Ok(Box::new(SqliteCursor { columns, tx: cmd_tx, affected }))
     }
 
     async fn execute_statement(
@@ -653,7 +642,8 @@ impl SchemaProvider for SqliteSchemaProvider {
     }
 
     async fn get_schemas(&mut self, _database: &str) -> Result<Vec<String>, DbError> {
-        Ok(vec!["default".to_string()])
+        // 테이블을 읽는 스키마(get_tables)와 같은 이름. SQL 에 그대로 쓸 수 있다 (`main.orders`)
+        Ok(vec!["main".to_string()])
     }
 
     async fn get_tables(&mut self, _schema: &str) -> Result<Vec<TableMeta>, DbError> {

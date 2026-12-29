@@ -258,13 +258,37 @@ fn shared_file_id(key: &str) -> String {
     format!("shared-{safe}-{:08x}", h.finish() as u32)
 }
 
-/// 스키마 이름 정규화 (Oracle 은 대소문자 무시 → 대문자)
+/// v0.2.0-rc.28 까지 SQLite 의 `main` 스키마를 부르던 이름. 저장된 캐시와 접속의 캐시 대상 스키마에 남아 있을 수 있다
+const SQLITE_OLD_SCHEMA: &str = "default";
+
+/// 스키마 이름 정규화 (Oracle 은 대소문자 무시 → 대문자, SQLite 는 예전 이름 `default` → `main`)
 fn norm(kind: DatabaseKind, name: &str) -> String {
     let t = name.trim();
     if kind == DatabaseKind::Oracle {
         t.to_uppercase()
+    } else if kind == DatabaseKind::Sqlite && t == SQLITE_OLD_SCHEMA {
+        "main".to_string()
     } else {
         t.to_string()
+    }
+}
+
+/// 접속에 저장된 캐시 대상 스키마 중 SQLite 의 예전 이름을 바꾼다 (다른 DB 의 목록은 그대로)
+pub(crate) fn update_schema_names(url: &str, schemas: Vec<String>) -> Vec<String> {
+    if kind_of_url(url) == DatabaseKind::Sqlite {
+        dedup_norm(DatabaseKind::Sqlite, schemas)
+    } else {
+        schemas
+    }
+}
+
+/// 파일에서 읽은 SQLite 캐시의 예전 키 `default` 를 `main` 으로 옮긴다. 그대로 두면 같은 테이블이 두 스키마에 나온다.
+/// 공용 캐시에는 다른 DB 의 `default` 스키마가 있을 수 있으므로 SQLite 드라이버가 채운 것(테이블의 스키마가 `main`)만 옮긴다
+fn rename_old_sqlite_schema(schemas: &mut BTreeMap<String, SchemaEntry>) {
+    if schemas.get(SQLITE_OLD_SCHEMA).is_some_and(|e| e.tables.iter().all(|t| t.schema == "main")) {
+        if let Some(entry) = schemas.remove(SQLITE_OLD_SCHEMA) {
+            schemas.entry("main".to_string()).or_insert(entry);
+        }
     }
 }
 
@@ -383,12 +407,12 @@ pub async fn refresh_schema(state: &AppState, kind: DatabaseKind, url: &str, sch
         let sequences = provider.get_sequences(&schema).await;
         let packages = provider.get_packages(&schema).await;
         // 인덱스·코멘트 (정의 보기, 컬럼 자동 완성). 못 읽으면 테이블마다 필요할 때 읽는다
-        // 캐시 키가 아니라 실제 스키마명으로 읽는다 (SQLite 키 "default" 의 실제 이름은 "main")
+        // 캐시 키가 아니라 드라이버가 알려 준 실제 스키마명으로 읽는다
         let real = tables
             .iter()
             .map(|t| t.schema.as_str())
             .find(|s| !s.is_empty())
-            .unwrap_or(if kind == DatabaseKind::Sqlite && schema == "default" { "main" } else { &schema })
+            .unwrap_or(&schema)
             .to_string();
         let details = read_schema_details(state, kind, url, &real).await;
         Ok::<_, DbError>((tables, routines, synonyms, sequences, packages, details))
@@ -886,7 +910,7 @@ pub async fn schema_tree(State(state): State<AppState>, Json(req): Json<CacheReq
         .into_iter()
         .map(|name| {
             let entry = conn.and_then(|c| c.schemas.get(&name));
-            // 드라이버가 테이블에 실제 스키마명을 채워 주면 그 이름을 표시 (예: SQLite 키 "default" → "main")
+            // 드라이버가 테이블에 실제 스키마명을 채워 주면 그 이름을 표시
             let display = entry
                 .and_then(|e| e.tables.first())
                 .map(|t| t.schema.clone())
@@ -1417,6 +1441,7 @@ pub fn load_persisted(state: &AppState) {
     let profiles = state.profiles.lock().unwrap().clone();
     let mut cache = state.cache.lock().unwrap();
     for p in profiles {
+        let sqlite = kind_of_url(&p.connection_url) == DatabaseKind::Sqlite;
         match p.shared_cache.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
             Some(name) => {
                 let key = shared_key(name);
@@ -1429,6 +1454,9 @@ pub fn load_persisted(state: &AppState) {
                         c.usage = usage;
                     }
                 }
+                if let Some(c) = cache.get_mut(&shared_key(name)).filter(|_| sqlite) {
+                    rename_old_sqlite_schema(&mut c.schemas);
+                }
             }
             None => {
                 let schemas = store.load_cache(&p.id);
@@ -1437,6 +1465,9 @@ pub fn load_persisted(state: &AppState) {
                     let c = cache.entry(ukey(&p.connection_url)).or_default();
                     c.schemas = schemas.unwrap_or_default();
                     c.usage = usage;
+                    if sqlite {
+                        rename_old_sqlite_schema(&mut c.schemas);
+                    }
                 }
             }
         }
@@ -1560,7 +1591,6 @@ mod tests {
 
     #[tokio::test]
     async fn sqlite_schema_cache_reads_indexes_of_the_main_schema() {
-        // SQLite 캐시 키는 "default" 지만 인덱스는 실제 스키마 "main" 으로 읽어야 한다
         let dir = std::env::temp_dir().join(format!("dbtool-cache-sqlite-ix-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1572,7 +1602,7 @@ mod tests {
             c.execute_query(sql, &[], tokio_util::sync::CancellationToken::new()).await.unwrap();
         }
         drop(c);
-        let entry = refresh_schema(&st, DatabaseKind::Sqlite, &url, "default").await;
+        let entry = refresh_schema(&st, DatabaseKind::Sqlite, &url, "main").await;
         assert_eq!(entry.error, None);
         let t = entry.tables.iter().find(|t| t.name == "t").unwrap();
         let details = t.details.as_ref().expect("details loaded with the cache");
@@ -1652,6 +1682,58 @@ mod tests {
         assert!(cache.get(&ukey(a)).is_none() && cache.get(&ukey(b)).is_none());
         drop(cache);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 이름이 `default` 이던 때 저장한 SQLite 캐시는 `main` 으로 옮기고, 다른 DB 의 `default` 스키마는 그대로 둔다
+    #[test]
+    fn sqlite_cache_saved_with_the_old_schema_name_moves_to_main() {
+        let dir = std::env::temp_dir().join(format!("dbtool-cache-old-sqlite-{}", now_ms()));
+        let (lite, lite2, pg) = ("sqlite://a.db", "sqlite://b.db", "postgres://u@h/db");
+        let mut st = state(&dir, vec![profile("lite", lite, None), profile("lite2", lite2, Some("S")), profile("pg", pg, None), profile("pg2", "postgres://u@h/db2", Some("P"))]);
+        let old = |table: &str, schema: &str| {
+            let mut e = entry(table);
+            e.tables[0].schema = schema.into();
+            BTreeMap::from([("default".to_string(), e)])
+        };
+        let store = st.store.clone().unwrap();
+        store.save_cache("lite", &old("orders", "main")).unwrap();
+        store.save_cache("pg", &old("orders", "default")).unwrap();
+        for (name, schema) in [("S", "main"), ("P", "default")] {
+            let key = shared_key(name);
+            store.save_cache_as(&shared_file_id(&key), &key, &old("orders", schema)).unwrap();
+        }
+        load_persisted(&st);
+        let names = |st: &AppState, url: &str| st.cache.lock().unwrap()[&area_key(st, url)].schemas.keys().cloned().collect::<Vec<_>>();
+        assert_eq!(names(&st, lite), ["main"]);
+        assert_eq!(names(&st, lite2), ["main"]);
+        assert_eq!(names(&st, pg), ["default"]);
+        assert_eq!(names(&st, "postgres://u@h/db2"), ["default"]);
+        assert_eq!(cached_primary_keys(&st, lite, Some("main"), "orders"), Some(vec![]));
+
+        // SQLite 접속이 함께 쓰는 공용 캐시라도 다른 DB 가 채운 `default` 는 옮기지 않는다
+        let key = shared_key("S");
+        store.save_cache_as(&shared_file_id(&key), &key, &old("orders", "default")).unwrap();
+        st.cache = Arc::new(Mutex::new(HashMap::new()));
+        load_persisted(&st);
+        assert_eq!(names(&st, lite2), ["default"]);
+
+        // 새 이름의 캐시가 이미 있으면 그것을 남긴다
+        let mut both = old("stale", "main");
+        both.insert("main".into(), old("fresh", "main").remove("default").unwrap());
+        rename_old_sqlite_schema(&mut both);
+        assert_eq!(both.keys().collect::<Vec<_>>(), ["main"]);
+        assert_eq!(both["main"].tables[0].name, "fresh");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_sqlite_schema_name_is_replaced_in_profiles_only_for_sqlite() {
+        let list = |url: &str, names: &[&str]| update_schema_names(url, names.iter().map(|s| s.to_string()).collect());
+        assert_eq!(list("sqlite://a.db", &["default"]), ["main"]);
+        assert_eq!(list("sqlite://a.db", &["default", "main"]), ["main"]);
+        assert_eq!(list("mysql://u@h/d", &["default", "main"]), ["default", "main"]);
+        assert_eq!(norm(DatabaseKind::Sqlite, "default"), "main");
+        assert_eq!(norm(DatabaseKind::Mysql, "default"), "default");
     }
 
     #[test]

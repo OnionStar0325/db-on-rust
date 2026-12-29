@@ -538,3 +538,45 @@ async fn web_builds_refuse_passwords_without_asking() {
         assert_eq!(verifier.asked(), 0, "{tag}");
     }
 }
+
+/// SQLite 의 스키마 이름은 어디서나 SQL 에 쓸 수 있는 `main` 이다 (트리, 자동 완성, 정의 보기, 편집)
+#[tokio::test]
+async fn sqlite_schema_is_called_main_everywhere() {
+    let (app, dir) = app("main-schema").await;
+    let url = sqlite_url(&dir);
+    exec(&app, &url, "CREATE TABLE t (id INTEGER PRIMARY KEY, name VARCHAR(20))").await;
+    exec(&app, &url, "INSERT INTO t VALUES (1, 'a')").await;
+    let post = |path: &'static str, extra: Value| {
+        let mut body = json!({ "kind": "sqlite", "connection_url": url });
+        body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let app = app.clone();
+        async move { call(&app, "POST", path, Some(body)).await.1 }
+    };
+
+    assert_eq!(post("/api/cache/schemas", json!({})).await["schemas"], json!(["main"]));
+    // 저장된 요청이 예전 이름으로 불러도 `main` 하나만 채운다
+    post("/api/cache/refresh", json!({ "schemas": ["default"] })).await;
+    let tree = post("/api/schema/tree", json!({})).await.to_string();
+    assert!(tree.contains("\"main\"") && !tree.contains("\"default\""), "{tree}");
+
+    let complete = |sql: &'static str| post("/api/autocomplete", json!({ "sql": sql, "offset": sql.chars().count() }));
+    let items = complete("SELECT * FROM ").await;
+    let find = |items: &Value, label: &str| items.as_array().unwrap().iter().find(|i| i["label"] == label).cloned();
+    assert!(find(&items, "t").unwrap()["detail"].as_str().unwrap().contains("main"), "{items}");
+    assert!(find(&items, "main").is_some() && find(&items, "default").is_none(), "{items}");
+    assert!(find(&complete("SELECT * FROM main.").await, "t").is_some());
+    assert!(find(&complete("SELECT * FROM main.t x WHERE x.").await, "name").is_some());
+
+    let def = post("/api/schema/table-definition", json!({ "schema": "main", "name": "t" })).await.to_string();
+    assert!(def.contains("VARCHAR(20)"), "{def}");
+
+    let rows = exec(&app, &url, "SELECT * FROM main.t").await;
+    let types: Vec<&str> = rows["data"]["columns"].as_array().unwrap().iter().map(|c| c["raw_type_name"].as_str().unwrap()).collect();
+    assert_eq!(types, ["INTEGER", "VARCHAR(20)"]);
+    let mut d = diff("t", 1, "a", "007");
+    d["schema_name"] = json!("main");
+    let ok = post("/api/grid/apply", json!({ "diffs": [d] })).await;
+    assert_eq!(ok["committed"], true, "{ok}");
+    let row = exec(&app, &url, "SELECT name FROM t").await;
+    assert_eq!(row["data"]["rows"][0]["values"][0], json!({ "type": "Text", "value": "007" }));
+}

@@ -541,9 +541,9 @@ impl Store {
                     id: p.id,
                     name: p.name,
                     environment: EnvironmentTheme::preset(level_from(&p.level)),
+                    cache_schemas: crate::cache::update_schema_names(&url, p.cache_schemas),
                     connection_url: url,
                     read_only: p.read_only,
-                    cache_schemas: p.cache_schemas,
                     secret_missing: missing,
                     group: p.group,
                     shared_cache: p.shared_cache,
@@ -838,6 +838,22 @@ mod tests {
         let d = std::env::temp_dir().join(format!("dbtool-store-{tag}-{}", now_ms()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    /// 캐시 대상 스키마를 `default` 로 저장해 둔 SQLite 접속은 `main` 으로 읽는다 (다른 DB 는 그대로)
+    #[test]
+    fn old_sqlite_schema_name_in_saved_profiles_becomes_main() {
+        let dir = temp_dir("old-sqlite-schema");
+        let store = Store::new(dir.clone(), Arc::new(MemorySecretStore::default()));
+        let mut profiles = vec![profile("a", "sqlite://x.db"), profile("b", "mysql://u@h/d")];
+        for p in &mut profiles {
+            p.cache_schemas = vec!["default".into()];
+        }
+        store.save_profiles(&profiles, &[]).unwrap();
+        let loaded = store.load_profiles().unwrap();
+        assert_eq!(loaded[0].cache_schemas, ["main"]);
+        assert_eq!(loaded[1].cache_schemas, ["default"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

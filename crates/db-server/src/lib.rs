@@ -629,8 +629,7 @@ pub(crate) fn build_profile(id: String, input: ProfileInput) -> Result<Connectio
         cache_schemas: {
             // 공백 제거, 빈 값/대소문자 무시 중복 제거 (입력 순서 유지)
             let mut seen = std::collections::HashSet::new();
-            input
-                .cache_schemas
+            cache::update_schema_names(&input.connection_url, input.cache_schemas)
                 .iter()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty() && seen.insert(s.to_lowercase()))

@@ -721,6 +721,7 @@ ORDER BY o.amount DESC;</code></pre>
       <li>The <b>›</b> button at the right of the selected row (or pressing <kbd>Ctrl+Space</kbd> again) opens the details, such as type and table, beside the list.</li>
       <li>Move with <kbd>↑</kbd>/<kbd>↓</kbd> and insert with <kbd>Enter</kbd> or <kbd>Tab</kbd>; <kbd>Esc</kbd> closes the list. What you pick moves up in later suggestions (see frequently picked items first, below).</li>
     </ul><a class="since" href="#v0.2.0-rc.19" title="Changed in v0.2.0-rc.19 (version history)">v0.2.0-rc.19</a></li>
+  <li id="complete-sqlite-main">The SQLite schema is called <code>main</code>. Tables are suggested after <code>main.</code>, and columns after the alias <code>o.</code> of <code>main.orders o</code>.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
   <li><b>Clause-aware suggestions</b>: only items that fit the clause at the cursor are suggested.
     <ul>
       <li>After <code>SELECT</code>: columns of the referenced tables, aliases, functions, <code>DISTINCT</code> and <code>CASE</code>. If there is no <code>FROM</code> yet, columns of every cached table are suggested once you type some letters.</li>
@@ -995,6 +996,7 @@ ORDER BY id;</code></pre>
 <ul>
   <li>Results are fetched from a server-side cursor in chunks of the configured number of rows (500 by default). Scrolling to the end appends the next chunk, which is already read ahead.</li>
   <li>Column headers: click to sort; the menu on the right offers sorting, filtering, auto-fit width and copy column name; drag the border to resize (double-click to auto-fit). Primary key columns have a key mark.</li>
+  <li id="grid-type">The small text to the right of a column name is its database type. For SQLite it is the type declared in the table (<code>INTEGER</code>, <code>VARCHAR(20)</code>). Expressions such as <code>count(*)</code> and columns created without a type show nothing.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
   <li>If you query the same table again (with the same columns), the selected cell and the scroll position are kept. If the selected cell no longer exists in the new result (fewer rows), the grid returns to the top.</li>
   <li>If you sort a result that is only partly loaded, a note says that only the N loaded rows were sorted.</li>
   <li>The <b>client filter</b> on the toolbar filters the displayed rows by column name or value.</li>
@@ -1413,6 +1415,8 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <ul>
   <li>JSON View has a <a href="#json-wrap">Wrap</a> check box that fits long values to the panel width (off by default).</li>
   <li>The <a href="#json-sync-grid">Sync with grid</a> button in JSON View sets whether clicking a line moves the result grid to that column (on by default).</li>
+  <li>SQLite: the result grid no longer shows every column's <a href="#grid-type">type</a> as <code>TEXT</code>. It shows the type declared in the table.</li>
+  <li>SQLite: completion no longer suggests <code>default</code> instead of <code>main</code> as the <a href="#complete-sqlite-main">schema name</a>, which inserted SQL that could not run. SQL checking now also reports an unknown table written with <code>main.</code>.</li>
 </ul>
 <h3 id="v0.2.0-rc.28" class="ver-entry">v0.2.0-rc.28<span class="meta">2026-12-29</span></h3>
 <ul>
