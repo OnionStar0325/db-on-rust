@@ -15,6 +15,10 @@ export interface GridGotoColumnDetail {
   name: string;
 }
 
+/** 누른 줄의 컬럼으로 그리드를 옮길 이벤트 내용. 동기화가 꺼져 있거나 컬럼에 속하지 않는 줄(바깥 중괄호)이면 null */
+export const gridGotoTarget = (line: JsonLine, record: RecordField[], sync: boolean): GridGotoColumnDetail | null =>
+  sync && line.field !== undefined ? { col: line.field, name: record[line.field]?.name ?? '' } : null;
+
 /** 셀 값을 JSON 값으로 변환 (JSON 컬럼/JSON 문자열은 객체로 풀어서 보여줌) */
 export const toJsonValue = (v: DataValue): unknown => {
   if (v.type === 'Null' || v.value === undefined || v.value === null) return null;

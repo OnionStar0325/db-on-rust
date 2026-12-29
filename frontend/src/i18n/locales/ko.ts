@@ -566,6 +566,10 @@ export const ko = {
   'grid.keyMissing': '키 컬럼({keys})이 결과에 없어 편집할 수 없습니다. 키 컬럼을 포함해 조회하세요.',
   'grid.readOnly': '이 결과는 편집할 수 없습니다. (조인/서브쿼리 없는 단일 테이블 SELECT만 가능)',
 
+  'right.syncGrid': '그리드와 동기화',
+  'right.syncGridTitle': '그리드와 동기화: 줄을 클릭하면 결과 그리드를 그 컬럼으로 옮깁니다',
+  'right.wrap': '줄바꿈',
+  'right.wrapTitle': '긴 값을 패널 너비에 맞춰 줄바꿈합니다',
   'right.jsonNoMatch': '검색어와 일치하는 JSON 노드가 없습니다.',
   'right.regexError': '정규식 오류: {error}',
 

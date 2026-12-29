@@ -1130,10 +1130,15 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 
 <h3 id="json">JSON View</h3>
 <figure id="fig-08-json-view">
-  <img src="img/08-json-view.png" alt="JSON View: the selected row shown as JSON, with the JSONB meta value expanded" width="1440" height="860">
-  <figcaption>Figure 6-9. JSON View. The selected cell (meta, JSONB) is highlighted.</figcaption>
+  <img src="img/08-json-view.png" alt="JSON View: the selected row shown as JSON, with the JSON value of the meta column expanded" width="1440" height="860">
+  <figcaption>Figure 6-9. JSON View. The selected cell (meta) is highlighted.</figcaption>
 </figure>
 <p>JSON View in the right panel shows the selected row as JSON, with JSON/JSONB values expanded. You can filter by a keyword or a <code>/regular expression/</code> and copy the result. Clicking a line moves the result grid to the column that line belongs to (like <kbd>Ctrl+O</kbd> Go to column; the selected row stays) and highlights the line you clicked.<a class="since" href="#v0.2.0-rc.19" title="Changed in v0.2.0-rc.19 (version history)">v0.2.0-rc.19</a> Collapse and expand the panel with the arrow at its top right.</p>
+<p>The row below the filter field has two options. A change takes effect at once and is saved with your settings.</p>
+<ul>
+  <li id="json-sync-grid"><b>Sync with grid</b> (the two-way arrow button, on by default): while it is on, the button is blue and clicking a line moves the result grid to that column. When it is off, clicking only highlights the line, and the grid keeps its selection and scroll position. Selecting a cell in the grid always shows its column in JSON View, whether the button is on or off.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
+  <li id="json-wrap"><b>Wrap</b> (check box, off by default): wraps long values to the panel width, including values without spaces such as URLs. Copied JSON gets no extra line breaks.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
+</ul>
 
 <!-- ============================================================ 7 -->
 <h2 id="multi">7. Multi-DB tabs</h2>
@@ -1404,6 +1409,11 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. Version history</h2>
 <p>What changed in each version. Each link in an entry jumps to the paragraph that describes the feature and highlights it. In the other direction, the version tag next to a feature (for example <a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a>) links here. Versions with <code>-rc</code> in the name are pre-releases.</p>
+<h3 id="next" class="ver-entry">Next version<span class="meta">In development</span></h3>
+<ul>
+  <li>JSON View has a <a href="#json-wrap">Wrap</a> check box that fits long values to the panel width (off by default).</li>
+  <li>The <a href="#json-sync-grid">Sync with grid</a> button in JSON View sets whether clicking a line moves the result grid to that column (on by default).</li>
+</ul>
 <h3 id="v0.2.0-rc.28" class="ver-entry">v0.2.0-rc.28<span class="meta">2026-12-29</span></h3>
 <ul>
   <li>Download the manual as an <a href="#manual-offline">offline copy</a> and read it without an internet connection. It is also available as <a href="#download-manual">a zip file in each release</a>.</li>

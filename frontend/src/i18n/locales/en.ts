@@ -552,6 +552,10 @@ export const en: Record<MessageKey, string> = {
   'grid.keyMissing': 'Key column(s) ({keys}) are not in the result, so it cannot be edited. Include them in the SELECT.',
   'grid.readOnly': 'This result is read-only. (Only single-table SELECTs without joins/subqueries can be edited.)',
 
+  'right.syncGrid': 'Sync with grid',
+  'right.syncGridTitle': 'Sync with grid: clicking a line moves the result grid to its column',
+  'right.wrap': 'Wrap',
+  'right.wrapTitle': 'Wrap long values to the panel width',
   'right.jsonNoMatch': 'No JSON node matches the search.',
   'right.regexError': 'Invalid regex: {error}',
 

@@ -77,6 +77,10 @@ export interface EditorOptions {
   treeConnectedOnly?: boolean;
   /** 사이드바: 접속 트리를 접속 그룹 폴더로 묶어 보여 준다 (없으면 false) */
   treeByGroup?: boolean;
+  /** JSON View: 긴 줄을 패널 너비에 맞춰 줄바꿈한다 (없으면 false) */
+  jsonWrap?: boolean;
+  /** JSON View: 줄을 누르면 결과 그리드를 그 컬럼으로 옮긴다 (없으면 true) */
+  jsonSyncGrid?: boolean;
   /** SQL 에디터 글꼴 (CSS font-family). 없으면 기본 */
   fontFamily?: string;
   /** SQL 에디터 글꼴 크기(px). 없으면 기본 */

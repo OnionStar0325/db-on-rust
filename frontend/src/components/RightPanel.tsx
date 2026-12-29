@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { JsonTokenKind, tokenizeJsonLine } from '../utils/jsonTokens';
 import {
+  ArrowLeftRight,
   Code,
   CheckCircle2,
   Copy,
@@ -10,8 +11,9 @@ import {
   Search
 } from 'lucide-react';
 import { SelectedCell } from '../types';
-import { GRID_GOTO_COLUMN_EVENT, GridGotoColumnDetail, makeMatcher, recordToJsonLines } from '../utils/recordJson';
+import { GRID_GOTO_COLUMN_EVENT, GridGotoColumnDetail, gridGotoTarget, makeMatcher, recordToJsonLines } from '../utils/recordJson';
 import { useI18n } from '../i18n';
+import { useSettings } from '../settings';
 
 interface RightPanelProps {
   isOpen: boolean;
@@ -43,6 +45,9 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   isProduction = false,
 }) => {
   const { t } = useI18n();
+  const { settings, setEditor } = useSettings();
+  const wrap = settings.editor.jsonWrap ?? false;
+  const syncGrid = settings.editor.jsonSyncGrid ?? true;
   const [activeTab, setActiveTab] = useState<'json' | 'apply'>('json');
   const [copied, setCopied] = useState<boolean>(false);
   const [searchPath, setSearchPath] = useState<string>('');
@@ -181,21 +186,44 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                 if (e.key === 'Escape') setSearchPath('');
               }}
               title={search.error ? t('right.regexError', { error: search.error }) : undefined}
-              className={`flex-1 bg-jb-bg border px-2 py-1 text-[11px] rounded text-jb-text font-mono focus:outline-none ${
+              className={`flex-1 min-w-0 bg-jb-bg border px-2 py-1 text-[11px] rounded text-jb-text font-mono focus:outline-none ${
                 search.error ? 'border-jb-error focus:border-jb-error' : 'border-jb-border focus:border-jb-accent'
               }`}
             />
             <button
               onClick={() => handleCopy(jsonContent)}
               title={t('right.copyJson')}
-              className="p-1 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded"
+              className="shrink-0 p-1 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded"
             >
               {copied ? <Check className="w-3.5 h-3.5 text-jb-success" /> : <Copy className="w-3.5 h-3.5" />}
             </button>
           </div>
 
-          <div className="flex items-center justify-between px-3 py-1 bg-jb-panel/50 text-[10px] text-jb-muted border-b border-jb-border">
-            <span>{t('right.target')}: <strong className="text-jb-text">{selectedCellData?.colName || t('right.targetNone')}</strong></span>
+          <div className="flex items-center gap-x-2 px-3 py-1 bg-jb-panel/50 text-[10px] text-jb-muted border-b border-jb-border">
+            {/* 컬럼 이름이 길면 이름을 줄인다 (버튼과 체크 박스는 그대로) */}
+            <span className="flex-1 min-w-0 truncate" title={selectedCellData?.colName}>
+              {t('right.target')}: <strong className="text-jb-text">{selectedCellData?.colName || t('right.targetNone')}</strong>
+            </span>
+            {/* 그리드와 동기화: 누를 때마다 켜고 끈다. 켜져 있으면 accent 색 (사이드바의 에디터와 동기화와 같다) */}
+            <button
+              title={t('right.syncGridTitle')}
+              aria-label={t('right.syncGrid')}
+              aria-pressed={syncGrid}
+              data-testid="json-sync-grid"
+              onClick={() => setEditor({ ...settings.editor, jsonSyncGrid: !syncGrid })}
+              className={`shrink-0 p-0.5 rounded ${syncGrid ? 'text-jb-accent bg-jb-accent/20 hover:bg-jb-accent/30' : 'hover:text-jb-text hover:bg-jb-hover'}`}
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5" />
+            </button>
+            <label className="shrink-0 flex items-center gap-1 cursor-pointer" title={t('right.wrapTitle')}>
+              <input
+                type="checkbox"
+                checked={wrap}
+                data-testid="json-wrap"
+                onChange={(e) => setEditor({ ...settings.editor, jsonWrap: e.target.checked })}
+              />
+              <span className="whitespace-nowrap">{t('right.wrap')}</span>
+            </label>
           </div>
 
           <div
@@ -213,16 +241,16 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                   key={i}
                   data-hl={line.selected ? '1' : undefined}
                   data-picked={picked?.index === i && picked.key === jsonContent ? '1' : undefined}
-                  // 줄을 누르면 그 줄의 컬럼으로 그리드를 옮긴다 (컬럼 검색 이동과 같다). 글자를 드래그해 고른 경우는 제외
+                  // 줄을 누르면 강조하고, 동기화가 켜져 있으면 그 줄의 컬럼으로 그리드를 옮긴다 (컬럼 검색 이동과 같다). 글자를 드래그해 고른 경우는 제외
                   onClick={() => {
                     if (line.field === undefined || !selectedCellData) return;
                     if (window.getSelection()?.toString()) return;
                     setPicked({ index: i, key: jsonContent });
-                    const name = selectedCellData.record[line.field]?.name ?? '';
-                    window.dispatchEvent(new CustomEvent<GridGotoColumnDetail>(GRID_GOTO_COLUMN_EVENT, { detail: { col: line.field, name } }));
+                    const detail = gridGotoTarget(line, selectedCellData.record, syncGrid);
+                    if (detail) window.dispatchEvent(new CustomEvent<GridGotoColumnDetail>(GRID_GOTO_COLUMN_EVENT, { detail }));
                   }}
                   // 강조 순서: 누른 줄 > 선택 컬럼의 줄 > 마우스를 올린 줄
-                  className={`whitespace-pre px-3 border-l-2 ${line.field !== undefined ? 'cursor-pointer' : ''} ${
+                  className={`${wrap ? 'whitespace-pre-wrap [overflow-wrap:anywhere]' : 'whitespace-pre'} px-3 border-l-2 ${line.field !== undefined ? 'cursor-pointer' : ''} ${
                     picked?.index === i && picked.key === jsonContent
                       ? 'bg-jb-accent/50 border-jb-accent'
                       : line.selected

@@ -1130,10 +1130,15 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 
 <h3 id="json">JSON View</h3>
 <figure id="fig-08-json-view">
-  <img src="img/08-json-view.png" alt="JSON View: 선택한 행을 JSON으로 보여 주고 JSONB meta 값을 펼쳐 보임" width="1440" height="860">
-  <figcaption>그림 6-9. JSON View. 선택한 셀(meta, JSONB)이 강조됩니다.</figcaption>
+  <img src="img/08-json-view.png" alt="JSON View: 선택한 행을 JSON으로 보여 주고 meta 컬럼의 JSON 값을 펼쳐 보임" width="1440" height="860">
+  <figcaption>그림 6-9. JSON View. 선택한 셀(meta)이 강조됩니다.</figcaption>
 </figure>
 <p>오른쪽 패널의 JSON View는 선택한 행을 JSON으로 보여 주고, JSON/JSONB 값은 펼쳐 보입니다. 키워드나 <code>/정규식/</code>으로 거르고 복사할 수 있습니다. 줄을 클릭하면 그 줄이 속한 컬럼으로 결과 그리드를 옮기고(<kbd>Ctrl+O</kbd> 컬럼 이동과 같음, 선택 행은 그대로) 클릭한 줄을 강조합니다.<a class="since" href="#v0.2.0-rc.19" title="v0.2.0-rc.19에서 바뀐 내용 (버전 기록)">v0.2.0-rc.19</a> 패널은 오른쪽 위 화살표로 접고 폅니다.</p>
+<p>필터 입력란 아래 줄에서 두 가지를 켜고 끕니다. 바꾸면 바로 적용되고 설정으로 저장됩니다.</p>
+<ul>
+  <li id="json-sync-grid"><b>그리드와 동기화</b>(양쪽 화살표 버튼, 기본 켬): 켜져 있으면 버튼이 파란색이고, 줄을 클릭할 때 결과 그리드가 그 컬럼으로 이동합니다. 끄면 클릭한 줄만 강조하고 그리드의 선택과 스크롤은 그대로 둡니다. 그리드에서 셀을 선택하면 이 버튼과 상관없이 JSON View가 그 컬럼을 보여 줍니다.<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></li>
+  <li id="json-wrap"><b>줄바꿈</b>(체크 박스, 기본 끔): 켜면 긴 값을 패널 너비에 맞춰 줄바꿈합니다. URL처럼 띄어쓰기가 없는 값도 줄바꿈합니다. 복사한 JSON에는 줄바꿈이 더 들어가지 않습니다.<a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></li>
+</ul>
 
 <!-- ============================================================ 7 -->
 <h2 id="multi">7. 멀티 DB 탭</h2>
@@ -1404,6 +1409,11 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. 버전 기록</h2>
 <p>버전마다 바뀐 내용입니다. 항목의 링크를 누르면 그 기능을 설명한 문단으로 가고, 그 문단이 표시됩니다. 거꾸로 본문에서 기능 옆의 버전 표시(예: <a class="since" href="#v0.2.0-rc.3" title="v0.2.0-rc.3에서 바뀐 내용 (버전 기록)">v0.2.0-rc.3</a>)를 누르면 여기로 옵니다. 버전 이름에 <code>-rc</code>가 붙은 것은 시험판입니다.</p>
+<h3 id="next" class="ver-entry">다음 버전<span class="meta">개발 중</span></h3>
+<ul>
+  <li>JSON View의 긴 값을 패널 너비에 맞춰 보는 <a href="#json-wrap">줄바꿈</a> 체크 박스를 넣었습니다(기본 끔).</li>
+  <li>JSON View의 줄을 클릭할 때 결과 그리드가 그 컬럼으로 이동할지 <a href="#json-sync-grid">그리드와 동기화</a> 버튼으로 고릅니다(기본 켬).</li>
+</ul>
 <h3 id="v0.2.0-rc.28" class="ver-entry">v0.2.0-rc.28<span class="meta">2026-12-29</span></h3>
 <ul>
   <li>사용 설명서를 <a href="#manual-offline">오프라인 문서</a>로 내려받아 인터넷 없이 봅니다. <a href="#download-manual">릴리스의 설명서 zip</a>으로도 받습니다.</li>
