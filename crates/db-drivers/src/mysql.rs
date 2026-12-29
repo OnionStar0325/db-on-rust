@@ -102,7 +102,7 @@ impl DbDriver for MysqlDriver {
     async fn connect(&self, connection_url: &str) -> Result<Box<dyn DbConnection>, DbError> {
         let conn = connect_conn(connection_url).await?;
         let cancel = Arc::new(MysqlCancel { url: connection_url.to_string(), id: conn.id() });
-        Ok(Box::new(MysqlConnection { conn: Arc::new(tokio::sync::Mutex::new(conn)), cancel, prepared: Arc::default() }))
+        Ok(Box::new(MysqlConnection { conn: Arc::new(tokio::sync::Mutex::new(conn)), cancel, prepared: Arc::default(), manual: false, in_transaction: false }))
     }
 
     async fn schema_provider(&self, connection_url: &str) -> Result<Box<dyn SchemaProvider>, DbError> {
@@ -286,6 +286,10 @@ pub struct MysqlConnection {
     conn: Arc<tokio::sync::Mutex<Conn>>,
     cancel: Arc<MysqlCancel>,
     prepared: Arc<PreparedList>,
+    /// 수동 커밋 모드 (autocommit = 0)
+    manual: bool,
+    /// begin_transaction 으로 연 트랜잭션 안인지
+    in_transaction: bool,
 }
 
 /// MySQL/MariaDB 취소 요청: 새 연결에서 `KILL QUERY <연결 ID>` 로 실행 중인 문장만 멈춘다 (연결은 유지)
@@ -338,8 +342,15 @@ impl RowCursor for MysqlCursor {
 
 type CursorStart = Result<(Vec<ColumnMeta>, Option<u64>), DbError>;
 
-/// 연결에 준비해 둔 문장 (준비한 순서)
-type PreparedList = std::sync::Mutex<Vec<mysql_async::Statement>>;
+#[derive(Default)]
+struct Prepared {
+    /// 연결에 준비해 둔 문장 (준비한 순서)
+    statements: Vec<mysql_async::Statement>,
+    /// 이 트랜잭션에서 구조를 잠근 테이블 (`lock_table`)
+    locked: Vec<String>,
+}
+
+type PreparedList = std::sync::Mutex<Prepared>;
 
 /// 연결 하나에 준비해 두는 문장 수
 const MAX_PREPARED: usize = 128;
@@ -350,7 +361,7 @@ const MAX_PREPARED: usize = 128;
 async fn prepare(conn: &mut Conn, sql: &str, list: &PreparedList) -> mysql_async::Result<(mysql_async::Statement, bool)> {
     let stmt = conn.prep(sql).await?;
     let old: Vec<_> = {
-        let mut list = list.lock().unwrap_or_else(|e| e.into_inner());
+        let list = &mut list.lock().unwrap_or_else(|e| e.into_inner()).statements;
         if list.iter().any(|s| s.id() == stmt.id()) {
             return Ok((stmt, true));
         }
@@ -363,6 +374,54 @@ async fn prepare(conn: &mut Conn, sql: &str, list: &PreparedList) -> mysql_async
     Ok((stmt, false))
 }
 
+/// 바인드 변수를 쓰는 문장을 닫는다. 서버는 변수의 형식을 처음 준비할 때 정하고, 테이블이 바뀌어 스스로 다시 준비할 때도 그대로 둔다.
+/// 그 뒤에 DECIMAL 컬럼을 VARCHAR 로 바꾸면 007 이 오류 없이 7 로 저장되고, 글자 키가 다른 행까지 찾는다. 그래서 테이블 잠금이
+/// 이어지는 동안(Apply 한 번)에만 재사용한다. 닫기는 끝낸 뒤에 한다: 바로 이어 요청을 보내면 기다릴 수 있다 (`prepare`)
+async fn close_bound(conn: &mut Conn, list: &PreparedList) -> mysql_async::Result<()> {
+    let old: Vec<_> = {
+        let mut list = list.lock().unwrap_or_else(|e| e.into_inner());
+        list.locked.clear();
+        let (bound, rest) = std::mem::take(&mut list.statements).into_iter().partition(|s| s.num_params() > 0);
+        list.statements = rest;
+        bound
+    };
+    for s in old {
+        conn.close(s).await?;
+    }
+    Ok(())
+}
+
+/// 트랜잭션에서 처음 쓰는 테이블의 구조를 끝날 때까지 바꾸지 못하게 잠근다. 준비만 하면 잠금이 남지 않아서, 준비와 첫 실행 사이에
+/// 다른 연결이 컬럼 형식을 바꾸면 이미 옛 형식의 문장이 된다. 행을 잠그거나 읽지 않고 스냅샷도 만들지 않는다. 쓰기 잠금이어야 한다:
+/// 읽기 잠금을 쥔 채 뒤의 UPDATE 가 쓰기 잠금을 얻으려 하면 그사이 기다리던 ALTER 와 교착 상태가 된다.
+/// 조회 권한이 없는 등의 오류는 넘어간다 (이어서 실행하는 문장이 같은 문제를 알린다)
+async fn lock_table(conn: &mut Conn, sql: &str, list: &PreparedList) -> Result<(), DbError> {
+    /// 잠금 대기 시간 초과, 교착 상태(서버가 트랜잭션을 롤백했다), KILL QUERY
+    const STOP: [u16; 3] = [1205, 1213, 1317];
+    let Some(table) = changed_table(sql) else { return Ok(()) };
+    if list.lock().unwrap_or_else(|e| e.into_inner()).locked.iter().any(|t| t == table) {
+        return Ok(());
+    }
+    match conn.query_drop(format!("SELECT 1 FROM {table} LIMIT 0 FOR UPDATE")).await {
+        Err(mysql_async::Error::Server(e)) if !STOP.contains(&e.code) => {}
+        result => result.map_err(qerr)?,
+    }
+    list.lock().unwrap_or_else(|e| e.into_inner()).locked.push(table.to_string());
+    Ok(())
+}
+
+/// 그리드 변경 문장(`UPDATE t SET`, `INSERT INTO t (`, `DELETE FROM t WHERE`)의 테이블. 따옴표와 스키마를 포함한 그대로
+fn changed_table(sql: &str) -> Option<&str> {
+    let sql = sql.trim_start();
+    let rest = ["update ", "insert into ", "delete from "].iter().find_map(|w| sql.get(..w.len()).filter(|s| s.eq_ignore_ascii_case(w)).map(|_| sql[w.len()..].trim_start()))?;
+    let mut quoted = false;
+    let end = rest.find(|c: char| {
+        quoted ^= c == '`';
+        !quoted && (c.is_whitespace() || c == '(')
+    })?;
+    Some(&rest[..end]).filter(|t| !t.is_empty())
+}
+
 /// 텍스트 프로토콜은 FLOAT 를 6자리로 줄여 보낸다 (1.2345678 → 1.23457). 그 값으로는 행을 다시 찾지 못하고 잘못된 값을 보여 준다.
 /// 결과에 자릿수를 정하지 않은 FLOAT 컬럼이 있으면 준비한 문장을 돌려준다: 바이너리 프로토콜은 저장한 32비트 값을 그대로 보낸다.
 /// 준비만으로는 실행되지 않으므로 사용자의 문장은 한 번만 실행된다.
@@ -371,6 +430,9 @@ async fn prepare(conn: &mut Conn, sql: &str, list: &PreparedList) -> mysql_async
 /// 준비할 수 없는 문장(여러 문장 등)은 None 이고, 오류가 있으면 텍스트로 실행할 때 서버가 같은 오류를 알린다
 async fn prepare_for_float(conn: &mut Conn, sql: &str, list: &PreparedList, token: &CancellationToken) -> Result<Option<mysql_async::Statement>, DbError> {
     const QUERY_INTERRUPTED: u16 = 1317;
+    if !db_core::is_read_only_sql(sql) {
+        close_bound(conn, list).await.map_err(qerr)?;
+    }
     if !may_return_float(sql) {
         return Ok(None);
     }
@@ -548,11 +610,19 @@ impl DbConnection for MysqlConnection {
         &mut self,
         sql: &str,
         params: &[BoundValue],
-        _cancel_token: CancellationToken,
+        cancel_token: CancellationToken,
     ) -> Result<u64, DbError> {
         let mut conn = self.conn.lock().await;
         if !params.is_empty() {
-            // 바인드 변수 (?): 서버 쪽 준비 문장으로 실행한다 (같은 문장은 연결의 문장 캐시를 재사용)
+            // 바인드 변수 (?): 서버 쪽 준비 문장으로 실행한다. 한 트랜잭션에서 같은 문장은 다시 준비하지 않는다
+            if self.in_transaction || self.manual {
+                lock_table(&mut conn, sql, &self.prepared).await?;
+                if cancel_token.is_cancelled() {
+                    return Err(DbError::Cancelled);
+                }
+            } else {
+                close_bound(&mut conn, &self.prepared).await.map_err(qerr)?;
+            }
             let values: Vec<Value> = params.iter().map(|p| mysql_param(&p.value)).collect();
             let (stmt, _) = prepare(&mut conn, &typed_statement(sql, &values), &self.prepared).await.map_err(qerr)?;
             let result = conn.exec_iter(stmt, mysql_async::Params::Positional(values)).await.map_err(qerr)?;
@@ -560,22 +630,29 @@ impl DbConnection for MysqlConnection {
             result.drop_result().await.map_err(qerr)?;
             return Ok(affected);
         }
-        let result = conn.query_iter(sql).await.map_err(qerr)?;
-        let affected = matched_rows(sql, &result.info(), result.affected_rows());
-        result.drop_result().await.map_err(qerr)?;
-        Ok(affected)
+        let run = async {
+            let result = conn.query_iter(sql).await?;
+            let affected = matched_rows(sql, &result.info(), result.affected_rows());
+            result.drop_result().await.map(|_| affected)
+        };
+        let result = run.await.map_err(qerr);
+        // 수동 커밋의 Apply 앞뒤에 거는 세이브포인트, DDL 등: 이 뒤에는 테이블이 바뀔 수 있다
+        let _ = close_bound(&mut conn, &self.prepared).await;
+        result
     }
 
     async fn begin_transaction(&mut self) -> Result<(), DbError> {
-        self.conn.lock().await.query_drop("START TRANSACTION").await.map_err(|e| DbError::TransactionError(e.to_string()))
+        self.end_transaction("START TRANSACTION").await?;
+        self.in_transaction = true;
+        Ok(())
     }
 
     async fn commit(&mut self) -> Result<(), DbError> {
-        self.conn.lock().await.query_drop("COMMIT").await.map_err(|e| DbError::TransactionError(e.to_string()))
+        self.end_transaction("COMMIT").await
     }
 
     async fn rollback(&mut self) -> Result<(), DbError> {
-        self.conn.lock().await.query_drop("ROLLBACK").await.map_err(|e| DbError::TransactionError(e.to_string()))
+        self.end_transaction("ROLLBACK").await
     }
 
     /// 서버가 응답마다 알려 주는 상태를 읽는다. 오류 응답에는 상태가 없으므로 그 뒤에는 ping 으로 묻는다
@@ -589,11 +666,25 @@ impl DbConnection for MysqlConnection {
 
     async fn set_auto_commit(&mut self, on: bool) -> Result<(), DbError> {
         let sql = if on { "SET autocommit = 1" } else { "SET autocommit = 0" };
-        self.conn.lock().await.query_drop(sql).await.map_err(|e| DbError::TransactionError(e.to_string()))
+        self.end_transaction(sql).await?;
+        self.manual = !on;
+        Ok(())
     }
 
     async fn ping(&mut self) -> Result<(), DbError> {
         self.conn.lock().await.ping().await.map_err(qerr)
+    }
+}
+
+impl MysqlConnection {
+    /// 앞선 트랜잭션을 끝내는 문장(START TRANSACTION 도 그렇다)을 실행하고 그 트랜잭션에서 준비한 문장을 닫는다.
+    /// 닫지 못했으면 연결이 끊긴 것이라 다음 요청이 알린다: 이미 커밋한 것을 실패라고 하지 않는다
+    async fn end_transaction(&mut self, sql: &str) -> Result<(), DbError> {
+        let mut conn = self.conn.lock().await;
+        conn.query_drop(sql).await.map_err(|e| DbError::TransactionError(e.to_string()))?;
+        self.in_transaction = false;
+        let _ = close_bound(&mut conn, &self.prepared).await;
+        Ok(())
     }
 }
 
@@ -911,6 +1002,19 @@ mod tests {
         let fixed = Column::new(MyType::MYSQL_TYPE_FLOAT).with_decimals(2);
         assert_eq!(convert_value(&Value::Float(1234567.9), &fixed), DataValue::Float(1234567.88));
         assert!(!is_plain_float(&fixed));
+    }
+
+    #[test]
+    fn finds_the_table_of_a_grid_change() {
+        for (sql, table) in [
+            ("UPDATE `a b`.`t``(1` SET `x` = ? WHERE id = ?;", Some("`a b`.`t``(1`")),
+            ("INSERT INTO t (a) VALUES (?);", Some("t")),
+            ("delete from d.t WHERE id = ?;", Some("d.t")),
+            ("SELECT * FROM t WHERE id = ?", None),
+            ("UPDATE", None),
+        ] {
+            assert_eq!(changed_table(sql), table, "{sql}");
+        }
     }
 
     #[test]
