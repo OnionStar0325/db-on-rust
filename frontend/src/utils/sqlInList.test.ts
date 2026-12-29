@@ -142,3 +142,11 @@ describe('doubles that do not fit a decimal', () => {
     expect(sqlLiteral(T('NaN'), 'postgres', 'FLOAT8')).toBe("'NaN'");
   });
 });
+
+describe('SQLite infinity', () => {
+  it('is written as a number that overflows, and the word in a text column stays text', () => {
+    const inf = (value: string): DataValue => ({ type: 'Float', value });
+    expect(toSqlInList([[inf('Infinity')], [inf('-Infinity')]], 'sqlite', ['REAL'])).toBe('9e999, -9e999');
+    expect(sqlLiteral(T('Infinity'), 'sqlite', 'TEXT')).toBe("'Infinity'");
+  });
+});

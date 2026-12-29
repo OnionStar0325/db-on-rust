@@ -52,6 +52,7 @@ export interface ColumnMeta {
 
 export interface DataValue {
   type: 'Null' | 'Bool' | 'Int' | 'UInt' | 'Float' | 'Text' | 'Json' | 'DateTime' | 'Bytes';
+  /** Float 의 무한대와 NaN 은 JSON 숫자로 옮길 수 없어 글자다 ('Infinity', '-Infinity', 'NaN'). SQLite 의 결과와 입력에만 쓴다 */
   value?: any;
   /** JS 숫자로 옮기면 값이 바뀌는 숫자의 원래 표기 (JSON 이면 전체 본문). 있으면 value 는 반올림한 값이다 (utils/losslessJson.ts) */
   exact?: string;

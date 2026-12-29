@@ -61,11 +61,50 @@ pub enum DataValue {
     /// i64 보다 큰 부호 없는 정수. 화면이 MySQL BIT 컬럼의 값을 보낼 때만 쓴다: BIT 는 따옴표로 감싼 숫자를 글자로 읽는다.
     /// 결과에는 쓰지 않는다 (드라이버는 i64 보다 큰 정수를 Text 로 돌려준다)
     UInt(u64),
-    Float(f64),
+    /// NaN 과 무한대는 JSON 숫자로 옮길 수 없어 (null 이 된다) 글자로 주고받는다: `{"type":"Float","value":"Infinity"}`
+    Float(#[serde(with = "float_json")] f64),
     Text(String),
     Json(serde_json::Value),
     DateTime(String),
     Bytes(Vec<u8>),
+}
+
+/// NaN 과 무한대의 글자 표기 (PostgreSQL, JavaScript 와 같다). 유한한 값이면 None
+pub fn special_float(f: f64) -> Option<&'static str> {
+    match f {
+        _ if f.is_nan() => Some("NaN"),
+        _ if f.is_infinite() => Some(if f > 0.0 { "Infinity" } else { "-Infinity" }),
+        _ => None,
+    }
+}
+
+mod float_json {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(f: &f64, s: S) -> Result<S::Ok, S::Error> {
+        match super::special_float(*f) {
+            Some(text) => s.serialize_str(text),
+            None => s.serialize_f64(*f),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Wire {
+            Number(f64),
+            Special(String),
+        }
+        match Wire::deserialize(d)? {
+            Wire::Number(f) => Ok(f),
+            Wire::Special(s) => match s.as_str() {
+                "NaN" => Ok(f64::NAN),
+                "Infinity" => Ok(f64::INFINITY),
+                "-Infinity" => Ok(f64::NEG_INFINITY),
+                _ => Err(serde::de::Error::custom("invalid number")),
+            },
+        }
+    }
 }
 
 impl DataValue {
@@ -75,7 +114,7 @@ impl DataValue {
             DataValue::Bool(b) => b.to_string(),
             DataValue::Int(i) => i.to_string(),
             DataValue::UInt(u) => u.to_string(),
-            DataValue::Float(f) => f.to_string(),
+            DataValue::Float(f) => special_float(*f).map_or_else(|| f.to_string(), str::to_string),
             DataValue::Text(s) => s.clone(),
             DataValue::Json(v) => v.to_string(),
             DataValue::DateTime(dt) => dt.clone(),

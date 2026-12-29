@@ -65,7 +65,8 @@ pub trait DbConnection: Send + Sync {
         Ok(Box::new(BufferedCursor::from_result(result)))
     }
 
-    /// DML/DDL 구문 실행 (영향받은 행 수 반환)
+    /// DML/DDL 구문 실행 (영향받은 행 수 반환). UPDATE 는 값이 그대로인 행도 센다: 그리드 변경이 행을 찾았는지 이 수로 판단한다.
+    /// 사용자가 실행한 문장의 행 수(`execute_query`, `open_cursor`)는 DB 가 알려 주는 수 그대로다 (MySQL 은 바뀐 행만 센다)
     async fn execute_statement(
         &mut self,
         sql: &str,

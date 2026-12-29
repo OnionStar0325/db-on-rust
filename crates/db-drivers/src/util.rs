@@ -47,13 +47,9 @@ pub(crate) fn single_value(v: f32) -> DataValue {
 }
 
 /// 배정밀도 실수. NaN 과 무한대는 JSON 숫자로 옮길 수 없어(null 이 된다) NULL 처럼 보이므로, PostgreSQL 이 보내는 표기의 글자로 둔다.
-/// Oracle 과 PostgreSQL 은 이 글자를 컬럼 형식의 값으로 읽는다
+/// Oracle 과 PostgreSQL 은 이 글자를 컬럼 형식의 값으로 읽는다. SQLite 는 글자로 다루므로 Float 로 둔다 (JSON 에서만 글자가 된다)
 pub(crate) fn double_value(v: f64) -> DataValue {
-    match v {
-        _ if v.is_nan() => DataValue::Text("NaN".into()),
-        _ if v.is_infinite() => DataValue::Text(if v > 0.0 { "Infinity" } else { "-Infinity" }.into()),
-        _ => DataValue::Float(v),
-    }
+    db_core::special_float(v).map_or(DataValue::Float(v), |text| DataValue::Text(text.into()))
 }
 
 /// Oracle NUMBER 의 글자 표기 → 자릿수를 잃지 않는 값 (i64 범위 정수 → Int, 짧은 소수 → Float, 그 외 문자열)

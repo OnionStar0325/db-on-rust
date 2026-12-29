@@ -1,7 +1,7 @@
 /** 결과 그리드의 모델: 정렬/필터 타입, 상수, 값 비교·필터·입력 해석 (ResultGrid.tsx 에서 분리) */
 import type { ColumnMeta, DataValue, DatabaseKind } from '../../types';
 import { compareNumberText } from '../../utils/canonicalNumber';
-import { rawOf, textOf } from '../../utils/dataValue';
+import { parseEdited, rawOf, textOf } from '../../utils/dataValue';
 
 export type SortDir = 'asc' | 'desc';
 export type FilterOp = 'contains' | 'equals' | 'notEquals' | 'gt' | 'gte' | 'lt' | 'lte' | 'isNull' | 'notNull';
@@ -104,6 +104,19 @@ export const nullHint = ({ data_type, raw_type_name }: ColumnMeta, kind: Databas
 export const editBase = (original: DataValue, column: ColumnMeta, kind: DatabaseKind): DataValue => {
   if (original.type === 'Null' || original.value === undefined || original.value === null) return nullHint(column, kind);
   return original.type === 'Text' && column.data_type === 'Float' && /^(NaN|-?Infinity)$/.test(original.value) ? { type: 'Float', value: 0 } : original;
+};
+
+/** SQLite 에서 숫자로 선언한 컬럼 (INTEGER, REAL, DECIMAL(10,2) …). INT 가 없고 CHAR, CLOB, TEXT 가 있으면 글자 컬럼이다 */
+const sqliteNumeric = (declared: string): boolean =>
+  /int/i.test(declared) || (/real|floa|doub|num|dec/i.test(declared) && !/char|clob|text/i.test(declared));
+
+/**
+ * 셀에 입력한 글자 → 셀 값 (base: 해석할 기준 값). SQLite 는 글자 'Infinity' 를 숫자 컬럼에도 글자로 저장하므로,
+ * 숫자로 선언한 컬럼에서는 실수로 보낸다. 다른 DB 는 글자를 컬럼 형식으로 읽는다
+ */
+export const typedCell = (input: string, base: DataValue, column: ColumnMeta, kind: DatabaseKind): DataValue => {
+  const text = input.trim();
+  return kind === 'sqlite' && /^-?Infinity$/.test(text) && sqliteNumeric(column.raw_type_name) ? { type: 'Float', value: text } : parseEdited(input, base);
 };
 
 /** 변경 적용 키: Ctrl+Enter (macOS 는 ⌘↩). Shift/Alt 를 함께 누르면 아니다 */

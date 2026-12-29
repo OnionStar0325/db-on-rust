@@ -1,6 +1,6 @@
 //! SQL 문자열 리터럴 만들기. 그리드 변경 SQL(`diff.rs`)과 변수 값 치환(`binder.rs`)이 함께 쓴다.
 
-use crate::model::DatabaseKind;
+use crate::model::{special_float, DatabaseKind};
 
 /// 작은따옴표로 감싼 문자열 리터럴. 값 안의 `'` 는 `''` 로 쓴다.
 ///
@@ -72,6 +72,14 @@ pub fn number_literal(f: f64, kind: DatabaseKind) -> String {
         }
         .to_string();
     }
+    if let Some(text) = special_float(f) {
+        return match kind {
+            // SQLite 에는 무한대의 표기가 없다: 범위를 넘는 숫자는 무한대로 읽는다 (글자로 쓰면 글자로 저장한다). NaN 은 NULL 로 저장한다
+            Sqlite if f.is_nan() => "NULL".to_string(),
+            Sqlite => if f > 0.0 { "9e999" } else { "-9e999" }.to_string(),
+            _ => format!("'{text}'"),
+        };
+    }
     match plain_number(f, kind) {
         // 값은 같고, 0 이 길게 이어지지 않게 적는다 (두 DB 모두 정확히 읽는다)
         Some(s) if s.len() > 60 && matches!(kind, Postgres | Sqlite) => format!("{f:e}"),
@@ -136,6 +144,14 @@ mod tests {
         for f in [5e-324, 1e-310, 2.225073858507201e-308] {
             assert_eq!(f * 2f64.powi(100) * 7.888609052210118e-31, f);
         }
+    }
+
+    #[test]
+    fn infinity_is_a_number_in_sqlite_and_a_word_elsewhere() {
+        assert_eq!(number_literal(f64::INFINITY, DatabaseKind::Sqlite), "9e999");
+        assert_eq!(number_literal(f64::NEG_INFINITY, DatabaseKind::Sqlite), "-9e999");
+        assert_eq!(number_literal(f64::NAN, DatabaseKind::Sqlite), "NULL");
+        assert_eq!(number_literal(f64::NEG_INFINITY, DatabaseKind::Postgres), "'-Infinity'");
     }
 
     #[test]

@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom';
 import { AlertCircle, ArrowDown, ArrowUp, ChevronDown, Copy, CopyPlus, Filter, GitCompareArrows, Pencil, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import { DatabaseKind, DataValue, QueryResult, RecordField } from '../types';
 import { useI18n } from '../i18n';
-import { parseEdited, rawOf, textOf, valuesEqual } from '../utils/dataValue';
+import { rawOf, textOf, valuesEqual } from '../utils/dataValue';
 import type { ExportTable } from '../utils/exportResult';
 import { parseTsv } from '../utils/tsv';
 import { GRID_GOTO_COLUMN_EVENT, GridGotoColumnDetail } from '../utils/recordJson';
@@ -17,7 +17,7 @@ import { ColumnMenu } from './grid/ColumnMenu';
 import { GridRow, RowHandlers } from './grid/GridRow';
 import {
   Cell, DEFAULT_ROW_HEIGHT, DEFAULT_WIDTH, FilterSpec, MAX_COMPARE, MIN_WIDTH, NULL_VALUE, OVERSCAN, PAGE_STEP, ROWNUM_WIDTH,
-  SortDir, SortSpec, compareCells, editBase, isApplyKey, matchesFilter, typeHint,
+  SortDir, SortSpec, compareCells, editBase, isApplyKey, matchesFilter, typeHint, typedCell,
 } from './grid/model';
 export type { Cell } from './grid/model';
 
@@ -530,7 +530,7 @@ export const ResultGrid = React.memo(function ResultGrid({
   const applyText = (row: number, col: number, text: string, before: () => void = beforeEditOnce()): DataValue => {
     const current = effectiveCell(row, col);
     if (isNewRow(row)) {
-      const next = parseEdited(text, typeHint(columns[col].data_type));
+      const next = typedCell(text, typeHint(columns[col].data_type), columns[col], dbKind);
       if (!valuesEqual(next, current)) {
         before();
         onNewRowChange(row - rows.length, col, next);
@@ -538,7 +538,7 @@ export const ResultGrid = React.memo(function ResultGrid({
       return next;
     }
     const original = rows[row].values[col];
-    const next = parseEdited(text, editBase(original, columns[col], dbKind));
+    const next = typedCell(text, editBase(original, columns[col], dbKind), columns[col], dbKind);
     // 값이 바뀌지 않았으면 변경으로 취급하지 않는다
     if (!valuesEqual(next, current)) {
       before();
@@ -592,7 +592,7 @@ export const ResultGrid = React.memo(function ResultGrid({
       const added = grid.slice(height - overflow).map((line) =>
         columns.map((col, c) => {
           const s = c >= left && c <= right ? line[c - left] : undefined;
-          return s === undefined ? NULL_VALUE : parseEdited(s, typeHint(col.data_type));
+          return s === undefined ? NULL_VALUE : typedCell(s, typeHint(col.data_type), col, dbKind);
         }),
       );
       before();

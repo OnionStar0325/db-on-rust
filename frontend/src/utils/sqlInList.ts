@@ -127,6 +127,8 @@ export const numberLiteral = (value: DataValue, kind: DatabaseKind): string => {
   if (value.exact === undefined && Object.is(n, -0)) {
     return kind === 'mysql' || kind === 'mssql' ? '-0e0' : kind === 'postgres' ? "CAST('-0' AS DOUBLE PRECISION)" : '0';
   }
+  // SQLite 의 무한대 (서버의 `number_literal` 과 같다)
+  if (kind === 'sqlite' && value.exact === undefined && Math.abs(n) === Infinity) return n > 0 ? '9e999' : '-9e999';
   const text = (value.exact ?? String(value.value)).replace('e+', 'e');
   const plain = canonicalNumber(text);
   if (plain === null || !/e/i.test(text)) {
