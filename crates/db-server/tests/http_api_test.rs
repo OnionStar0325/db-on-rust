@@ -580,3 +580,63 @@ async fn sqlite_schema_is_called_main_everywhere() {
     let row = exec(&app, &url, "SELECT name FROM t").await;
     assert_eq!(row["data"]["rows"][0]["values"][0], json!({ "type": "Text", "value": "007" }));
 }
+
+/// 2^53 을 넘는 정수가 조회·편집·저장에서 바뀌지 않는다. 특히 키가 이웃 값과 섞여 다른 행을 고치면 안 된다
+#[tokio::test]
+async fn big_integers_keep_every_digit() {
+    const VALUES: [i64; 8] =
+        [(1 << 53) - 1, 1 << 53, (1 << 53) + 1, (1 << 53) + 2, -(1 << 53) - 1, i64::MIN, i64::MAX - 1, i64::MAX];
+    let (app, dir) = app("bigint").await;
+    // 저장한 접속의 키(비밀번호)를 서버가 붙이는 요청은 본문을 다시 쓴다: 그 경로에서도 값이 같아야 한다
+    let db = dir.join("enc.db");
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../db-drivers/tests/fixtures/sqlcipher/sqlcipher4-default.db"),
+        &db,
+    )
+    .unwrap();
+    let enc = format!("sqlite://{}?cipher=sqlcipher", db.to_string_lossy().replace('\\', "/"));
+    let profile = json!({ "name": "enc", "level": "local", "connection_url": enc, "save_password": false });
+    let id = call(&app, "POST", "/api/connections", Some(profile)).await.1["id"].as_str().unwrap().to_string();
+    let (status, _) = call(&app, "POST", &format!("/api/connections/{id}/login"), Some(json!({ "password": "secret" }))).await;
+    assert_eq!(status, StatusCode::OK);
+
+    for url in [sqlite_url(&dir), enc] {
+        let made = exec(&app, &url, "CREATE TABLE big (id INTEGER PRIMARY KEY, name TEXT, v INTEGER, f REAL)").await;
+        assert_eq!(made["success"], true, "{made}");
+        for reuse in [false, true] {
+            exec(&app, &url, "DELETE FROM big").await;
+            for v in VALUES {
+                exec(&app, &url, &format!("INSERT INTO big VALUES ({v}, 'a', NULL, 0.1)")).await;
+            }
+            for v in VALUES {
+                let rows = exec(&app, &url, &format!("SELECT id, v FROM big WHERE id = {v}")).await["data"]["rows"].clone();
+                assert_eq!(rows.to_string(), format!(r#"[{{"values":[{{"type":"Int","value":{v}}},{{"type":"Null"}}]}}]"#));
+                // 1 ULP 만 달라도 다른 값이다
+                let float = f64::from_bits(0x3fd3_3333_3333_3334 + (v as u64 & 7));
+                let mut d = diff("big", v, "a", &format!("n{v}"));
+                d["changed_cells"].as_array_mut().unwrap().extend([
+                    json!({ "column_name": "v", "original_value": { "type": "Null" }, "new_value": { "type": "Int", "value": v } }),
+                    json!({ "column_name": "f", "original_value": { "type": "Null" }, "new_value": { "type": "Float", "value": float } }),
+                ]);
+                let body = json!({ "kind": "sqlite", "connection_url": url, "diffs": [d], "reuse_statements": reuse });
+                let done = call(&app, "POST", "/api/grid/apply", Some(body)).await.1;
+                assert_eq!(done["committed"], true, "{done}");
+                assert!(done["statements"][0]["sql"].as_str().unwrap().contains(&v.to_string()), "{done}");
+                let row = exec(&app, &url, &format!("SELECT f, name FROM big WHERE id = {v}")).await["data"]["rows"][0].clone();
+                assert_eq!(row["values"][0]["value"].as_f64().unwrap().to_bits(), float.to_bits());
+                assert_eq!(row["values"][1]["value"], format!("n{v}"));
+            }
+            // 모든 행이 자기 값만 받았다
+            let same = exec(&app, &url, "SELECT count(*) FROM big WHERE v = id AND name = 'n' || id").await;
+            assert_eq!(same["data"]["rows"][0]["values"][0]["value"], json!(VALUES.len()));
+            // 삭제도 그 행만
+            let mut gone = diff("big", (1 << 53) + 1, "", "");
+            gone["action"] = json!("Delete");
+            gone["changed_cells"] = json!([]);
+            let body = json!({ "kind": "sqlite", "connection_url": url, "diffs": [gone], "reuse_statements": reuse });
+            assert_eq!(call(&app, "POST", "/api/grid/apply", Some(body)).await.1["committed"], true);
+            let left = exec(&app, &url, "SELECT count(*), sum(id = 9007199254740993) FROM big").await["data"]["rows"][0]["values"].clone();
+            assert_eq!((&left[0]["value"], &left[1]["value"]), (&json!(VALUES.len() - 1), &json!(0)));
+        }
+    }
+}

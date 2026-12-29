@@ -26,3 +26,20 @@ export const canonicalNumber = (text: string): string | null => {
   const point = digits.length + exp;
   return point > 0 ? `${sign}${digits.slice(0, point)}.${digits.slice(point)}` : `${sign}0.${'0'.repeat(-point)}${digits}`;
 };
+
+/**
+ * 숫자 표기 둘을 값으로 비교한다 (음수: a 가 작음, 0: 같음). 자릿수가 많아도 정확하다.
+ * JS 숫자로 바꿀 때의 반올림은 순서를 바꾸지 않으므로, 바꾼 값이 다르면 그 차이가 답이고 같을 때만 자릿수를 본다.
+ */
+export const compareNumberText = (a: string, b: string): number => {
+  const d = Number(a) - Number(b);
+  if (d) return d;
+  const x = canonicalNumber(a);
+  const y = canonicalNumber(b);
+  if (x === null || y === null || x === y) return 0;
+  const [xi, xf = ''] = x.replace('-', '').split('.');
+  const [yi, yf = ''] = y.replace('-', '').split('.');
+  const order = (p: string, q: string) => (p < q ? -1 : p > q ? 1 : 0);
+  const r = xi.length - yi.length || order(xi, yi) || order(xf, yf);
+  return x.startsWith('-') ? -r : r;
+};

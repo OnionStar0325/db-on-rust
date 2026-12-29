@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ColumnMeta, DataValue, MultiDbResult, MultiDbRun } from '../types';
 import { canonicalNumber } from './canonicalNumber';
 import { textOf } from './dataValue';
-import { parseExecuteResponse } from './losslessJson';
+import { parseResultResponse } from './losslessJson';
 import { mergeMultiRun } from './multiMerge';
 import {
   CompareOptions, DiffStatus, autoKeys, buildLines, columnIdsOf, compareSources, countRows, lineCell, linesToTsv, prepareDiff, usableKeys,
@@ -340,9 +340,9 @@ describe('canonicalNumber', () => {
   });
 });
 
-describe('parseExecuteResponse', () => {
+describe('parseResultResponse', () => {
   const body = (values: string) => `{"outcomes":[{"data":{"rows":[{"values":[${values}]}]}}]}`;
-  const parse = (values: string): DataValue[] => parseExecuteResponse(body(values)).outcomes![0].data!.rows[0].values;
+  const parse = (values: string): DataValue[] => parseResultResponse(body(values)).outcomes![0].data!.rows[0].values;
 
   it('keeps big integers that JSON.parse would round', () => {
     const [a, b] = parse('{"type":"Int","value":9007199254740993},{"type":"Int","value":-9223372036854775808}');
@@ -362,7 +362,7 @@ describe('parseExecuteResponse', () => {
     const values = String.raw`{"type":"Text","value":"a\\\"9007199254740993\\"},{"type":"Float","value":0.30000000000000004},{"type":"Int","value":9007199254740992},{"type":"Null"}`;
     expect(parse(values)).toEqual(JSON.parse(body(values)).outcomes[0].data.rows[0].values);
     expect(parse(`${values},{"type":"Int","value":9007199254740993}`).slice(0, 4)).toEqual(parse(values));
-    expect(() => parseExecuteResponse('{"a":"b')).toThrow();
+    expect(() => parseResultResponse('{"a":"b')).toThrow();
   });
 });
 

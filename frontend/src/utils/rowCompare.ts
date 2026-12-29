@@ -1,5 +1,6 @@
 import { DataValue } from '../types';
 import { rawOf, textOf, valuesEqual } from './dataValue';
+import { jsonOf, stringifyExact } from './losslessJson';
 import { toJsonValue } from './recordJson';
 
 /** 비교할 레코드 하나 (그리드에서 선택한 행) */
@@ -51,7 +52,7 @@ export const compareRecords = (columns: CompareColumn[], records: CompareRecord[
  */
 export const toCompareJson = (cmp: Comparison, diffOnly: boolean): string => {
   const lines = diffOnly ? cmp.lines.filter((l) => !l.equal) : cmp.lines;
-  return JSON.stringify(
+  return stringifyExact(
     {
       records: cmp.records.map((r) => r.label),
       columnCount: cmp.columns.length,
@@ -60,10 +61,9 @@ export const toCompareJson = (cmp: Comparison, diffOnly: boolean): string => {
         name: l.name,
         type: l.type,
         equal: l.equal,
-        values: Object.fromEntries(cmp.records.map((r) => [r.label, rawOf(cell(r, l.col))])),
+        values: Object.fromEntries(cmp.records.map((r) => [r.label, jsonOf(cell(r, l.col))])),
       })),
     },
-    null,
     2,
   );
 };
@@ -86,7 +86,7 @@ export const toRecordJsonViews = (cmp: Comparison, diffOnly: boolean): JsonViewL
   lines.forEach((l, k) => {
     const comma = k < lines.length - 1 ? ',' : '';
     const bodies = cmp.records.map((r) => {
-      const body = JSON.stringify(toJsonValue(cell(r, l.col)), null, 2).split('\n');
+      const body = stringifyExact(toJsonValue(cell(r, l.col)), 2).split('\n');
       body[0] = `  ${JSON.stringify(l.name)}: ${body[0]}`;
       for (let i = 1; i < body.length; i++) body[i] = '  ' + body[i];
       body[body.length - 1] += comma;

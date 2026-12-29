@@ -1,5 +1,6 @@
 import { DataValue } from '../types';
-import { rawOf, textOf } from './dataValue';
+import { textOf } from './dataValue';
+import { jsonOf, stringifyExact } from './losslessJson';
 import { postJson } from './api';
 
 export type ExportFormat = 'csv' | 'tsv' | 'json' | 'md' | 'xlsx';
@@ -38,11 +39,10 @@ export const toMarkdown = ({ columns, rows }: ExportTable): string =>
     ...rows.map((r) => `| ${r.map((v) => mdField(textOf(v))).join(' | ')} |`),
   ].join('\n') + '\n';
 
-/** JSON: 행마다 { 컬럼명: 값 } 객체의 배열. 숫자/불리언/JSON 값은 타입을 유지하고 NULL 은 null. */
+/** JSON: 행마다 { 컬럼명: 값 } 객체의 배열. 숫자/불리언/JSON 값은 타입을 유지하고 NULL 은 null. 큰 숫자도 자릿수 그대로 숫자로 쓴다. */
 export const toJson = ({ columns, rows }: ExportTable): string =>
-  JSON.stringify(
-    rows.map((r) => Object.fromEntries(columns.map((c, i) => [c, r[i] ? rawOf(r[i]) : null]))),
-    null,
+  stringifyExact(
+    rows.map((r) => Object.fromEntries(columns.map((c, i) => [c, r[i] ? jsonOf(r[i]) : null]))),
     2,
   );
 

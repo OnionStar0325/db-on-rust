@@ -53,7 +53,7 @@ export interface ColumnMeta {
 export interface DataValue {
   type: 'Null' | 'Bool' | 'Int' | 'Float' | 'Text' | 'Json' | 'DateTime' | 'Bytes';
   value?: any;
-  /** JS 숫자로 옮기면 값이 바뀌는 큰 정수의 원래 표기 (JSON 이면 전체 본문). 멀티 DB 결과에만 있다 */
+  /** JS 숫자로 옮기면 값이 바뀌는 숫자의 원래 표기 (JSON 이면 전체 본문). 있으면 value 는 반올림한 값이다 (utils/losslessJson.ts) */
   exact?: string;
 }
 

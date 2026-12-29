@@ -50,3 +50,4 @@ keyring = { version = "3", default-features = false, features = ["sync-secret-se
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+zip = { version = "4", default-features = false, features = ["deflate"] }

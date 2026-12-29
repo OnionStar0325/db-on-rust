@@ -5,7 +5,7 @@ import type { ConnectionProfile, MultiDbResult, QueryResult } from '../types';
 import { dbTimeOf } from '../types';
 import { postJson } from '../utils/api';
 import { dbKindFromUrl } from '../utils/dbKind';
-import { parseExecuteResponse } from '../utils/losslessJson';
+import { parseResultResponse } from '../utils/losslessJson';
 import { classifyWrites, isUnboundedWrite, runsToCompletion, splitOptionsFor, splitStatements, statementAtOffset } from '../utils/sqlStatements';
 import { preview, txModeOf, envBadgeOf } from './helpers';
 import type { RunMode } from './helpers';
@@ -88,8 +88,8 @@ export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPend
       tx_pending?: boolean | null;
       has_more?: boolean;
     };
-    // 큰 정수를 반올림하지 않고 읽는다 (차이 보기에서 다른 값이 같아 보이지 않도록)
-    const outcomesOf = async <T extends Outcome>(res: Response): Promise<T[]> => parseExecuteResponse<{ outcomes?: T[] }>(await res.text()).outcomes ?? [];
+    // 큰 숫자를 반올림하지 않고 읽는다 (차이 보기에서 다른 값이 같아 보이지 않도록)
+    const outcomesOf = async <T extends Outcome>(res: Response): Promise<T[]> => parseResultResponse<{ outcomes?: T[] }>(await res.text()).outcomes ?? [];
     // 요청마다 실행 ID 를 붙인다 (취소하면 서버가 DB 쪽에서 문장을 멈춘다)
     const post = async (body: Record<string, unknown>) => {
       const timeout_secs = settings.exec.queryTimeoutSec > 0 ? settings.exec.queryTimeoutSec : undefined;

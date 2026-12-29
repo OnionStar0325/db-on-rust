@@ -1,5 +1,6 @@
 /** 결과 그리드의 모델: 정렬/필터 타입, 상수, 값 비교·필터·입력 해석 (ResultGrid.tsx 에서 분리) */
 import type { DataValue } from '../../types';
+import { compareNumberText } from '../../utils/canonicalNumber';
 import { rawOf, textOf } from '../../utils/dataValue';
 
 export type SortDir = 'asc' | 'desc';
@@ -43,7 +44,7 @@ export const compareCells = (a: DataValue, b: DataValue, dir: SortDir): number =
   if (x === null) return 1;
   if (y === null) return -1;
   let r: number;
-  if (typeof x === 'number' && typeof y === 'number') r = x - y;
+  if (typeof x === 'number' && typeof y === 'number') r = a.exact || b.exact ? compareNumberText(textOf(a), textOf(b)) : x - y;
   else r = textOf(a).localeCompare(textOf(b), undefined, { numeric: true, sensitivity: 'base' });
   return dir === 'asc' ? r : -r;
 };
@@ -59,7 +60,7 @@ export const matchesFilter = (cell: DataValue, f: FilterSpec): boolean => {
   if (f.op === 'contains') return text.toLowerCase().includes(v.toLowerCase());
 
   const bothNumeric = isNumeric(text) && isNumeric(v);
-  const cmp = bothNumeric ? Number(text) - Number(v) : text.localeCompare(v, undefined, { sensitivity: 'base' });
+  const cmp = bothNumeric ? compareNumberText(text, v) : text.localeCompare(v, undefined, { sensitivity: 'base' });
   switch (f.op) {
     case 'equals': return cmp === 0;
     case 'notEquals': return cmp !== 0;

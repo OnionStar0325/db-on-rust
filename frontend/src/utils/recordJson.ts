@@ -1,4 +1,5 @@
 import { DataValue, RecordField } from '../types';
+import { ExactNumber, jsonOf, parseExactJson, stringifyExact } from './losslessJson';
 
 export interface JsonLine {
   text: string;
@@ -22,15 +23,15 @@ export const gridGotoTarget = (line: JsonLine, record: RecordField[], sync: bool
 /** 셀 값을 JSON 값으로 변환 (JSON 컬럼/JSON 문자열은 객체로 풀어서 보여줌) */
 export const toJsonValue = (v: DataValue): unknown => {
   if (v.type === 'Null' || v.value === undefined || v.value === null) return null;
-  if (v.type === 'Json') return v.value;
+  if (v.type === 'Json') return jsonOf(v);
   if (typeof v.value === 'string' && /^\s*[[{]/.test(v.value)) {
     try {
-      return JSON.parse(v.value);
+      return parseExactJson(v.value);
     } catch {
       /* 문자열 그대로 */
     }
   }
-  return v.value;
+  return jsonOf(v);
 };
 
 /* ------------------------------------------------------------------ 검색 */
@@ -82,7 +83,7 @@ const prune = (v: unknown, test: (s: string) => boolean): unknown | undefined =>
     const out = v.map((x) => prune(x, test)).filter((x) => x !== undefined);
     return out.length > 0 ? out : undefined;
   }
-  if (v !== null && typeof v === 'object') {
+  if (v !== null && typeof v === 'object' && !(v instanceof ExactNumber)) {
     const out: Record<string, unknown> = {};
     for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
       if (test(k)) out[k] = val;
@@ -121,7 +122,7 @@ export const recordToJsonLines = (
   const lines: JsonLine[] = [{ text: '{', selected: false }];
   fields.forEach((field, i) => {
     const comma = i < fields.length - 1 ? ',' : '';
-    const body = JSON.stringify(field.json, null, 2).split('\n');
+    const body = stringifyExact(field.json, 2).split('\n');
     body[0] = `  ${JSON.stringify(field.name)}: ${body[0]}`;
     for (let k = 1; k < body.length; k++) body[k] = '  ' + body[k];
     body[body.length - 1] += comma;

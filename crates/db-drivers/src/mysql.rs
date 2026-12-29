@@ -197,8 +197,7 @@ fn convert_bytes(b: &[u8], col: &Column) -> DataValue {
         MyType::MYSQL_TYPE_DECIMAL | MyType::MYSQL_TYPE_NEWDECIMAL => numeric_value(&text()),
         MyType::MYSQL_TYPE_BIT if b.len() <= 8 => DataValue::Int(b.iter().fold(0i64, |acc, x| (acc << 8) | *x as i64)),
         MyType::MYSQL_TYPE_JSON => {
-            let s = text();
-            serde_json::from_str(&s).map(DataValue::Json).unwrap_or(DataValue::Text(s))
+            crate::util::json_value(text())
         }
         MyType::MYSQL_TYPE_DATE
         | MyType::MYSQL_TYPE_NEWDATE
@@ -676,6 +675,17 @@ mod tests {
             s,
             "DROP PROCEDURE IF EXISTS `shop`.`p``x`;\nDELIMITER $$\nCREATE DEFINER=`root`@`%` PROCEDURE `shop`.`p``x`(IN a INT)\nBEGIN\n  SELECT a;\nEND$$\nDELIMITER ;\n"
         );
+    }
+
+    #[test]
+    fn long_numbers_keep_every_digit() {
+        for v in [(1i64 << 53) + 1, -(1i64 << 53) - 1, i64::MIN, i64::MAX] {
+            assert_eq!(numeric_value(&v.to_string()), DataValue::Int(v));
+        }
+        for v in ["18446744073709551615", "1234567890123456789012345678.0123456789", "9007199254740993.0"] {
+            assert_eq!(numeric_value(v), DataValue::Text(v.into()));
+        }
+        assert_eq!(numeric_value("1.5"), DataValue::Float(1.5));
     }
 
     #[test]

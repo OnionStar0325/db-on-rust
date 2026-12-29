@@ -430,9 +430,11 @@ pub struct XlsxRequest {
 const XLSX_MAX_CELL_CHARS: usize = 32_767;
 /// Excel 시트의 최대 행 수 (머리글 포함)
 const XLSX_MAX_ROWS: usize = 1_048_576;
+/// 이보다 작은 정수(15자리)는 Excel 에서 자릿수를 잃지 않는다
+const XLSX_MAX_INT: u64 = 1_000_000_000_000_000;
 
 /// 결과 표를 .xlsx 로 만든다. 첫 행은 굵은 컬럼명, 숫자·불리언은 그 형식으로, 나머지(문자열·날짜·JSON)는 글자로, NULL 은 빈 칸.
-/// 2^53 을 넘는 정수는 Excel(배정밀도)에서 값이 바뀌므로 글자로 쓴다. 바이너리는 16진수 글자.
+/// Excel 은 숫자를 15자리까지만 보여 주고 나머지를 0 으로 바꾸므로 16자리부터의 정수는 글자로 쓴다. 바이너리는 16진수 글자.
 pub fn build_xlsx(columns: &[String], rows: &[Vec<db_core::DataValue>]) -> Result<Vec<u8>, String> {
     use db_core::DataValue as V;
     use rust_xlsxwriter::{Format, Workbook};
@@ -456,7 +458,7 @@ pub fn build_xlsx(columns: &[String], rows: &[Vec<db_core::DataValue>]) -> Resul
                 V::Bool(b) => {
                     ws.write_boolean(r, c, *b).map_err(e)?;
                 }
-                V::Int(i) if i.unsigned_abs() <= (1u64 << 53) => {
+                V::Int(i) if i.unsigned_abs() < XLSX_MAX_INT => {
                     ws.write_number(r, c, *i as f64).map_err(e)?;
                 }
                 V::Int(i) => {
@@ -525,6 +527,23 @@ mod xlsx_tests {
         let bytes = build_xlsx(&cols, &rows).unwrap();
         assert_eq!(&bytes[..2], b"PK", "xlsx is a zip file");
         assert!(bytes.len() > 1000);
+    }
+
+    #[test]
+    fn integers_longer_than_excel_keeps_are_written_as_text() {
+        let small = [0, -7, 999_999_999_999_999, -999_999_999_999_999];
+        let big = [1_000_000_000_000_000, (1 << 53) - 1, 1 << 53, (1 << 53) + 1, i64::MIN, i64::MAX];
+        let rows: Vec<Vec<V>> = small.iter().chain(&big).map(|v| vec![V::Int(*v)]).collect();
+        let bytes = build_xlsx(&["n".into()], &rows).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut read = |name: &str| std::io::read_to_string(zip.by_name(name).unwrap()).unwrap();
+        let (sheet, strings) = (read("xl/worksheets/sheet1.xml"), read("xl/sharedStrings.xml"));
+        for v in small {
+            assert!(sheet.contains(&format!("<v>{v}</v>")), "{v}: {sheet}");
+        }
+        for v in big {
+            assert!(strings.contains(&format!("<t>{v}</t>")), "{v}: {strings}");
+        }
     }
 }
 

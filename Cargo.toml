@@ -35,7 +35,8 @@ tower-http = { version = "0.6", features = ["cors", "fs"] }
 
 # 데이터 직렬화 & 유틸리티
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+# float_roundtrip: 실수를 읽고 다시 써도 마지막 자리까지 같다 (기본 해석은 마지막 자리가 달라질 수 있다)
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
 regex = "1.11"
 # SQL 토크나이저/파서 (구문 검사·포맷팅)
 sqlparser = { version = "0.55", features = ["visitor"] }

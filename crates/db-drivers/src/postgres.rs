@@ -258,9 +258,7 @@ fn convert_text(value: Option<&str>, ty: Option<&Type>) -> DataValue {
             _ => DataValue::Text(s.to_string()), // NaN / Infinity
         },
         Type::NUMERIC => numeric_value(s),
-        Type::JSON | Type::JSONB => {
-            serde_json::from_str(s).map(DataValue::Json).unwrap_or_else(|_| DataValue::Text(s.to_string()))
-        }
+        Type::JSON | Type::JSONB => crate::util::json_value(s.to_string()),
         Type::BYTEA => decode_bytea(s).map(DataValue::Bytes).unwrap_or_else(|| DataValue::Text(s.to_string())),
         Type::DATE | Type::TIME | Type::TIMETZ | Type::TIMESTAMP | Type::TIMESTAMPTZ => DataValue::DateTime(s.to_string()),
         _ => DataValue::Text(s.to_string()),

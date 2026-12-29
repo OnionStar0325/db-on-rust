@@ -51,8 +51,8 @@ export interface PlanTree {
   depth: number;
 }
 
-const cell = (v: { type: string; value?: unknown } | undefined): string =>
-  !v || v.type === 'Null' || v.value === undefined || v.value === null ? '' : String(v.value);
+const cell = (v: { type: string; value?: unknown; exact?: string } | undefined): string =>
+  !v || v.type === 'Null' || v.value === undefined || v.value === null ? '' : v.exact ?? String(v.value);
 
 /** 연산 이름으로 종류를 고른다 (DB 공통 키워드) */
 export const classifyOp = (text: string): PlanOpKind => {

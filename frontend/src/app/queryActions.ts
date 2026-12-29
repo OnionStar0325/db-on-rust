@@ -6,6 +6,7 @@ import type { DatabaseKind, GridContext, PoolStatus, QueryResult } from '../type
 import { dbTimeOf } from '../types';
 import { postJson } from '../utils/api';
 import { dbKindFromUrl } from '../utils/dbKind';
+import { parseResultResponse } from '../utils/losslessJson';
 import { fitSelection } from '../utils/formatSelection';
 import { classifyWrites, isUnboundedWrite, runsToCompletion, splitOptionsFor, splitStatements, statementAtOffset } from '../utils/sqlStatements';
 import type { CursorActions } from './cursorActions';
@@ -14,6 +15,10 @@ import type { RunMode } from './helpers';
 import type { MultiDbActions } from './multiDbActions';
 import type { AppState } from './state';
 import type { TxActions } from './txActions';
+
+/** 실행 응답의 대상별 결과. 큰 숫자를 반올림하지 않고 읽는다 */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const outcomesOf = async (res: Response): Promise<any[]> => parseResultResponse<{ outcomes?: any[] }>(await res.text()).outcomes ?? [];
 
 /** 에디터의 SQL 을 다루는 동작: 포맷, 변수 추출, 실행(문장/스크립트/Explain), 취소 */
 /** 결과 그리드별(탭 ID:결과 ID) 마지막 그리드 문맥(PK) 요청 번호 */
@@ -266,7 +271,7 @@ export function createQueryActions(
         // 사용자가 취소했으면 결과를 보여 주지 않고 끝낸다 (서버가 DB 쪽에서 문장을 멈춘 뒤 응답).
         // "취소됨"과 사실이 다르면(이미 반영됨, 이전 변경까지 롤백됨 등) 그것만 알린다
         if (wasCancelled(controller) && res.ok) {
-          const first = (await res.json()).outcomes?.[0];
+          const first = (await outcomesOf(res))[0];
           const notice = cancelledNotice(first, !!tabsRef.current?.find((x) => x.id === runTabId)?.txPending);
           if (typeof first?.tx_pending === 'boolean') setTabTx(runTabId, { txPending: first.tx_pending });
           const sql: string = first?.executed_sql ?? statements[i];
@@ -286,7 +291,7 @@ export function createQueryActions(
         if (!res.ok) {
           failure = `HTTP ${res.status}`;
         } else {
-          const first = (await res.json()).outcomes?.[0];
+          const first = (await outcomesOf(res))[0];
           if (typeof first?.tx_pending === 'boolean') setTabTx(runTabId, { txPending: first.tx_pending });
           // 수동 커밋 세션의 연결 상태를 알 수 없어 서버가 세션을 닫았다 (커밋하지 않은 변경은 롤백됨)
           if (first?.tx_reset) message.warning(t('tx.sessionReset'));

@@ -26,11 +26,58 @@ pub(crate) fn percent_decode(s: &str) -> String {
 #[cfg_attr(not(feature = "oracle"), allow(dead_code))]
 pub(crate) fn text_or_json(s: String) -> DataValue {
     if (s.starts_with('{') && s.ends_with('}')) || (s.starts_with('[') && s.ends_with(']')) {
-        if let Ok(j) = serde_json::from_str(&s) {
-            return DataValue::Json(j);
-        }
+        return json_value(s);
     }
     DataValue::Text(s)
+}
+
+/// DB 고유 JSON 타입의 값. JSON 으로 읽히지 않거나, 읽으면 자릿수를 잃는 숫자가 있으면 원문 그대로 텍스트
+/// (DECIMAL 의 긴 값을 텍스트로 두는 것과 같은 규칙. 화면이 컬럼 형식을 보고 JSON 으로 다룬다)
+pub(crate) fn json_value(s: String) -> DataValue {
+    match serde_json::from_str(&s) {
+        Ok(j) if json_numbers_fit(&s) => DataValue::Json(j),
+        _ => DataValue::Text(s),
+    }
+}
+
+/// JSON 의 모든 숫자가 `serde_json::Value`(i64, u64, f64)에 값 그대로 담기는지
+fn json_numbers_fit(json: &str) -> bool {
+    let bytes = json.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    i += if bytes[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            b'-' | b'0'..=b'9' => {
+                let start = i;
+                while i < bytes.len() && matches!(bytes[i], b'0'..=b'9' | b'+' | b'-' | b'.' | b'e' | b'E') {
+                    i += 1;
+                }
+                // 유효 숫자 15자리까지는 f64 로 옮겨도 값이 바뀌지 않는다
+                if i - start > 15 && !number_fits(&json[start..i]) {
+                    return false;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    true
+}
+
+fn number_fits(token: &str) -> bool {
+    /// 유효 숫자만 (부호, 소수점, 지수, 앞뒤의 0 을 뺀다)
+    fn digits(number: &str) -> String {
+        let mantissa = number.split(['e', 'E']).next().unwrap_or_default();
+        mantissa.chars().filter(char::is_ascii_digit).collect::<String>().trim_matches('0').to_string()
+    }
+    token.parse::<i64>().is_ok()
+        || token.parse::<u64>().is_ok()
+        || token.parse::<f64>().is_ok_and(|f| digits(&format!("{f:e}")) == digits(token))
 }
 
 #[cfg(test)]
@@ -56,5 +103,27 @@ mod tests {
         assert!(matches!(text_or_json("plain".into()), DataValue::Text(_)));
         assert!(matches!(text_or_json("123".into()), DataValue::Text(_)));
         assert!(matches!(text_or_json(String::new()), DataValue::Text(_)));
+    }
+
+    #[test]
+    fn json_keeps_every_digit_of_its_numbers() {
+        // 값 그대로 담기는 숫자는 JSON 으로
+        for s in [
+            r#"{"a":9007199254740993,"b":-9223372036854775808,"c":18446744073709551615}"#,
+            r#"{"a":0.30000000000000004,"b":1.7976931348623157e+308,"c":100000000000000000000000}"#,
+            r#"{"text \"":"123456789012345678901234567890","b":1.5}"#,
+        ] {
+            assert!(matches!(json_value(s.into()), DataValue::Json(_)), "{s}");
+        }
+        // 담기지 않는 숫자가 하나라도 있으면 원문 그대로
+        for s in [
+            r#"{"a": 18446744073709551616}"#,
+            r#"[-9223372036854775809]"#,
+            r#"{"a":{"b":[0.12345678901234567890123]}}"#,
+            r#"12345678901234567890.5"#,
+            "{not json}",
+        ] {
+            assert_eq!(json_value(s.into()), DataValue::Text(s.into()));
+        }
     }
 }

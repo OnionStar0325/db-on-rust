@@ -1,4 +1,5 @@
 import { postJson } from '../utils/api';
+import { restoreTextCells, parseResultResponse } from '../utils/losslessJson';
 import type { AppState, FetchChunk } from './state';
 
 // ---- 결과 커서 읽기와 미리 읽기 버퍼
@@ -15,7 +16,7 @@ export function createCursorActions(s: AppState) {
       .then(async () => {
         const res = await postJson('/api/query/fetch', { cursor_id: cursorId, count });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return (await res.json()) as FetchChunk;
+        return parseResultResponse<FetchChunk>(await res.text());
       });
     cursorChain.current.set(cursorId, next);
     return next;
@@ -55,6 +56,7 @@ export function createCursorActions(s: AppState) {
         data = { rows: [...data.rows, ...rest.rows], done: rest.done, error: rest.error };
       }
       const newRows = data.rows;
+      restoreTextCells(queryResult.columns, newRows);
 
       if (data.error) {
         log({ kind: 'error', sql: '', error: data.error });

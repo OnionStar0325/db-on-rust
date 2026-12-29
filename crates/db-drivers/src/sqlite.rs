@@ -292,7 +292,7 @@ fn sqlite_row_to_data(row: &rusqlite::Row<'_>, ncols: usize) -> Result<RowData, 
 /// 형식 없이 만든 컬럼의 형식을 알려 주지 않으므로 빈 문자열로 둔다 (값에서 짐작하면 행마다 다르고 빈 결과에서는 알 수 없다).
 ///
 /// `data_type` 은 Text 로 둔다: 화면은 이것으로 새 행의 입력을 해석하고 멀티 DB 값을 비교한다. SQLite 의 형식은 저장 형식을
-/// 강제하지 않으므로 입력은 글자로 보내 컬럼의 친화성(affinity)에 맡긴다 (숫자로 바꾸면 2^53 을 넘는 정수가 깨진다).
+/// 강제하지 않으므로 입력은 글자로 보내 컬럼의 친화성(affinity)에 맡긴다.
 fn result_columns(stmt: &rusqlite::Statement<'_>) -> Vec<ColumnMeta> {
     stmt.columns()
         .iter()
