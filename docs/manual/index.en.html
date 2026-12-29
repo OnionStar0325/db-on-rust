@@ -997,6 +997,7 @@ ORDER BY id;</code></pre>
   <li>Results are fetched from a server-side cursor in chunks of the configured number of rows (500 by default). Scrolling to the end appends the next chunk, which is already read ahead.</li>
   <li>Column headers: click to sort; the menu on the right offers sorting, filtering, auto-fit width and copy column name; drag the border to resize (double-click to auto-fit). Primary key columns have a key mark.</li>
   <li id="grid-type">The small text to the right of a column name is its database type. For SQLite it is the type declared in the table (<code>INTEGER</code>, <code>VARCHAR(20)</code>). Expressions such as <code>count(*)</code> and columns created without a type show nothing.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
+  <li id="grid-exact">Big integers and long decimals (<code>DECIMAL</code>, <code>NUMERIC</code>, <code>NUMBER</code>) are shown with every stored digit, never rounded (<code>9007199254740993</code>). The same is true for sorting, filtering, row compare, copying, exporting and editing cells.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
   <li>If you query the same table again (with the same columns), the selected cell and the scroll position are kept. If the selected cell no longer exists in the new result (fewer rows), the grid returns to the top.</li>
   <li>If you sort a result that is only partly loaded, a note says that only the N loaded rows were sorted.</li>
   <li>The <b>client filter</b> on the toolbar filters the displayed rows by column name or value.</li>
@@ -1122,6 +1123,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
   <figcaption>Figure 6-7. Export (icon on the right of the bottom panel)</figcaption>
 </figure>
 <p>Saves as CSV, TSV, JSON, Markdown, Excel (.xlsx, generated on the server) or SQL statements (INSERT, UPDATE, MERGE). If some rows have not been loaded yet, a dialog asks whether to save only the rows loaded so far.</p>
+<p id="export-excel-digits">Excel keeps only 15 digits of a number, so integers of 16 digits or more are saved as text in Excel files. JSON files always store them as numbers.<a class="since" href="#next" title="Changed in the next version (version history)">Next</a></p>
 
 <h3 id="compare">Row compare</h3>
 <figure id="fig-11-compare">
@@ -1417,6 +1419,8 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
   <li>The <a href="#json-sync-grid">Sync with grid</a> button in JSON View sets whether clicking a line moves the result grid to that column (on by default).</li>
   <li>SQLite: the result grid no longer shows every column's <a href="#grid-type">type</a> as <code>TEXT</code>. It shows the type declared in the table.</li>
   <li>SQLite: completion no longer suggests <code>default</code> instead of <code>main</code> as the <a href="#complete-sqlite-main">schema name</a>, which inserted SQL that could not run. SQL checking now also reports an unknown table written with <code>main.</code>.</li>
+  <li><a href="#grid-exact">Big integers</a> of 16 digits or more (above 2<sup>53</sup>) are no longer rounded in their last digits. The rounded value was used not only for display, copying and exporting but also for editing cells and deleting rows, so in a table with such a key, a different row with a similar key could be changed or deleted.</li>
+  <li>Excel export saves <a href="#export-excel-digits">integers of 16 digits or more</a> as text to keep their last digits.</li>
 </ul>
 <h3 id="v0.2.0-rc.28" class="ver-entry">v0.2.0-rc.28<span class="meta">2026-12-29</span></h3>
 <ul>
