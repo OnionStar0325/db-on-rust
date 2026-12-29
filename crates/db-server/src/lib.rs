@@ -5,6 +5,7 @@ pub mod describe;
 pub mod embedded;
 pub mod fsbrowse;
 pub mod history;
+mod mssql_ddl;
 mod mssql_syntax;
 mod oracle_syntax;
 pub mod readonly;

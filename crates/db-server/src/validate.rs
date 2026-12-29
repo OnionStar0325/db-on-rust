@@ -2156,7 +2156,7 @@ impl Tables<'_> {
     }
 
     /// 문장이 만들거나 바꾼 테이블을 다음 문장들이 알게 한다. `nested` 면 실행되지 않을 수도 있는 문장이다
-    fn follow(&mut self, stmt: &Statement, nested: bool) {
+    fn follow(&mut self, stmt: &Statement, nested: bool, kind: DatabaseKind) {
         use sqlparser::ast::{AlterTableOperation, ObjectType};
         let lower = |id: &Ident| id.value.to_lowercase();
         match stmt {
@@ -2179,9 +2179,12 @@ impl Tables<'_> {
                 let Some(table) = local_name(name) else { return };
                 let Some(mut columns) = self.get(&table).cloned() else { return };
                 let known = !columns.is_empty();
+                // 이 글에서 만든 테이블이면 지운 컬럼도 안다. 캐시에도 있으면 같은 이름의 다른 테이블일 수 있어 그대로 둔다
+                let drops = kind == DatabaseKind::Mssql && !nested && !self.cached.contains_key(&table);
                 for op in operations {
                     match op {
                         AlterTableOperation::AddColumn { column_def, .. } if known => drop(columns.insert(lower(&column_def.name))),
+                        AlterTableOperation::DropColumn { column_name, .. } if drops => drop(columns.remove(&lower(column_name))),
                         AlterTableOperation::RenameColumn { new_column_name: new, .. } | AlterTableOperation::ChangeColumn { new_name: new, .. } if known => {
                             columns.insert(lower(new));
                         }
@@ -2224,7 +2227,7 @@ fn check_schema(
     for (n, stmt) in statements.iter().enumerate() {
         // 이 문장이 만드는 테이블은 다음 문장부터 안다
         if let Some(previous) = n.checked_sub(1) {
-            schema.follow(&statements[previous], nested.contains(&previous));
+            schema.follow(&statements[previous], nested.contains(&previous), kind);
         }
         let schema = &schema;
         let outputs = || outputs.iter().filter(move |(at, _)| *at == n).map(|(_, o)| o);
@@ -2899,6 +2902,186 @@ mod tests {
         }
     }
 
+    /// SSMS 의 "테이블 스크립팅" 이 만드는 스크립트
+    const SSMS_SCRIPT: &str = r#"USE [Shop]
+GO
+/****** Object:  Table [dbo].[customers]    Script Date: 2026-12-29 ******/
+SET ANSI_NULLS ON
+GO
+SET QUOTED_IDENTIFIER ON
+GO
+CREATE TABLE [dbo].[customers](
+	[id] [int] IDENTITY(1,1) NOT NULL,
+	[name] [nvarchar](100) COLLATE Korean_Wansung_CI_AS NOT NULL,
+	[memo] [nvarchar](max) NULL,
+ CONSTRAINT [PK_customers] PRIMARY KEY CLUSTERED 
+(
+	[id] ASC
+)WITH (PAD_INDEX = OFF, STATISTICS_NORECOMPUTE = OFF, IGNORE_DUP_KEY = OFF, ALLOW_ROW_LOCKS = ON, ALLOW_PAGE_LOCKS = ON, OPTIMIZE_FOR_SEQUENTIAL_KEY = OFF) ON [PRIMARY]
+) ON [PRIMARY] TEXTIMAGE_ON [PRIMARY]
+GO
+/****** Object:  Table [dbo].[orders]    Script Date: 2026-12-29 ******/
+SET ANSI_NULLS ON
+GO
+SET QUOTED_IDENTIFIER ON
+GO
+CREATE TABLE [dbo].[orders](
+	[id] [int] IDENTITY(1,1) NOT NULL,
+	[customer_id] [int] NOT NULL,
+	[amount] [decimal](18, 2) NOT NULL,
+	[tax]  AS ([amount]*(0.1)) PERSISTED,
+	[status] [char](1) NOT NULL,
+	[created_at] [datetime2](7) NOT NULL,
+	[row_id] [uniqueidentifier] ROWGUIDCOL  NOT NULL,
+ CONSTRAINT [PK_orders] PRIMARY KEY CLUSTERED 
+(
+	[id] ASC
+)WITH (PAD_INDEX = OFF, STATISTICS_NORECOMPUTE = OFF, IGNORE_DUP_KEY = OFF, ALLOW_ROW_LOCKS = ON, ALLOW_PAGE_LOCKS = ON, OPTIMIZE_FOR_SEQUENTIAL_KEY = OFF) ON [PRIMARY],
+ CONSTRAINT [UQ_orders] UNIQUE NONCLUSTERED 
+(
+	[customer_id] ASC,
+	[created_at] DESC
+)WITH (PAD_INDEX = OFF, STATISTICS_NORECOMPUTE = OFF, IGNORE_DUP_KEY = OFF, ALLOW_ROW_LOCKS = ON, ALLOW_PAGE_LOCKS = ON, FILLFACTOR = 90) ON [PRIMARY]
+) ON [PRIMARY]
+GO
+SET ANSI_PADDING ON
+GO
+/****** Object:  Index [IX_orders]    Script Date: 2026-12-29 ******/
+CREATE NONCLUSTERED INDEX [IX_orders] ON [dbo].[orders]
+(
+	[status] ASC,
+	[created_at] DESC
+)
+INCLUDE([amount]) 
+WHERE ([status]<>'X')
+WITH (PAD_INDEX = OFF, STATISTICS_NORECOMPUTE = OFF, SORT_IN_TEMPDB = OFF, DROP_EXISTING = OFF, ONLINE = OFF, ALLOW_ROW_LOCKS = ON, ALLOW_PAGE_LOCKS = ON, OPTIMIZE_FOR_SEQUENTIAL_KEY = OFF) ON [PRIMARY]
+GO
+ALTER TABLE [dbo].[orders] ADD  CONSTRAINT [DF_status]  DEFAULT ('N') FOR [status]
+GO
+ALTER TABLE [dbo].[orders] ADD  CONSTRAINT [DF_created]  DEFAULT (sysdatetime()) FOR [created_at]
+GO
+ALTER TABLE [dbo].[orders] ADD  CONSTRAINT [DF_row]  DEFAULT (newid()) FOR [row_id]
+GO
+ALTER TABLE [dbo].[orders]  WITH CHECK ADD  CONSTRAINT [FK_orders] FOREIGN KEY([customer_id])
+REFERENCES [dbo].[customers] ([id])
+ON UPDATE CASCADE
+ON DELETE CASCADE
+GO
+ALTER TABLE [dbo].[orders] CHECK CONSTRAINT [FK_orders]
+GO
+ALTER TABLE [dbo].[orders]  WITH NOCHECK ADD  CONSTRAINT [CK_orders] CHECK  (([status]='D' OR [status]='N'))
+GO
+ALTER TABLE [dbo].[orders] CHECK CONSTRAINT [CK_orders]
+GO
+EXEC sys.sp_addextendedproperty @name=N'MS_Description', @value=N'주문 번호' , @level0type=N'SCHEMA',@level0name=N'dbo', @level1type=N'TABLE',@level1name=N'orders', @level2type=N'COLUMN',@level2name=N'id'
+GO
+"#;
+
+    #[test]
+    fn mssql_script_made_by_ssms() {
+        assert_eq!(mssql_marks(SSMS_SCRIPT), Vec::<String>::new());
+        // 스크립트가 만든 테이블과 컬럼은 뒤에서 알고, 없는 것은 그대로 표시한다
+        let last = SSMS_SCRIPT.lines().count() + 1;
+        for (sql, expected) in [
+            ("SELECT o.tax, o.row_id, c.memo FROM dbo.orders o JOIN customers c ON c.id = o.customer_id", ""),
+            ("SELECT o.nope FROM dbo.orders o", ":10 Unknown column 'nope' in table 'orders'"),
+            ("INSERT INTO customers (id) SELECT id FROM customer", ":43 Unknown table 'customer'"),
+        ] {
+            let expected: Vec<String> = (!expected.is_empty()).then(|| format!("{last}{expected}")).into_iter().collect();
+            assert_eq!(mssql_marks(&format!("{SSMS_SCRIPT}{sql}")), expected, "{sql}");
+        }
+        // 스크립트 안의 구문 오류는 그 자리에 표시한다
+        assert_eq!(mssql_marks(&SSMS_SCRIPT.replace("\t[status] ASC,", "\t[status] ASK,")), ["47:11 Expected: ), found: ASK"]);
+    }
+
+    #[test]
+    fn mssql_ddl() {
+        for sql in [
+            "CREATE TABLE t (id INT NOT NULL CONSTRAINT pk PRIMARY KEY CLUSTERED WITH FILLFACTOR = 80, n INT NULL UNIQUE NONCLUSTERED) ON ps(id)",
+            "CREATE TABLE t (id INT IDENTITY(-1, 1) NOT FOR REPLICATION, x XML(CONTENT dbo.c), s NVARCHAR(9) SPARSE NULL, c AS id + 1 PERSISTED NOT NULL,)",
+            "CREATE TABLE t (id INT, a INT FOREIGN KEY REFERENCES users (id) ON DELETE SET NULL ON UPDATE CASCADE, CHECK NOT FOR REPLICATION (a > 0))",
+            "CREATE TABLE t (id INT, INDEX i1 UNIQUE CLUSTERED (id DESC) WITH (FILLFACTOR = 70), INDEX i2 (id) INCLUDE (id) WHERE id > 0) WITH (DATA_COMPRESSION = PAGE)",
+            "CREATE TABLE t (id INT PRIMARY KEY, a DATETIME2 GENERATED ALWAYS AS ROW START HIDDEN NOT NULL, b DATETIME2 GENERATED ALWAYS AS ROW END NOT NULL, PERIOD FOR SYSTEM_TIME (a, b)) WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = dbo.th))",
+            "DECLARE @t TABLE (a INT PRIMARY KEY CLUSTERED WITH (IGNORE_DUP_KEY = ON), b INT, UNIQUE (b DESC, a)) SELECT 1",
+            "CREATE TYPE dbo.tt AS TABLE (a INT NOT NULL PRIMARY KEY CLUSTERED (a ASC)) CREATE TYPE ty FROM NVARCHAR(20) NOT NULL",
+            "CREATE UNIQUE CLUSTERED INDEX ix ON users (id DESC) ON ps(id) CREATE INDEX ix ON users (id) WITH FILLFACTOR = 80, PAD_INDEX SELECT 1",
+            "CREATE INDEX ix ON users (id) WHERE id > 0 WITH (ONLINE = ON (WAIT_AT_LOW_PRIORITY (MAX_DURATION = 1 MINUTES, ABORT_AFTER_WAIT = SELF)), MAXDOP = 2) ON fg",
+            "CREATE CLUSTERED COLUMNSTORE INDEX cci ON users WITH (DROP_EXISTING = ON) CREATE NONCLUSTERED COLUMNSTORE INDEX n ON users (id) WHERE id > 0",
+            "ALTER TABLE users DROP COLUMN email, name ALTER TABLE users DROP COLUMN IF EXISTS email",
+            "ALTER TABLE users DROP CONSTRAINT a, b, COLUMN name, status; ALTER TABLE users DROP CONSTRAINT IF EXISTS pk WITH (ONLINE = ON)",
+            "ALTER TABLE users WITH NOCHECK ADD CONSTRAINT fk FOREIGN KEY (id) REFERENCES log (id) ON UPDATE SET NULL ON DELETE CASCADE, CHECK (id > 0)",
+            "ALTER TABLE users NOCHECK CONSTRAINT ALL ALTER TABLE users WITH CHECK CHECK CONSTRAINT a, b SELECT 1",
+            "ALTER TABLE users REBUILD ALTER TABLE users REBUILD PARTITION = ALL WITH (DATA_COMPRESSION = PAGE ON PARTITIONS (1 TO 3))",
+            "ALTER TABLE users SWITCH PARTITION 3 TO dbo.log PARTITION $PARTITION.pf(10) ALTER TABLE users SWITCH TO log",
+            "ALTER TABLE users SET (LOCK_ESCALATION = TABLE) ALTER TABLE users DISABLE TRIGGER a, b ALTER TABLE users ENABLE CHANGE_TRACKING",
+            "ALTER INDEX ALL ON users REBUILD WITH (FILLFACTOR = 80) ALTER INDEX ix ON users REORGANIZE ALTER INDEX ix ON users DISABLE",
+            "CREATE OR ALTER VIEW v (a) WITH SCHEMABINDING AS SELECT id FROM dbo.users WITH CHECK OPTION\nGO\nALTER VIEW v WITH ENCRYPTION AS SELECT 1 AS a",
+            "TRUNCATE TABLE users WITH (PARTITIONS (1, 3 TO 5)) SET STATISTICS IO, TIME ON SELECT 1",
+        ] {
+            assert_eq!(mssql_marks(sql), Vec::<String>::new(), "{sql}");
+        }
+        for (sql, expected) in [
+            ("CREATE TABLE t (a INT, PRIMARY KEY CLUSTERED (a ASK))", "1:49 Expected: ), found: ASK"),
+            ("CREATE TABLE t (a INT PRIMARY KEY CLUSTERD)", "1:35 Expected: ',' or ')' after column definition, found: CLUSTERD"),
+            ("CREATE TABLE t (a INT b INT)", "1:23 Expected: ',' or ')' after column definition, found: b"),
+            ("CREATE TABLE t (a INT, PRIMARY KEY (a) WITH (PAD_INDX = OFF))", "1:46 Expected: an option, found: PAD_INDX"),
+            ("CREATE TABLE t (a INT) ON PRIMARY", "1:27 Expected: a filegroup name such as [PRIMARY], found: PRIMARY"),
+            ("CREATE TABLE t (a INT) garbage", "1:24 Expected: end of statement, found: garbage"),
+            ("CREATE CLUSTERD INDEX ix ON users (id)", "1:8 Expected: an object type after CREATE, found: CLUSTERD"),
+            ("CREATE NONCLUSTERED INDEX ON users (id)", "1:27 Expected: a name, found: ON"),
+            ("CREATE NONCLUSTERED INDEX ix ON users (id,)", "1:43 Expected: a name, found: )"),
+            ("CREATE INDEX ix ON users (id) WITH (FILLFACTOR = 80) WHERE id > 0", "1:54 Expected: end of statement, found: WHERE"),
+            ("ALTER TABLE users DROP COLUMN a b", "1:33 Expected: end of statement, found: b"),
+            ("ALTER TABLE users DROP COLUMN a, SELECT 1", "1:34 Expected: a name, found: SELECT"),
+            ("ALTER TABLE users WITH CHECKK ADD CHECK (id > 0)", "1:24 Expected: CHECK or NOCHECK, found: CHECKK"),
+            ("ALTER TABLE users CHECK fk", "1:25 Expected: CONSTRAINT, found: fk"),
+            ("ALTER TABLE users REBUILD x", "1:27 Expected: end of statement, found: x"),
+            ("ALTER TABLE users SWITCH log", "1:26 Expected: TO, found: log"),
+            ("CREATE VIEW v WITH SCHEMABINDIN AS SELECT 1 AS a", "1:20 Expected: SCHEMABINDING or ENCRYPTION or VIEW_METADATA, found: SCHEMABINDIN"),
+            // 읽은 문장의 다음 문장은 그대로 검사한다
+            ("ALTER TABLE users REBUILD SELECT nope FROM users", "1:34 Unknown column 'nope'"),
+            ("ALTER TABLE users SWITCH TO log SELECT = 1", "1:40 Expected: an expression, found: ="),
+        ] {
+            assert_eq!(mssql_marks(sql), [expected], "{sql}");
+        }
+    }
+
+    /// 드문 문장은 그 문장만 건너뛴다
+    #[test]
+    fn mssql_rare_statements_are_skipped() {
+        for sql in [
+            "CREATE LOGIN l WITH PASSWORD = N'x', CHECK_POLICY = OFF",
+            "CREATE USER u FOR LOGIN l WITH DEFAULT_SCHEMA = dbo",
+            "ALTER DATABASE d SET SINGLE_USER WITH ROLLBACK IMMEDIATE",
+            "CREATE DATABASE d CONTAINMENT = NONE ON PRIMARY (NAME = N'd', FILENAME = N'/x/d.mdf', SIZE = 8192KB) LOG ON (NAME = N'l')",
+            "CREATE PARTITION FUNCTION pf (INT) AS RANGE RIGHT FOR VALUES (1, 10)",
+            "ALTER PARTITION FUNCTION pf() MERGE RANGE (5)",
+            "CREATE STATISTICS st ON users (id) WHERE id > 0 WITH FULLSCAN",
+            "DENY SELECT, DELETE ON SCHEMA::dbo TO u",
+            "GRANT SELECT ON OBJECT::dbo.users TO u WITH GRANT OPTION",
+            "GRANT VIEW DEFINITION ON users TO u",
+            "DROP SYNONYM IF EXISTS s",
+            "DISABLE TRIGGER ALL ON users",
+            "ALTER SCHEMA s TRANSFER dbo.users",
+            "BACKUP DATABASE d TO DISK = N'x' WITH INIT, COMPRESSION",
+            "DBCC CHECKIDENT ('users', RESEED, 0)",
+        ] {
+            assert_eq!(mssql_marks(sql), Vec::<String>::new(), "{sql}");
+            for next in ["\nSELECT nope FROM users", ";\nSELECT nope FROM users", "\nGO\nSELECT nope FROM users"] {
+                let line = next.lines().count();
+                assert_eq!(mssql_marks(&format!("{sql}{next}")), [format!("{line}:8 Unknown column 'nope'")], "{sql}");
+            }
+        }
+        assert_eq!(mssql_marks("DROP LOGIN").len(), 1);
+        assert_eq!(mssql_marks("ALTER DATABASE d SET (x").len(), 1);
+        // 다른 DB 는 그대로다
+        for kind in [DatabaseKind::Mysql, DatabaseKind::Postgres, DatabaseKind::Sqlite] {
+            for sql in ["ALTER TABLE users REBUILD", "CREATE TABLE t (a INT) ON [PRIMARY]", "CREATE NONCLUSTERED INDEX ix ON users (id)", "DBCC FREEPROCCACHE"] {
+                assert_eq!(marks(sql, kind).len(), 1, "{kind:?} {sql}");
+            }
+        }
+    }
+
     /// 같은 글에서 만들거나 바꾼 테이블은 그 뒤의 문장에서 안다. 컬럼도 알 수 있으면 검사한다
     #[test]
     fn tables_made_earlier_in_the_same_text() {
@@ -2941,6 +3124,18 @@ mod tests {
             assert_eq!(marks(sql, kind), Vec::<String>::new(), "{kind:?} {sql}");
         }
         assert_eq!(marks("ALTER TABLE users ADD a INT, b INT; SELECT a, b, c FROM users", Mssql), ["1:50 Unknown column 'c'"]);
+        // SQL Server: 이 글에서 만든 테이블은 지운 컬럼도 안다. 캐시에 있던 테이블은 그대로 둔다
+        for (sql, expected) in [
+            ("CREATE TABLE t (a INT, b INT, c INT) ON [PRIMARY] ALTER TABLE t DROP COLUMN a, b SELECT c, b FROM t", vec!["1:92 Unknown column 'b'"]),
+            ("CREATE TABLE t (a INT, b INT) IF 1 = 0 ALTER TABLE t DROP COLUMN b SELECT b FROM t", vec![]),
+            ("CREATE TABLE t (a INT) ALTER TABLE t WITH CHECK ADD b INT, CHECK (b > 0) SELECT a, b, x FROM t", vec!["1:87 Unknown column 'x'"]),
+            ("ALTER TABLE users DROP COLUMN email SELECT email FROM users", vec![]),
+            ("CREATE SYNONYM s FOR dbo.users SELECT x FROM s", vec![]),
+            ("CREATE TABLE t (a INT, INDEX ix (a), CONSTRAINT pk PRIMARY KEY (a)) SELECT ix FROM t", vec!["1:76 Unknown column 'ix'"]),
+        ] {
+            assert_eq!(marks(sql, Mssql), expected, "{sql}");
+        }
+        assert_eq!(marks("CREATE TABLE t (a INT, b INT); ALTER TABLE t DROP COLUMN b; SELECT b FROM t", Postgres), Vec::<String>::new());
     }
 
     #[test]
