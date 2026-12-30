@@ -1,5 +1,6 @@
 pub mod autocomplete;
 pub mod binder;
+pub mod builtins;
 pub mod cursor;
 pub mod diff;
 pub mod env;
@@ -12,6 +13,7 @@ pub mod txsql;
 
 pub use autocomplete::{AutocompleteIndex, CompletionItem, CompletionKind};
 pub use binder::{BindingPattern, VariableBinder};
+pub use builtins::{builtins, builtins_json, is_bare_builtin, Builtin, BuiltinSet, COMMON_FUNCTIONS};
 pub use cursor::{BufferedCursor, RowCursor};
 pub use diff::{CellDiff, RowChangeAction, RowDiff, SqlReverseGenerator};
 pub use env::{ConnectionProfile, EnvironmentLevel, EnvironmentTheme};
