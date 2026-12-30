@@ -640,3 +640,18 @@ async fn big_integers_keep_every_digit() {
         }
     }
 }
+
+/// 함수 자료: 화면이 DBMS 별로 받는다. 접속이 없으면(custom) 이름만, 모르는 종류는 오류
+#[tokio::test]
+async fn builtin_function_data_is_served() {
+    let (app, _) = app("builtins").await;
+    for (kind, name) in [("oracle", "NVL"), ("mssql", "GETDATE"), ("mysql", "DATE_FORMAT"), ("postgres", "GENERATE_SERIES"), ("sqlite", "STRFTIME")] {
+        let (s, v) = call(&app, "GET", &format!("/api/builtins/{kind}"), None).await;
+        assert_eq!((s, &v["db"]), (StatusCode::OK, &json!(kind)));
+        let f = v["functions"].as_array().unwrap().iter().find(|f| f["name"] == name).unwrap();
+        assert!(f["forms"][0].is_string() && f["en"].is_string() && f["ko"].is_string(), "{f}");
+    }
+    let (s, v) = call(&app, "GET", "/api/builtins/custom", None).await;
+    assert!(s == StatusCode::OK && v["functions"].as_array().unwrap().len() > 1000);
+    assert_eq!(call(&app, "GET", "/api/builtins/nope", None).await.0, StatusCode::BAD_REQUEST);
+}

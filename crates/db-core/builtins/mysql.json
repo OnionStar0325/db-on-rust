@@ -76,7 +76,7 @@
 {"name":"DEFAULT","kind":"system","forms":["DEFAULT(col_name)"],"en":"Default value of a column.","ko":"컬럼의 기본값.","url":"miscellaneous-functions.html"},
 {"name":"DEGREES","kind":"number","forms":["DEGREES(X)"],"en":"Converts radians to degrees.","ko":"라디안을 도로 바꾼다.","url":"mathematical-functions.html"},
 {"name":"DENSE_RANK","kind":"window","forms":["DENSE_RANK() over_clause"],"en":"Rank without gaps after ties.","ko":"같은 순위 뒤에도 번호를 건너뛰지 않는 순위.","url":"window-function-descriptions.html"},
-{"name":"DISTANCE","kind":"vector","forms":["DISTANCE(vector, vector, string)"],"en":"Distance between two vectors: COSINE, DOT or EUCLIDEAN.","ko":"두 벡터 사이의 거리. COSINE, DOT, EUCLIDEAN을 고른다.","since":"9.x","url":"vector-functions.html"},
+{"name":"DISTANCE","kind":"vector","forms":["DISTANCE(vector, vector, string)"],"en":"Distance between two vectors: COSINE, DOT or EUCLIDEAN. Only in MySQL HeatWave and MySQL AI.","ko":"두 벡터 사이의 거리. COSINE, DOT, EUCLIDEAN을 고른다. MySQL HeatWave와 MySQL AI에만 있다.","since":"9.x","url":"vector-functions.html"},
 {"name":"ELT","kind":"string","forms":["ELT(N, str1, str2, str3, ...)"],"en":"Nth string of the list.","ko":"목록에서 N번째 문자열.","url":"string-functions.html"},
 {"name":"ETAG","kind":"system","forms":["ETAG(col [, col [, ...]])"],"en":"128-bit hash of the column values of a row.","ko":"행의 컬럼 값으로 만든 128비트 해시.","since":"9.x","url":"miscellaneous-functions.html"},
 {"name":"EXP","kind":"number","forms":["EXP(X)"],"en":"e raised to a power.","ko":"e의 거듭제곱.","url":"mathematical-functions.html"},

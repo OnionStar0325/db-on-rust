@@ -1239,7 +1239,9 @@ fn builtin_items(kind: DatabaseKind, prefix: &str, in_from: bool) -> Vec<Suggest
                 sort: format!("{rank}{m}{}", f.name.to_lowercase()),
                 note: match (&f.until, &f.since) {
                     (Some(v), _) => Some(format!("≤ {v}")),
-                    (None, Some(v)) => Some(format!("≥ {v}")),
+                    (None, Some(v)) if v.starts_with(|c: char| c.is_ascii_digit()) => Some(format!("≥ {v}")),
+                    // `Azure` 처럼 제품 이름이면 그대로
+                    (None, Some(v)) => Some(v.clone()),
                     _ => None,
                 },
                 keys: None,
@@ -1806,9 +1808,13 @@ pub async fn builtin_functions(axum::extract::Path(kind): axum::extract::Path<Da
 
 fn all_builtin_names() -> String {
     let kinds = [DatabaseKind::Oracle, DatabaseKind::Mssql, DatabaseKind::Mysql, DatabaseKind::Postgres, DatabaseKind::Sqlite];
-    let names: std::collections::BTreeSet<&str> =
-        kinds.into_iter().filter_map(db_core::builtins).flat_map(|s| s.functions.iter().filter(|f| !f.nocall).map(|f| f.name.as_str())).collect();
-    let functions: Vec<_> = names.into_iter().map(|name| serde_json::json!({ "name": name, "kind": "", "minor": true, "url": "" })).collect();
+    // 이름 → 그 이름이 있는 모든 DBMS 에서 괄호 없이 쓰는지
+    let mut names = BTreeMap::new();
+    for f in kinds.into_iter().filter_map(db_core::builtins).flat_map(|s| &s.functions).filter(|f| !f.nocall) {
+        *names.entry(f.name.as_str()).or_insert(true) &= f.bare;
+    }
+    let functions: Vec<_> =
+        names.into_iter().map(|(name, bare)| serde_json::json!({ "name": name, "kind": "", "bare": bare, "minor": true, "url": "" })).collect();
     serde_json::json!({ "db": "custom", "version": "", "base": "", "functions": functions }).to_string()
 }
 
