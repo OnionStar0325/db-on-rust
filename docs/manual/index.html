@@ -741,7 +741,7 @@ ORDER BY o.amount DESC;</code></pre>
       <li>줄 오른쪽의 <code>≥ 23ai</code>는 그 버전부터 쓸 수 있다는 표시입니다. 접속한 서버가 더 낮은 버전이어도 추천하며, 실행하면 서버가 오류를 냅니다. 폐기된 함수는 취소선을 긋고 맨 뒤에 둡니다.</li>
       <li><code>SYSDATE</code>, <code>CURRENT_DATE</code>, <code>@@ROWCOUNT</code>처럼 괄호 없이 쓰는 함수는 괄호 없이 넣습니다.</li>
       <li>에디터의 함수 색과 오류 검사도 같은 자료를 씁니다. 탭의 데이터 소스를 바꾸면 그 DB에 맞게 색이 바뀝니다.</li>
-      <li>SQLite의 수학 함수(<code>SQRT</code>, <code>POWER</code> 등)와 <code>MEDIAN</code>, <code>PERCENTILE</code>은 SQLite를 만들 때 켜는 선택 기능입니다. 앱에 들어 있는 SQLite에서는 꺼져 있어 실행하면 <code>no such function</code> 오류가 납니다.</li>
+      <li id="complete-sqlite-math">SQLite의 수학 함수(<code>SQRT</code>, <code>POWER</code>, <code>MOD</code> 등)와 <code>MEDIAN</code>, <code>PERCENTILE</code>, <code>PERCENTILE_CONT</code>, <code>PERCENTILE_DISC</code>를 실행할 수 있습니다. SQL은 앱에 들어 있는 SQLite가 실행하므로 다른 프로그램에서 만든 파일에서도 됩니다. <code>SQRT(-1)</code>이나 <code>MOD(7, 0)</code>처럼 계산할 수 없는 값은 <code>NULL</code>입니다. 이 함수를 쓴 뷰나 인덱스를 파일에 만들면, 함수가 꺼진 다른 SQLite 프로그램에서는 오류가 날 수 있습니다. <code>SQLITE_OFFSET</code>은 앱의 SQLite에 없습니다.</li>
     </ul></li>
   <li id="complete-signature"><b>인자 도움말</b>: 내장 함수의 <code>(</code>나 <code>,</code>를 입력하면 인자 모양이 뜨고 지금 입력할 인자를 강조합니다. <kbd>Ctrl+Shift+Space</kbd>로 다시 띄우고 <kbd>Esc</kbd>로 닫습니다. 인자 모양이 여러 개면 <kbd>↑</kbd>/<kbd>↓</kbd>로 바꿉니다. 함수 안에 함수를 쓰면 커서가 있는 안쪽 함수를 보여 주고, 문자열과 주석 안의 쉼표는 세지 않습니다. <code>CAST(… AS …)</code>, <code>EXTRACT(… FROM …)</code>처럼 단어로 나뉘는 인자도 구분합니다. <a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></li>
   <li id="complete-hover"><b>함수 설명</b>: 내장 함수 이름에 마우스를 올리면 추천 창과 같은 설명이 뜹니다. 같은 이름의 컬럼과 별칭에는 뜨지 않습니다. <a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></li>
@@ -1438,6 +1438,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <ul>
   <li>DB마다 <a href="#complete-builtin">내장 함수</a>를 공식 문서에 맞춰 새로 정리하고, 자동 완성에 인자 모양, 설명, 필요한 버전을 표시합니다. 접속한 DB에 없는 함수는 추천하거나 함수 색으로 칠하지 않습니다.</li>
   <li>함수의 괄호를 열거나 쉼표를 치면 <a href="#complete-signature">인자 도움말</a>이 뜨고, 함수에 마우스를 올리면 <a href="#complete-hover">함수 설명</a>이 뜹니다.</li>
+  <li>SQLite: <a href="#complete-sqlite-math">수학 함수와 백분위수 함수</a>(<code>SQRT</code>, <code>POWER</code>, <code>MOD</code>, <code>MEDIAN</code>, <code>PERCENTILE</code> 등)를 쓸 수 있습니다. 전에는 <code>no such function</code> 오류가 났습니다.</li>
   <li>함수의 둘째 인자부터 컬럼과 함수 대신 <code>INSERT INTO</code> 같은 문장 키워드를 추천하던 오류를 고쳤습니다.</li>
   <li><a href="#check-builtin">특별한 인자 문법</a>을 쓰는 내장 함수를 구문 오류로 표시하던 오류를 고쳤습니다.</li>
 </ul>
