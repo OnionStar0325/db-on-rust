@@ -1,4 +1,5 @@
 pub mod account;
+mod builtin_syntax;
 pub mod cache;
 pub mod complete;
 pub mod describe;
@@ -25,7 +26,7 @@ use axum::{
     Router,
 };
 use db_core::{
-    AutocompleteIndex, ConnectionProfile, DatabaseKind,
+    ConnectionProfile, DatabaseKind,
     EnvironmentLevel, EnvironmentTheme, RowCursor, RowData, RowDiff, SqlReverseGenerator, VariableBinder,
 };
 use db_drivers::{execute_first_chunk_pooled, DriverFactory, ParallelQueryExecutor, PoolConfig, QueryTarget, TxSession};
@@ -59,7 +60,6 @@ const MAX_CURSORS: usize = 64;
 #[derive(Clone)]
 pub struct AppState {
     pub factory: Arc<DriverFactory>,
-    pub autocomplete: Arc<Mutex<AutocompleteIndex>>,
     pub binder: Arc<Mutex<VariableBinder>>,
     pub formatter: Arc<SqlFormatter>,
     pub profiles: Arc<Mutex<Vec<ConnectionProfile>>>,
@@ -290,10 +290,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
     let _ = binder.add_mybatis_pattern();
     let _ = binder.add_template_pattern();
 
-    // 2. 자동완성: 키워드/함수 색인 (테이블/컬럼은 스키마 캐시에서 문맥에 맞게 제안: complete.rs)
-    let ac = AutocompleteIndex::new();
-
-    // 3. 샘플 연결 프로필 (SQLite 실제 라이브 DB 포함)
+    // 2. 샘플 연결 프로필 (SQLite 실제 라이브 DB 포함)
     let factory = Arc::new(DriverFactory::new());
 
     // 로컬 SQLite 데모 데이터베이스 초기화
@@ -366,7 +363,6 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
     let initial_groups = merge_groups(stored_groups, &profiles);
     let state = AppState {
         factory: Arc::clone(&factory),
-        autocomplete: Arc::new(Mutex::new(ac)),
         binder: Arc::new(Mutex::new(binder)),
         formatter: Arc::new(SqlFormatter::new(FormatterConfig::default())),
         profiles: Arc::new(Mutex::new(profiles)),
@@ -505,6 +501,7 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
         .route("/api/variables/extract", post(extract_variables))
         .route("/api/autocomplete", post(complete::complete))
         .route("/api/autocomplete/accept", post(complete::accept))
+        .route("/api/builtins/:kind", get(complete::builtin_functions))
         .route("/api/query/execute", post(execute_query))
         .route("/api/pool/status", post(pool_status))
         .route("/api/pool/connected", get(pool_connected))

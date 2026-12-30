@@ -741,9 +741,9 @@ Mysql: -
 Postgres: -
 Sqlite: -
 # SELECT JSON_VALUE(doc, '$.a' RETURNING NUMBER) FROM emp
-Mssql: 1:30-39 Expected: ), found: RETURNING
-Mysql: 1:30-39 Expected: ), found: RETURNING
-Postgres: 1:30-39 Expected: ), found: RETURNING
+Mssql: -
+Mysql: -
+Postgres: -
 Sqlite: 1:30-39 Expected: ), found: RETURNING
 # SELECT * FROM emp@remote
 Mssql: 1:15-25 Unknown table 'emp@remote'

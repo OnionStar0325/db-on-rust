@@ -52,7 +52,7 @@ impl AutocompleteIndex {
         Self::default()
     }
 
-    /// 기본 ANSI/Common SQL 키워드 적재
+    /// 기본 ANSI/Common SQL 키워드 적재 (내장 함수는 DBMS 마다 달라 여기 넣지 않는다: builtins.rs)
     fn load_default_keywords(&mut self) {
         let keywords = [
             "SELECT", "FROM", "WHERE", "GROUP BY", "HAVING", "ORDER BY",
@@ -70,21 +70,6 @@ impl AutocompleteIndex {
                 kind: CompletionKind::Keyword,
                 detail: Some("SQL Keyword".to_string()),
                 insert_text: None,
-            });
-        }
-
-        let funcs = [
-            "COUNT", "SUM", "AVG", "MIN", "MAX", "COALESCE", "NULLIF",
-            "LOWER", "UPPER", "TRIM", "CONCAT", "SUBSTRING", "NOW",
-            "CURRENT_TIMESTAMP", "CAST", "ROUND",
-        ];
-
-        for func in funcs {
-            self.insert(CompletionItem {
-                label: func.to_string(),
-                kind: CompletionKind::Function,
-                detail: Some("SQL Function".to_string()),
-                insert_text: Some(format!("{}($0)", func)),
             });
         }
     }

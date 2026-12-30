@@ -56,7 +56,7 @@ pub(crate) struct Parsed {
 
 pub(crate) fn parse(sql: &str, dialect: &dyn Dialect) -> Result<Parsed, ParserError> {
     let tokens = Tokenizer::new(dialect, sql).tokenize_with_location()?;
-    let mut tokens: Vec<_> = tokens.into_iter().filter(|t| !matches!(t.token, Token::Whitespace(_))).collect();
+    let mut tokens = crate::builtin_syntax::rewrite(tokens, db_core::DatabaseKind::Mssql);
     mark_go(&mut tokens);
     let (tokens, outputs, failed) = split(tokens, dialect);
     let parsed = parse_statements(dialect, tokens, outputs);

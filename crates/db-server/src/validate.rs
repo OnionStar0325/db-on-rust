@@ -22,7 +22,7 @@ use std::ops::ControlFlow;
 
 use db_core::DatabaseKind;
 
-use crate::{mssql_syntax, oracle_syntax};
+use crate::{builtin_syntax, mssql_syntax, oracle_syntax};
 
 /// 테이블명(소문자) → 컬럼명 목록(소문자)
 pub type Schema = HashMap<String, HashSet<String>>;
@@ -153,10 +153,16 @@ fn parse_and_check(sql: &str, dialect: &dyn Dialect, kind: DatabaseKind, schema:
             Parser::new(dialect).with_tokens_with_locations(tokens).parse_statements()
         })
     } else if kind == DatabaseKind::Postgres {
-        Tokenizer::new(dialect, sql).tokenize_with_location().map_err(ParserError::from).and_then(|mut tokens| {
+        Tokenizer::new(dialect, sql).tokenize_with_location().map_err(ParserError::from).and_then(|tokens| {
+            let mut tokens = builtin_syntax::rewrite(tokens, kind);
             plain_lock_strengths(&mut tokens);
             Parser::new(dialect).with_tokens_with_locations(tokens).parse_statements()
         })
+    } else if kind == DatabaseKind::Mysql {
+        Tokenizer::new(dialect, sql)
+            .tokenize_with_location()
+            .map_err(ParserError::from)
+            .and_then(|tokens| Parser::new(dialect).with_tokens_with_locations(builtin_syntax::rewrite(tokens, kind)).parse_statements())
     } else {
         Parser::parse_sql(dialect, sql)
     };
@@ -2098,16 +2104,11 @@ fn is_system_object(kind: DatabaseKind, parts: &[String]) -> bool {
 const ORACLE_SUPPLIED_PACKAGE_PREFIXES: &[&str] = &["dbms_", "utl_", "owa_", "apex_", "sdo_", "ctx_", "wpg_"];
 const ORACLE_SUPPLIED_PACKAGES: &[&str] = &["htp", "htf", "owa", "standard"];
 
-const BUILTIN_IDENTS: &[&str] = &[
-    "true", "false", "null", "current_date", "current_time", "current_timestamp", "localtime",
-    "localtimestamp", "current_user", "session_user", "sysdate", "rowid", "rownum",
-];
+/// (괄호 없이 쓰는 내장 함수는 DBMS 마다 다르므로 함수 자료에서 본다: [`db_core::is_bare_builtin`])
+const BUILTIN_IDENTS: &[&str] = &["true", "false", "null", "rowid", "rownum"];
 
 /// Oracle 계층 쿼리(CONNECT BY) 의사 컬럼
 const ORACLE_HIERARCHY_IDENTS: &[&str] = &["level", "connect_by_isleaf", "connect_by_iscycle"];
-
-/// Oracle: 한정자 없이 쓰는 값 (함수 호출에 괄호가 없다)
-const ORACLE_BUILTIN_IDENTS: &[&str] = &["systimestamp", "sessiontimezone", "dbtimezone", "uid", "ora_invoking_user", "ora_invoking_userid"];
 
 /// Oracle 의사 컬럼: 테이블 별칭을 붙여도 된다 (`e.ORA_ROWSCN`)
 const ORACLE_PSEUDO_COLUMNS: &[&str] = &["ora_rowscn", "object_value"];
@@ -2322,12 +2323,16 @@ fn check_schema(
             if kind == DatabaseKind::Mysql && ids.first().is_some_and(|id| id.quote_style.is_none() && id.value.starts_with('@')) {
                 continue;
             }
-            // SQL Server 변수 `@x`, 시스템 함수 `@@ROWCOUNT`, 괄호 없는 함수 `SYSTEM_USER`
+            // SQL Server 변수 `@x`, 시스템 함수 `@@ROWCOUNT`
             if kind == DatabaseKind::Mssql
                 && ids.len() == 1
                 && last.quote_style.is_none()
-                && (lname.starts_with('@') || matches!(lname.as_str(), "system_user" | "user"))
+                && lname.starts_with('@')
             {
+                continue;
+            }
+            // 괄호 없는 내장 함수 `SYSDATE`, `CURRENT_USER`
+            if ids.len() == 1 && last.quote_style.is_none() && db_core::is_bare_builtin(kind, &lname) {
                 continue;
             }
             if BUILTIN_IDENTS.contains(&lname.as_str())
@@ -2335,7 +2340,6 @@ fn check_schema(
                     && (ORACLE_PSEUDO_COLUMNS.contains(&lname.as_str())
                         || (ids.len() == 1
                             && (ORACLE_HIERARCHY_IDENTS.contains(&lname.as_str())
-                                || ORACLE_BUILTIN_IDENTS.contains(&lname.as_str())
                                 || (c.row_idents.contains(&span_key(last)) && in_scope(&lname))))))
             {
                 continue;
@@ -2530,6 +2534,171 @@ mod tests {
 
     fn marks(sql: &str, kind: DatabaseKind) -> Vec<String> {
         validate(sql, kind, Some(&schema())).into_iter().map(|m| format!("{}:{} {}", m.line, m.start_col, m.message)).collect()
+    }
+
+    /// 내장 함수의 특별한 인자 문법에 거짓 오류를 내지 않는다 (모양은 builtins/*.json 의 공식 문서 문법)
+    #[test]
+    fn builtin_special_syntax() {
+        use DatabaseKind::{Mssql, Mysql, Oracle, Postgres, Sqlite};
+        let cases: &[(DatabaseKind, &[&str])] = &[
+            (Oracle, &[
+                "SELECT LISTAGG(name, ',' ON OVERFLOW TRUNCATE '...' WITH COUNT) WITHIN GROUP (ORDER BY id) FROM users",
+                "SELECT LISTAGG(DISTINCT name, ',') WITHIN GROUP (ORDER BY name) OVER (PARTITION BY id) FROM users",
+                "SELECT TRIM(LEADING 'x' FROM name), TRIM(BOTH FROM name) FROM users",
+                "SELECT EXTRACT(YEAR FROM SYSDATE), CAST(name AS NUMBER DEFAULT 0 ON CONVERSION ERROR) FROM users",
+                "SELECT j.a FROM users u, JSON_TABLE(u.name, '$' COLUMNS (a NUMBER PATH '$.a' NULL ON ERROR, NESTED PATH '$.b[*]' COLUMNS (c VARCHAR2(10) PATH '$'))) j",
+                "SELECT x.a FROM users u, XMLTABLE('/r' PASSING XMLTYPE(u.name) COLUMNS a NUMBER PATH 'a') x",
+                "SELECT JSON_OBJECT('a' VALUE id, KEY 'b' VALUE name ABSENT ON NULL RETURNING CLOB) FROM users",
+                "SELECT JSON_OBJECT(*) FROM users",
+                "SELECT JSON_VALUE(name, '$.a' RETURNING NUMBER DEFAULT 0 ON ERROR) FROM users",
+                "SELECT JSON_QUERY(name, '$.a' WITH CONDITIONAL WRAPPER) FROM users",
+                "SELECT JSON_TRANSFORM(name, SET '$.a' = 1, REMOVE '$.b') FROM users",
+                "SELECT JSON_ARRAYAGG(name ORDER BY id NULL ON NULL) FROM users",
+                "SELECT MAX(name) KEEP (DENSE_RANK FIRST ORDER BY id) FROM users",
+                "SELECT FIRST_VALUE(name IGNORE NULLS) OVER (ORDER BY id), LAG(name, 1, 'x') IGNORE NULLS OVER (ORDER BY id) FROM users",
+                "SELECT DATEADD(DAY, 1, SYSDATE), DATEDIFF(MONTH, SYSDATE, SYSDATE), TIMESTAMPDIFF(HOUR, SYSDATE, SYSDATE) FROM users",
+                "SELECT TO_VECTOR(name, 3, FLOAT32), TO_VECTOR(name, 3, FLOAT32, DENSE) FROM users",
+                "SELECT VECTOR_DISTANCE(name, name, COSINE) FROM users",
+                "SELECT TIME_BUCKET(SYSDATE, INTERVAL '5' MINUTE, SYSDATE, START), TIME_BUCKET(SYSDATE, INTERVAL '1' MONTH, SYSDATE ON OVERFLOW ROUND) FROM users",
+                "SELECT FUZZY_MATCH(LEVENSHTEIN, name, 'x', EDIT_TOLERANCE 2), PHONIC_ENCODE(DOUBLE_METAPHONE, name) FROM users",
+                "SELECT XMLELEMENT(\"a\", XMLATTRIBUTES(id AS \"i\"), name), XMLFOREST(id AS \"x\", name) FROM users",
+                "SELECT XMLSERIALIZE(CONTENT XMLTYPE(name) AS CLOB INDENT SIZE = 2) FROM users",
+                "SELECT XMLAGG(XMLELEMENT(\"a\", name) ORDER BY id) FROM users",
+                "SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY id) FROM users",
+                "SELECT TREAT(name AS JSON), VALIDATE_CONVERSION(name AS NUMBER) FROM users",
+                "SELECT SYSTIMESTAMP, SESSIONTIMEZONE, DBTIMEZONE, UID, USER, CURRENT_DATE, LOCALTIMESTAMP FROM users",
+                "SELECT GROUPING SETS_X FROM (SELECT GROUPING(id) SETS_X FROM users GROUP BY ROLLUP(id))",
+                "SELECT ANY_VALUE(name), BIT_AND_AGG(id), CHECKSUM(id), SKEWNESS_POP(DISTINCT id) FROM users",
+                "SELECT NVL2(name, 'a', 'b'), DECODE(id, 1, 'x', 'y'), TRANSLATE(name USING NCHAR_CS), CHR(65 USING NCHAR_CS) FROM users",
+                "SELECT CLUSTER_ID(m USING *), PREDICTION(m USING id, name) FROM users",
+            ]),
+            (Mssql, &[
+                "SELECT STRING_AGG(name, ',') WITHIN GROUP (ORDER BY id DESC) FROM users",
+                "SELECT TRIM('x' FROM name), TRIM(LEADING 'x' FROM name) FROM users",
+                "SELECT CAST(name AS int), TRY_CAST(name AS decimal(10,2)), CONVERT(varchar(10), id, 120), TRY_CONVERT(date, name), PARSE(name AS date USING 'en-US') FROM users",
+                "SELECT JSON_OBJECT('a': id, 'b': name ABSENT ON NULL), JSON_ARRAY(id, name NULL ON NULL) FROM users",
+                "SELECT j.a FROM users u CROSS APPLY OPENJSON(u.name) WITH (a int '$.a', b nvarchar(max) AS JSON) j",
+                "SELECT s.value FROM users u CROSS APPLY STRING_SPLIT(u.name, ',') s",
+                "SELECT value FROM GENERATE_SERIES(1, 10)",
+                "SELECT IIF(id > 1, 'a', 'b'), CHOOSE(id, 'a', 'b'), GREATEST(id, 1), DATETRUNC(day, GETDATE()) FROM users",
+                "SELECT FIRST_VALUE(name) IGNORE NULLS OVER (ORDER BY id) FROM users",
+                "SELECT APPROX_PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY id) FROM users",
+                "SELECT PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY id) OVER (PARTITION BY name) FROM users",
+                "SELECT CURRENT_TIMESTAMP, CURRENT_USER, SESSION_USER, SYSTEM_USER, USER, CURRENT_DATE, @@SPID FROM users",
+                "SELECT NEXT VALUE FOR dbo.seq FROM users",
+                "SELECT VECTOR_DISTANCE('cosine', CAST(name AS vector(3)), CAST(name AS vector(3))) FROM users",
+                "SELECT id FROM users WHERE CONTAINS(name, 'x') AND FREETEXT(name, 'y') AND REGEXP_LIKE(name, 'z')",
+                "SELECT k.[KEY] FROM CONTAINSTABLE(users, name, 'x') k",
+                "SELECT c.chunk FROM users u CROSS APPLY AI_GENERATE_CHUNKS(SOURCE = u.name, CHUNK_TYPE = FIXED, CHUNK_SIZE = 10) c",
+                "SELECT AI_GENERATE_EMBEDDINGS(name USE MODEL m) FROM users",
+                "SELECT JSON_ARRAYAGG(name ORDER BY id), JSON_OBJECTAGG(name : id) FROM users",
+                "SELECT JSON_VALUE(name, '$.a' RETURNING int) FROM users",
+                "SELECT PRODUCT(DISTINCT id), CHECKSUM(*), COUNT_BIG(*) FROM users",
+            ]),
+            (Mysql, &[
+                "SELECT GROUP_CONCAT(DISTINCT name ORDER BY id DESC SEPARATOR '; ') FROM users",
+                "SELECT TRIM(LEADING 'x' FROM name), TRIM(BOTH FROM name), SUBSTRING(name FROM 2 FOR 3), POSITION('a' IN name) FROM users",
+                "SELECT CAST(id AS CHAR(10)), CONVERT(name USING utf8mb4), CONVERT(id, SIGNED), CHAR(65, 66 USING utf8mb4) FROM users",
+                "SELECT DATE_ADD(NOW(), INTERVAL 1 DAY), ADDDATE(NOW(), 3), EXTRACT(YEAR_MONTH FROM NOW()), TIMESTAMPDIFF(DAY, NOW(), NOW()) FROM users",
+                "SELECT id FROM users WHERE MATCH (name) AGAINST ('x' IN BOOLEAN MODE)",
+                "SELECT j.a FROM users u, JSON_TABLE(u.name, '$[*]' COLUMNS (n FOR ORDINALITY, a INT PATH '$.a' DEFAULT '0' ON EMPTY, NESTED PATH '$.b[*]' COLUMNS (c INT PATH '$'))) AS j",
+                "SELECT JSON_VALUE(name, '$.a' RETURNING SIGNED NULL ON EMPTY) FROM users",
+                "SELECT GET_FORMAT(DATE, 'USA'), WEIGHT_STRING(name AS CHAR(4)), INTERVAL(id, 1, 2), DEFAULT(name) FROM users",
+                "SELECT CURRENT_DATE, CURRENT_TIME, CURRENT_TIMESTAMP(3), UTC_DATE, UTC_TIME, UTC_TIMESTAMP, LOCALTIME, LOCALTIMESTAMP, CURRENT_USER FROM users",
+                "SELECT NTH_VALUE(name, 2) FROM FIRST RESPECT NULLS OVER (ORDER BY id) FROM users",
+                "SELECT COUNT(DISTINCT id, name), ANY_VALUE(name), DISTANCE(name, name, 'DOT'), ETAG(id, name) FROM users",
+                "INSERT INTO users (id, name) VALUES (1, 'a') ON DUPLICATE KEY UPDATE name = VALUES(name)",
+            ]),
+            (Postgres, &[
+                "SELECT string_agg(name, ',' ORDER BY id) FILTER (WHERE id > 1), array_agg(DISTINCT name) FROM users",
+                "SELECT trim(both 'x' from name), substring(name from 2 for 3), substring(name similar 'a' escape '#'), overlay(name placing 'x' from 2 for 1), position('a' in name) FROM users",
+                "SELECT extract(epoch FROM now()), normalize(name, NFC), name IS NFC NORMALIZED FROM users",
+                "SELECT j.a FROM users u, JSON_TABLE(u.name::jsonb, '$[*]' COLUMNS (n FOR ORDINALITY, a int PATH '$.a')) j",
+                "SELECT x.a FROM users u, XMLTABLE('/r' PASSING u.name::xml COLUMNS a int PATH 'a') x",
+                "SELECT json_object('a' VALUE id, 'b' : name ABSENT ON NULL RETURNING jsonb), json_array(id, name), json_arrayagg(name ORDER BY id) FROM users",
+                "SELECT JSON_VALUE(name::jsonb, '$.a' RETURNING int DEFAULT 0 ON ERROR), JSON_QUERY(name::jsonb, '$.a' WITH WRAPPER), JSON_EXISTS(name::jsonb, '$.a') FROM users",
+                "SELECT xmlelement(name foo, xmlattributes(id AS bar), name), xmlforest(id AS a), xmlserialize(CONTENT name::xml AS text), xmlparse(DOCUMENT name) FROM users",
+                "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY id), mode() WITHIN GROUP (ORDER BY name) FROM users",
+                "SELECT g FROM generate_series(1, 3) g",
+                "SELECT u.id, t.v, t.ord FROM users u, unnest(ARRAY[1, 2]) WITH ORDINALITY AS t(v, ord)",
+                "SELECT current_date, current_time, current_timestamp(3), localtime, localtimestamp, current_user, session_user, user, current_role, current_catalog, current_schema, system_user FROM users",
+                "SELECT COLLATION FOR (name), error_on_null(name), uuidv7(), any_value(name) FROM users",
+                "SELECT make_interval(days => 3), CAST(name AS int) FROM users",
+                "SELECT lag(name) IGNORE NULLS OVER (ORDER BY id) FROM users",
+            ]),
+            (Sqlite, &[
+                "SELECT group_concat(name, ',' ORDER BY id), string_agg(name, ','), iif(id > 1, 'a', 'b') FROM users",
+                "SELECT e.value, e.key FROM users u, json_each(u.name) e",
+                "SELECT value FROM json_each('[1,2]')",
+                "SELECT CURRENT_DATE, CURRENT_TIME, CURRENT_TIMESTAMP, CAST(id AS TEXT) FROM users",
+                "SELECT count(*) FILTER (WHERE id > 1), row_number() OVER (ORDER BY id), strftime('%Y', 'now') FROM users",
+            ]),
+        ];
+        let mut wrong = Vec::new();
+        for (kind, sqls) in cases {
+            for sql in *sqls {
+                for m in marks(sql, *kind) {
+                    wrong.push(format!("{kind:?}: {sql}\n    {m}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// 문법이 틀렸거나 컬럼이 없으면 특별한 인자 안에서도 계속 알린다
+    #[test]
+    fn builtin_special_syntax_still_checks() {
+        use DatabaseKind::{Mssql, Mysql, Oracle, Postgres};
+        for (kind, sql, want) in [
+            (Mssql, "SELECT PARSE(nope AS date USING 'en-US') FROM users", "Unknown column 'nope'"),
+            (Mssql, "SELECT JSON_VALUE(nope, '$.a' RETURNING int) FROM users", "Unknown column 'nope'"),
+            (Mysql, "SELECT JSON_VALUE(name, '$.a' DEFAULT nope ON EMPTY) FROM users", "Unknown column 'nope'"),
+            (Mysql, "SELECT CHAR(nope USING utf8mb4) FROM users", "Unknown column 'nope'"),
+            (Postgres, "SELECT xmlelement(name foo, nope) FROM users", "Unknown column 'nope'"),
+            (Postgres, "SELECT make_interval(days => nope) FROM users", "Unknown column 'nope'"),
+            (Postgres, "SELECT normalize(nope, NFC) FROM users", "Unknown column 'nope'"),
+            (Oracle, "SELECT DATEADD(DAY, nope, SYSDATE) FROM users", "Unknown column 'nope'"),
+            (Oracle, "SELECT DATEADD(DAYS, 1, SYSDATE) FROM users", "Unknown column 'DAYS'"),
+        ] {
+            assert!(marks(sql, kind).iter().any(|m| m.ends_with(want)), "{sql}: {:?}", marks(sql, kind));
+        }
+        for (kind, sql) in [
+            (Mssql, "SELECT PARSE(name date) FROM users"),
+            (Mysql, "SELECT CHAR(65 USING) FROM users"),
+            (Postgres, "SELECT xmlelement(name foo bar) FROM users"),
+            (Oracle, "SELECT TIME_BUCKET() + FUZZY_MATCH( FROM users"),
+        ] {
+            assert!(!marks(sql, kind).is_empty(), "{sql}");
+        }
+    }
+
+    /// 단위나 키워드를 받는다고 적은 함수는 모두 함수 자료에 있다
+    #[test]
+    fn datepart_functions_exist_in_the_data() {
+        for (kind, table) in [(DatabaseKind::Mssql, MSSQL_DATEPARTS), (DatabaseKind::Mysql, MYSQL_DATEPARTS)] {
+            for f in table.iter().flat_map(|(_, names)| names.iter()) {
+                assert!(db_core::builtins(kind).unwrap().get(f).is_some(), "{kind:?} {f}");
+            }
+        }
+        for f in crate::oracle_syntax::keyword_arg_functions() {
+            assert!(db_core::builtins(DatabaseKind::Oracle).unwrap().get(f).is_some(), "{f}");
+        }
+    }
+
+    /// 괄호 없이 쓰는 함수는 그 DBMS 에서만 받아들인다
+    #[test]
+    fn bare_builtins_per_database() {
+        use DatabaseKind::{Mssql, Mysql, Oracle, Postgres, Sqlite};
+        for (kind, ok, bad) in [
+            (Oracle, "sysdate", "utc_date"),
+            (Mssql, "system_user", "sysdate"),
+            (Mysql, "utc_timestamp", "sysdate"),
+            (Postgres, "current_role", "sysdate"),
+            (Sqlite, "current_time", "sysdate"),
+        ] {
+            assert!(marks(&format!("SELECT {ok} FROM users"), kind).is_empty(), "{kind:?} {ok}");
+            assert_eq!(marks(&format!("SELECT {bad} FROM users"), kind), [format!("1:8 Unknown column '{bad}'")], "{kind:?}");
+        }
     }
 
     #[test]
@@ -3388,7 +3557,10 @@ GO
 
     #[test]
     fn dateparts_of_other_databases_are_unchanged() {
-        for kind in [DatabaseKind::Oracle, DatabaseKind::Mysql, DatabaseKind::Postgres, DatabaseKind::Sqlite] {
+        // Oracle 26ai 의 DATEDIFF 는 단위를 받는다
+        assert_eq!(marked(DatabaseKind::Oracle, "SELECT DATEDIFF(day, at) FROM ev"), Vec::<String>::new());
+        assert_eq!(marked(DatabaseKind::Oracle, "SELECT DATEDIFF(foo, at) FROM ev"), vec!["Unknown column 'foo'"]);
+        for kind in [DatabaseKind::Mysql, DatabaseKind::Postgres, DatabaseKind::Sqlite] {
             assert_eq!(marked(kind, "SELECT DATEDIFF(day, at) FROM ev"), vec!["Unknown column 'day'"], "{kind:?}");
             assert_eq!(marked(kind, "SELECT DATEDIFF(day, at) FROM cal"), Vec::<String>::new(), "{kind:?}");
         }
@@ -3621,6 +3793,10 @@ GO
     fn mysql_units_leave_other_databases_unchanged() {
         for kind in [DatabaseKind::Oracle, DatabaseKind::Mssql, DatabaseKind::Postgres, DatabaseKind::Sqlite] {
             for (f, unit) in [("TIMESTAMPDIFF", "day"), ("TIMESTAMPADD", "day"), ("GET_FORMAT", "date")] {
+                // Oracle 26ai 에도 TIMESTAMPDIFF 가 있다
+                if (kind, f) == (DatabaseKind::Oracle, "TIMESTAMPDIFF") {
+                    continue;
+                }
                 let sql = format!("SELECT {f}({unit}, at) FROM ev");
                 assert_eq!(marked(kind, &sql), vec![format!("Unknown column '{unit}'")], "{kind:?}");
             }

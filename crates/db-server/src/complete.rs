@@ -10,7 +10,7 @@
 //!    공용(또는 접속 사용자의) 시노님이 있으면 스키마를 생략한다.
 
 use axum::extract::{Json, State};
-use db_core::{CompletionItem, CompletionKind, DatabaseKind};
+use db_core::{CompletionKind, DatabaseKind};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -45,6 +45,12 @@ pub struct Suggestion {
     /// 컬럼의 키 정보 (목록의 PK·인덱스 아이콘과 그 위에 마우스를 올렸을 때의 상세)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keys: Option<KeyInfo>,
+    /// 내장 함수 (화면이 함수 자료에서 설명을 찾아 보여 준다)
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub builtin: bool,
+    /// 폐기된 내장 함수
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub deprecated: bool,
 }
 
 /// 컬럼이 기본 키인지, 그리고 이 컬럼이 들어 있는 인덱스들
@@ -898,6 +904,8 @@ fn keyword_suggestions(words: &[&'static str], prefix: &str, seen: &HashSet<&'st
                 sort: format!("{rank}{m}{idx:03}"),
                 note: None,
                 keys: None,
+                builtin: false,
+                deprecated: false,
             })
         })
         .collect()
@@ -996,7 +1004,6 @@ pub struct Context<'a> {
     pub schemas: &'a BTreeMap<String, SchemaEntry>,
     /// 접속 사용자 스키마 등 "기본" 스키마 (이 스키마의 테이블은 스키마 접두사 없이 삽입)
     pub default_schema: Option<String>,
-    pub keywords: Vec<CompletionItem>,
     /// 같은 이름의 시노님으로 스키마 없이 부를 수 있는 오브젝트 (대문자 `OWNER`, `NAME`)
     unqualified: HashSet<(String, String)>,
     /// 자동 완성 선택 가중치 ([`cache::usage_key`] → 가중치)
@@ -1010,13 +1017,11 @@ impl<'a> Context<'a> {
         kind: DatabaseKind,
         schemas: &'a BTreeMap<String, SchemaEntry>,
         default_schema: Option<String>,
-        keywords: Vec<CompletionItem>,
     ) -> Self {
         let mut ctx = Context {
             kind,
             schemas,
             default_schema,
-            keywords,
             unqualified: HashSet::new(),
             weights: HashMap::new(),
             missing_details: Default::default(),
@@ -1097,6 +1102,8 @@ impl<'a> Context<'a> {
             sort: format!("{rank}{}", t.name.to_lowercase()),
             note: None,
             keys: None,
+            builtin: false,
+            deprecated: false,
         }
     }
 
@@ -1130,6 +1137,8 @@ impl<'a> Context<'a> {
             sort: format!("{rank}{}", r.name.to_lowercase()),
             note: None,
             keys: None,
+            builtin: false,
+            deprecated: false,
         }
     }
 
@@ -1142,6 +1151,8 @@ impl<'a> Context<'a> {
             sort: format!("{rank}{}", s.name.to_lowercase()),
             note: None,
             keys: None,
+            builtin: false,
+            deprecated: false,
         }
     }
 
@@ -1178,11 +1189,65 @@ impl<'a> Context<'a> {
                     sort: format!("{rank}{m}{}", s.name.to_lowercase()),
                     note: None,
                     keys: None,
+                    builtin: false,
+                    deprecated: false,
                 });
             }
         }
         out
     }
+}
+
+/// 내장 함수 제안. `in_from` 이면 테이블 함수만.
+/// 글자를 치기 전에는 자주 쓰는 것만 낸다 (수백 개가 목록을 채우지 않게).
+/// 관리용 함수와 폐기된 함수는 키워드보다 뒤로 보낸다
+fn builtin_items(kind: DatabaseKind, prefix: &str, in_from: bool) -> Vec<Suggestion> {
+    // `@@ROWCOUNT`: `@` 는 입력 중인 단어에 들어가지 않으므로 떼고 견준다
+    let matches = |name: &str| matches_prefix(name.trim_start_matches('@'), prefix);
+    let Some(set) = db_core::builtins(kind) else {
+        // 접속이 없으면 어느 DBMS 인지 모른다: 어디서나 쓰는 함수만
+        return db_core::COMMON_FUNCTIONS
+            .iter()
+            .filter(|_| !in_from)
+            .filter_map(|name| {
+                let m = matches(name)?;
+                Some(Suggestion {
+                    label: name.to_string(),
+                    kind: CompletionKind::Function,
+                    detail: None,
+                    insert_text: Some(if *name == "CURRENT_TIMESTAMP" { name.to_string() } else { format!("{name}($0)") }),
+                    sort: format!("3{m}{}", name.to_lowercase()),
+                    note: None,
+                    keys: None,
+                    builtin: true,
+                    deprecated: false,
+                })
+            })
+            .collect();
+    };
+    set.functions
+        .iter()
+        .filter(|f| if in_from { f.table } else { !prefix.is_empty() || db_core::COMMON_FUNCTIONS.contains(&f.name.as_str()) })
+        .filter_map(|f| {
+            let m = matches(&f.name)?;
+            let rank = if f.deprecated { 5 } else if f.minor { 4 } else { 3 };
+            Some(Suggestion {
+                label: f.name.clone(),
+                kind: CompletionKind::Function,
+                detail: f.forms.first().cloned(),
+                insert_text: Some(f.snippet()),
+                sort: format!("{rank}{m}{}", f.name.to_lowercase()),
+                note: match (&f.until, &f.since) {
+                    (Some(v), _) => Some(format!("≤ {v}")),
+                    (None, Some(v)) => Some(format!("≥ {v}")),
+                    _ => None,
+                },
+                keys: None,
+                builtin: true,
+                deprecated: f.deprecated,
+            })
+        })
+        .collect()
 }
 
 pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Suggestion> {
@@ -1341,6 +1406,8 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
         sort: format!("{rank}{m}{}", name.to_lowercase()),
         note: None,
         keys: None,
+        builtin: false,
+        deprecated: false,
     };
     let mut out: Vec<Suggestion> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -1371,6 +1438,8 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                             sort: format!("{}{}{}", rank, m, c.name.to_lowercase()),
                             note: key_note(t, c),
                             keys: key_info(t, c),
+                            builtin: false,
+                            deprecated: false,
                         },
                         out,
                     );
@@ -1440,6 +1509,8 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                             sort: format!("0{m}{rank}"),
                             note: None,
                             keys: None,
+                            builtin: false,
+                            deprecated: false,
                         },
                         &mut out,
                     );
@@ -1464,6 +1535,8 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                             sort: format!("0{rank}{}", m.to_lowercase()),
                             note: None,
                             keys: None,
+                            builtin: false,
+                            deprecated: false,
                         },
                         &mut out,
                     );
@@ -1501,6 +1574,8 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                         sort: format!("0{m}{}", c.name.to_lowercase()),
                         note: None,
                         keys: None,
+                        builtin: false,
+                        deprecated: false,
                     },
                     &mut out,
                 );
@@ -1519,10 +1594,18 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                             sort: format!("1{m}{}", schema.to_lowercase()),
                             note: None,
                             keys: None,
+                            builtin: false,
+                            deprecated: false,
                         },
                         &mut out,
                     );
                 }
+            }
+        }
+        // 테이블 함수: 글자를 친 뒤에만, 테이블과 스키마 다음에
+        if !cur.prefix.is_empty() && matches!(info.clause, Clause::From | Clause::Join) {
+            for s in builtin_items(ctx.kind, &cur.prefix, true) {
+                push(s, &mut out);
             }
         }
     } else if !info.expects_value && !matches!(info.clause, Clause::Start | Clause::Other) {
@@ -1572,6 +1655,8 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                                 sort: format!("1{m}{}", a.to_lowercase()),
                                 note: None,
                                 keys: None,
+                                builtin: false,
+                                deprecated: false,
                             },
                             &mut out,
                         );
@@ -1608,23 +1693,10 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
             }
         }
 
-        // 기본 함수 (문장 맨 앞 제외)
+        // 내장 함수 (문장 맨 앞 제외)
         if clause != Clause::Start {
-            for k in ctx.keywords.iter().filter(|k| k.kind == CompletionKind::Function) {
-                if let Some(m) = matches_prefix(&k.label, &cur.prefix) {
-                    push(
-                        Suggestion {
-                            label: k.label.clone(),
-                            kind: k.kind,
-                            detail: k.detail.clone(),
-                            insert_text: k.insert_text.clone(),
-                            sort: format!("3{m}{}", k.label.to_lowercase()),
-                            note: None,
-                            keys: None,
-                        },
-                        &mut out,
-                    );
-                }
+            for s in builtin_items(ctx.kind, &cur.prefix, false) {
+                push(s, &mut out);
             }
         }
         // 그 자리에 맞는 키워드
@@ -1690,30 +1762,27 @@ pub async fn accept(State(state): State<AppState>, Json(req): Json<AcceptRequest
 pub async fn complete(State(state): State<AppState>, Json(req): Json<CompleteRequest>) -> Json<Vec<Suggestion>> {
     let limit = req.limit.unwrap_or(300).clamp(1, 2000);
 
-    // 정적 키워드/함수 (접두사 필터는 build 에서)
-    let keywords = state.autocomplete.lock().unwrap().search("", 1000);
-
     let Some(url) = req.connection_url.as_deref() else {
         let empty = BTreeMap::new();
-        let ctx = Context::new(req.kind, &empty, None, keywords);
+        let ctx = Context::new(req.kind, &empty, None);
         return Json(build(&ctx, &req.sql, req.offset, limit));
     };
 
-    // 캐시가 비어 있으면 백그라운드 적재를 시작하고, 이번에는 키워드만 돌려준다
+    // 캐시가 비어 있으면 백그라운드 적재를 시작하고, 이번에는 키워드와 내장 함수만 돌려준다
     let default_schema = if req.kind == DatabaseKind::Oracle {
         db_drivers::oracle::parse_oracle_url(url).ok().map(|t| t.user.to_uppercase())
     } else {
         None
     };
     let weights = cache::usage_weights(&state, url);
-    let run = |keywords: Vec<CompletionItem>, weights: HashMap<String, f64>| {
+    let run = |weights: HashMap<String, f64>| {
         cache::with_schemas(&state, req.kind, url, |schemas| {
-            let ctx = Context::new(req.kind, schemas, default_schema.clone(), keywords).with_weights(weights);
+            let ctx = Context::new(req.kind, schemas, default_schema.clone()).with_weights(weights);
             let out = build(&ctx, &req.sql, req.offset, limit);
             (out, ctx.missing_details.take())
         })
     };
-    let (suggestions, missing) = run(keywords.clone(), weights.clone());
+    let (suggestions, missing) = run(weights.clone());
     // 제안한 컬럼의 테이블 중 인덱스 정보가 없는 것: DB 에서 읽기 시작하고 잠깐 기다린다.
     // 늦으면 이번 목록은 인덱스 없이 보내고, 읽기는 계속해 다음 입력의 목록에 반영한다
     let started: Vec<_> = missing.into_iter().take(DETAILS_PER_REQUEST).filter_map(|(schema, name)| start_details(&state, req.kind, url, schema, name)).collect();
@@ -1721,7 +1790,26 @@ pub async fn complete(State(state): State<AppState>, Json(req): Json<CompleteReq
         return Json(suggestions);
     }
     let _ = tokio::time::timeout(DETAILS_WAIT, futures::future::join_all(started)).await;
-    Json(run(keywords, weights).0)
+    Json(run(weights).0)
+}
+
+/// 그 DBMS 의 내장 함수 자료 (글자 색, 설명, 인자 도움말, 사용자 함수 구별에 쓴다).
+/// 접속이 없으면(custom) 모든 DBMS 의 이름만
+pub async fn builtin_functions(axum::extract::Path(kind): axum::extract::Path<DatabaseKind>) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let body = match db_core::builtins_json(kind) {
+        Some(json) => std::borrow::Cow::Borrowed(json),
+        None => std::borrow::Cow::Owned(all_builtin_names()),
+    };
+    ([(axum::http::header::CONTENT_TYPE, "application/json; charset=utf-8")], body).into_response()
+}
+
+fn all_builtin_names() -> String {
+    let kinds = [DatabaseKind::Oracle, DatabaseKind::Mssql, DatabaseKind::Mysql, DatabaseKind::Postgres, DatabaseKind::Sqlite];
+    let names: std::collections::BTreeSet<&str> =
+        kinds.into_iter().filter_map(db_core::builtins).flat_map(|s| s.functions.iter().filter(|f| !f.nocall).map(|f| f.name.as_str())).collect();
+    let functions: Vec<_> = names.into_iter().map(|name| serde_json::json!({ "name": name, "kind": "", "minor": true, "url": "" })).collect();
+    serde_json::json!({ "db": "custom", "version": "", "base": "", "functions": functions }).to_string()
 }
 
 /// 자동 완성 한 번에 인덱스 정보를 읽기 시작하는 테이블 수
@@ -1853,7 +1941,7 @@ mod tests {
     #[test]
     fn chosen_items_rise_within_their_rank_group() {
         let schemas = schemas();
-        let base = || Context::new(DatabaseKind::Oracle, &schemas, Some("TEST".into()), kw());
+        let base = || Context::new(DatabaseKind::Oracle, &schemas, Some("TEST".into()));
         let sql = "SELECT * FROM sample";
         let off = sql.chars().count();
         assert_eq!(labels(&build(&base(), sql, off, 100)), vec!["SAMPLE_DEPT", "SAMPLE_EMP"]);
@@ -1885,20 +1973,11 @@ mod tests {
         assert!(!labels(&run("SELECT * FROM seq|")).contains(&"SEQ_EMP_ID"));
     }
 
-    fn kw() -> Vec<CompletionItem> {
-        let mut v: Vec<CompletionItem> = ["SELECT", "FROM", "WHERE"]
-            .iter()
-            .map(|k| CompletionItem { label: k.to_string(), kind: CompletionKind::Keyword, detail: None, insert_text: None })
-            .collect();
-        v.push(CompletionItem { label: "COUNT".into(), kind: CompletionKind::Function, detail: None, insert_text: Some("COUNT($0)".into()) });
-        v
-    }
-
     fn run(sql_with_cursor: &str) -> Vec<Suggestion> {
         let offset = sql_with_cursor.find('|').expect("cursor marker");
         let sql = sql_with_cursor.replacen('|', "", 1);
         let schemas = schemas();
-        let ctx = Context::new(DatabaseKind::Oracle, &schemas, Some("TEST".into()), kw());
+        let ctx = Context::new(DatabaseKind::Oracle, &schemas, Some("TEST".into()));
         build(&ctx, &sql, sql[..offset].chars().count(), 100)
     }
 
@@ -2104,7 +2183,7 @@ mod tests {
     #[test]
     fn missing_index_details_are_reported_once_per_table() {
         let s = schemas();
-        let ctx = Context::new(DatabaseKind::Oracle, &s, Some("TEST".into()), vec![]);
+        let ctx = Context::new(DatabaseKind::Oracle, &s, Some("TEST".into()));
         let sql = "SELECT e.emp_id, d. FROM sample_emp e JOIN sample_dept d ON d.dept_id = e.dept_id";
         build(&ctx, sql, sql.find("d. ").unwrap() + 2, 100);
         assert_eq!(ctx.missing_details.take(), vec![("TEST".to_string(), "SAMPLE_DEPT".to_string())]);
@@ -2283,5 +2362,80 @@ mod tests {
         // 스키마 한정자 뒤
         let r = run("BEGIN hr.|");
         assert_eq!(r.iter().find(|s| s.label == "HR_ONLY").unwrap().insert_text.as_deref(), Some("HR_ONLY(${1:P_X})"));
+    }
+
+    fn run_kind(kind: DatabaseKind, sql_with_cursor: &str) -> Vec<Suggestion> {
+        let offset = sql_with_cursor.find('|').expect("cursor marker");
+        let sql = sql_with_cursor.replacen('|', "", 1);
+        let schemas = schemas();
+        build(&Context::new(kind, &schemas, Some("TEST".into())), &sql, sql[..offset].chars().count(), 300)
+    }
+
+    #[test]
+    fn builtin_functions_follow_the_database() {
+        use DatabaseKind::{Custom, Mssql, Mysql, Oracle, Postgres, Sqlite};
+        let find = |kind, sql: &str, name: &str| run_kind(kind, sql).into_iter().find(|s| s.builtin && s.label == name);
+        for (kind, prefix, name, insert) in [
+            (Oracle, "nv", "NVL", "NVL($0)"),
+            (Oracle, "sysd", "SYSDATE", "SYSDATE"),
+            (Mssql, "getd", "GETDATE", "GETDATE()"),
+            (Mssql, "rowc", "@@ROWCOUNT", "@@ROWCOUNT"),
+            (Mysql, "date_f", "DATE_FORMAT", "DATE_FORMAT($0)"),
+            (Postgres, "string_a", "STRING_AGG", "STRING_AGG($0)"),
+            (Postgres, "current_d", "CURRENT_DATE", "CURRENT_DATE"),
+            (Sqlite, "strf", "STRFTIME", "STRFTIME($0)"),
+        ] {
+            let s = find(kind, &format!("SELECT {prefix}| FROM x"), name).unwrap_or_else(|| panic!("{kind:?} {name}"));
+            assert_eq!(s.insert_text.as_deref(), Some(insert));
+            assert!(s.detail.is_some_and(|d| d.to_uppercase().contains(name)), "{name}");
+        }
+        // 다른 DBMS 의 함수는 내지 않는다
+        for (kind, prefix, name) in [(Oracle, "now", "NOW"), (Oracle, "substri", "SUBSTRING"), (Mssql, "now", "NOW"), (Sqlite, "now", "NOW"), (Postgres, "getd", "GETDATE")] {
+            assert!(find(kind, &format!("SELECT {prefix}| FROM x"), name).is_none(), "{kind:?} {name}");
+        }
+        // 접속이 없으면 어디서나 쓰는 함수만
+        assert!(find(Custom, "SELECT cou| FROM x", "COUNT").is_some());
+        assert!(find(Custom, "SELECT nv| FROM x", "NVL").is_none());
+    }
+
+    #[test]
+    fn builtin_functions_stay_below_columns_and_tables() {
+        // 컬럼 → 테이블 → 함수
+        let r = run("SELECT emp| FROM sample_emp");
+        let at = |f: &dyn Fn(&Suggestion) -> bool| r.iter().position(f);
+        let (column, table, function) = (at(&|s| s.kind == CompletionKind::Column), at(&|s| s.kind == CompletionKind::Table), at(&|s| s.builtin));
+        assert!(column.is_some() && column < table && table < function, "{column:?} {table:?} {function:?}");
+        // 글자를 치기 전에는 자주 쓰는 것만
+        let r = run("SELECT | FROM sample_emp");
+        assert!(r.iter().any(|s| s.label == "COUNT") && !r.iter().any(|s| s.label == "ACOS"));
+        // 폐기된 함수는 표시하고 키워드보다도 뒤로
+        let r = run("SELECT ex| FROM sample_emp");
+        let old = r.iter().position(|s| s.label == "EXTRACTVALUE").unwrap();
+        assert!(r[old].deprecated && r.iter().position(|s| s.label == "EXTRACT").unwrap() < old);
+        // 필요한 버전
+        assert_eq!(run("SELECT vector_dist| FROM sample_emp")[0].note.as_deref(), Some("≥ 23ai"));
+    }
+
+    #[test]
+    fn table_functions_in_from() {
+        let find = |kind, sql: &str, name: &str| run_kind(kind, sql).iter().any(|s| s.label == name);
+        assert!(find(DatabaseKind::Oracle, "SELECT * FROM json_t|", "JSON_TABLE"));
+        assert!(find(DatabaseKind::Mssql, "SELECT * FROM a CROSS APPLY string_s|", "STRING_SPLIT") || find(DatabaseKind::Mssql, "SELECT * FROM string_s|", "STRING_SPLIT"));
+        assert!(find(DatabaseKind::Postgres, "SELECT * FROM generate_s|", "GENERATE_SERIES"));
+        assert!(find(DatabaseKind::Sqlite, "SELECT * FROM t, json_e|", "JSON_EACH"));
+        // 값을 돌려주는 함수와, 글자를 치기 전
+        assert!(!find(DatabaseKind::Oracle, "SELECT * FROM nv|", "NVL"));
+        assert!(run_kind(DatabaseKind::Oracle, "SELECT * FROM |").iter().all(|s| !s.builtin));
+        // UPDATE / INSERT 의 대상에는 테이블만
+        assert!(run_kind(DatabaseKind::Oracle, "INSERT INTO json|").iter().all(|s| !s.builtin));
+    }
+
+    #[test]
+    fn names_for_unknown_database_cover_every_list() {
+        let v: serde_json::Value = serde_json::from_str(&all_builtin_names()).unwrap();
+        let names: HashSet<&str> = v["functions"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap()).collect();
+        for n in ["NVL", "GETDATE", "GROUP_CONCAT", "GENERATE_SERIES", "JSON_EXTRACT"] {
+            assert!(names.contains(n), "{n}");
+        }
     }
 }

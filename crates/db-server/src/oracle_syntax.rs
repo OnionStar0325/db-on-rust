@@ -575,16 +575,29 @@ pub fn rewrite(tokens: Vec<TokenWithSpan>) -> Rewritten {
     Rewritten { tokens: out, versioned, words }
 }
 
+/// 날짜 함수의 단위 (문서의 time_unit)
+const TIME_UNITS: &[&str] =
+    &["YEAR", "MONTH", "DAY", "WEEK", "QUARTER", "HOUR", "MINUTE", "SECOND", "MILLISECOND", "MICROSECOND", "NANOSECOND"];
+
 /// 컬럼이 아니라 키워드인 인수: (함수, 몇째 인수, 받는 이름). 23ai 이후의 함수들.
 /// 편집기의 `ORACLE_KEYWORD_ARGS`(frontend/src/utils/sqlDateparts.ts)와 같게 유지한다
 const KEYWORD_ARGS: &[(&str, usize, &[&str])] = &[
     ("VECTOR_DISTANCE", 2, &["COSINE", "DOT", "EUCLIDEAN", "L2", "EUCLIDEAN_SQUARED", "L2_SQUARED", "HAMMING", "MANHATTAN", "L1", "JACCARD"]),
     ("TO_VECTOR", 2, &["FLOAT32", "FLOAT64", "INT8", "BINARY"]),
+    ("TO_VECTOR", 3, &["DENSE", "SPARSE"]),
     ("TIME_BUCKET", 3, &["START", "END"]),
     ("FUZZY_MATCH", 0, &["LEVENSHTEIN", "DAMERAU_LEVENSHTEIN", "JARO_WINKLER", "BIGRAM", "TRIGRAM", "WHOLE_WORD_MATCH", "LONGEST_COMMON_SUBSTRING"]),
     ("FUZZY_MATCH", 3, &["UNSCALED", "RELATE_TO_SHORTER", "EDIT_TOLERANCE"]),
     ("PHONIC_ENCODE", 0, &["DOUBLE_METAPHONE", "DOUBLE_METAPHONE_ALT"]),
+    ("DATEADD", 0, TIME_UNITS),
+    ("DATEDIFF", 0, TIME_UNITS),
+    ("TIMESTAMPDIFF", 0, TIME_UNITS),
 ];
+
+#[cfg(test)]
+pub(crate) fn keyword_arg_functions() -> impl Iterator<Item = &'static str> {
+    KEYWORD_ARGS.iter().map(|(f, ..)| *f)
+}
 
 /// 다음 절을 시작하거나 끝내는 단어: 그 앞의 예약어 모양 단어는 이름이다 (`FROM emp limit WHERE`)
 const AFTER_NAME: &[&str] = &[
@@ -1115,8 +1128,21 @@ impl<'s, 'a> Edits<'s, 'a> {
                 }
             }
             "LIMIT" | "OFFSET" | "TOP" | "FORMAT" | "WINDOW" | "SETTINGS" | "SEMI" | "ANTI" | "SORT" | "GLOBAL" | "STRUCT" | "TRIM" => self.soft_name(i),
-            "VECTOR_DISTANCE" | "TO_VECTOR" | "TIME_BUCKET" | "FUZZY_MATCH" | "PHONIC_ENCODE" => {
+            "VECTOR_DISTANCE" | "TO_VECTOR" | "TIME_BUCKET" | "FUZZY_MATCH" | "PHONIC_ENCODE" | "DATEADD" | "DATEDIFF" | "TIMESTAMPDIFF" if !s.after_dot(i) => {
                 let Some(c) = s.closed(i + 1) else { return };
+                // `TIME_BUCKET(d, i, o ON OVERFLOW ROUND)`, `TIME_BUCKET(d, i, o LAST DAY OF MONTH)`
+                if w == "TIME_BUCKET" && c > i + 6 {
+                    if s.seq(c - 3, &["ON", "OVERFLOW"]) && s.one_of(c - 1, &["ROUND", "ERROR"]) {
+                        self.drop(c - 3, c);
+                    } else if s.seq(c - 4, &["LAST", "DAY", "OF", "MONTH"]) {
+                        self.drop(c - 4, c);
+                    }
+                }
+                // `FUZZY_MATCH(..., EDIT_TOLERANCE 2)`
+                if w == "FUZZY_MATCH" && c > i + 3 && s.is(c - 2, "EDIT_TOLERANCE") && s.number(c - 1) {
+                    self.literal(c - 2);
+                    self.drop(c - 1, c);
+                }
                 let args = items(s, i + 1, c);
                 for (_, n, names) in KEYWORD_ARGS.iter().filter(|(f, ..)| *f == w) {
                     if let Some(&(a, _)) = args.get(*n).filter(|(a, b)| b - a == 1 && s.one_of(*a, names)) {

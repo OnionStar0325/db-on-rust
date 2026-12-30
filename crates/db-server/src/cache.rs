@@ -1614,7 +1614,6 @@ mod tests {
         let store = crate::store::Store::new(dir.to_path_buf(), Arc::new(crate::store::MemorySecretStore::default()));
         AppState {
             factory: Arc::new(db_drivers::DriverFactory::new()),
-            autocomplete: Arc::new(Mutex::new(db_core::AutocompleteIndex::new())),
             binder: Arc::new(Mutex::new(db_core::VariableBinder::new())),
             formatter: Arc::new(db_formatter::SqlFormatter::new(db_formatter::FormatterConfig::default())),
             profiles: Arc::new(Mutex::new(profiles)),
