@@ -49,9 +49,11 @@ const splitForm = (label: string): ParsedForm => {
   const open = label.indexOf('(');
   if (open < 0) return none;
   const params: FormParam[] = [];
-  // 괄호 깊이와, `[` 마다 그 안에서 시작한 첫 인자 번호
+  // 괄호 깊이와, `[` 마다 그 안에서 시작한 첫 인자 번호 (inParam: 앞 인자 바로 뒤에서 열렸다)
   let depth = 1;
-  const brackets: number[] = [];
+  const brackets: { first: number; inParam: boolean }[] = [];
+  // `[, 'delimiter'] [ON OVERFLOW …]`: 인자를 담은 `[ ]` 가 닫히면 그 인자는 거기까지
+  let closed = false;
   let repeat: [number, number] | null = null;
   let optionalUntil: ParsedForm['optionalUntil'] = null;
   let word = '';
@@ -65,8 +67,10 @@ const splitForm = (label: string): ParsedForm => {
     }
     from = -1;
     word = '';
+    closed = false;
   };
   const extend = (a: number, b: number) => {
+    if (closed) return;
     if (from < 0) from = a;
     to = b;
   };
@@ -92,14 +96,14 @@ const splitForm = (label: string): ParsedForm => {
       // `anyarray[]` 는 배열 형의 이름
       if (label[i + 1] === ']') extend(i, ++i + 1);
       // 안에서 첫 인자가 쉼표 뒤에 오는지는 닫을 때 안다
-      else brackets.push(params.length + (from >= 0 ? 1 : 0));
+      else brackets.push({ first: params.length + (from >= 0 ? 1 : 0), inParam: from >= 0 });
     } else if (c === ']') {
-      const first = brackets.pop() ?? 0;
+      const { first, inParam } = brackets.pop() ?? { first: 0, inParam: false };
       if (/^\s*\.\.\./.test(label.slice(i + 1))) {
         const last = params.length - (from >= 0 ? 0 : 1);
         if (last >= first) repeat = [first, last];
         i = label.indexOf('...', i) + 2;
-      }
+      } else if (inParam && from >= 0 && params.length >= first) closed = true;
     } else if (/[A-Za-z_@$]/.test(c)) {
       let e = i + 1;
       while (e < label.length && /[\w$@.]/.test(label[e]) && !label.startsWith('...', e)) e++;

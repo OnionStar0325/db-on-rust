@@ -29,14 +29,14 @@ export interface HelpContext {
   t: () => TFunction;
 }
 
-const markdown = (ctx: HelpContext, set: BuiltinSet, f: Builtin, withForms: boolean) => ({ value: builtinMarkdown(set, f, ctx.lang(), ctx.t(), withForms) });
+const markdown = (ctx: HelpContext, set: BuiltinSet, f: Builtin, show: 'all' | 'rest' | 'none') => ({ value: builtinMarkdown(set, f, ctx.lang(), ctx.t(), show) });
 
 /** 자동 완성에서 가리킨 내장 함수의 설명 (목록을 만들 때가 아니라 그 항목을 가리켰을 때 만든다) */
 export const resolveBuiltin = async (ctx: HelpContext, item: any) => {
   if (!item.builtinName || item.documentation) return item;
   const set = await loadBuiltins(item.builtinKind as DatabaseKind);
   const f = set?.byName.get(item.builtinName);
-  if (set && f && set.kind !== 'custom') item.documentation = markdown(ctx, set, f, false);
+  if (set && f && set.kind !== 'custom') item.documentation = markdown(ctx, set, f, 'rest');
   return item;
 };
 
@@ -56,7 +56,7 @@ export const builtinHover = async (ctx: HelpContext, sql: string, offset: number
   if (kind === 'custom') return null;
   const set = await loadBuiltins(kind);
   const hit = set && builtinNameAt(sql, offset, set);
-  return hit ? { start: hit.start, end: hit.end, contents: [markdown(ctx, set, hit.fn, true)] } : null;
+  return hit ? { start: hit.start, end: hit.end, contents: [markdown(ctx, set, hit.fn, 'all')] } : null;
 };
 
 /** 인자 도움말. 같은 함수 안에서 사용자가 고른 모양은 맞는 동안 그대로 둔다 */
@@ -72,7 +72,7 @@ export const builtinSignature = async (ctx: HelpContext, full: string, cursor: n
   const kept = previous && previous.signatures[0]?.label === hit.fn.forms?.[0] ? previous.activeSignature : undefined;
   const choice = chooseForm(hit.fn, hit.call, kept);
   if (!choice) return null;
-  const documentation = markdown(ctx, set, hit.fn, false);
+  const documentation = markdown(ctx, set, hit.fn, 'none');
   return {
     signatures: choice.forms.map((f) => ({ label: f.label, documentation, parameters: f.params.map((p) => ({ label: [p.start, p.end] as [number, number] })) })),
     activeSignature: choice.active,

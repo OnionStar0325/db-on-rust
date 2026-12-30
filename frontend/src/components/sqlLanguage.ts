@@ -116,12 +116,15 @@ const dbSqlLanguage = {
       { include: '@whitespace' },
       { include: '@comments' },
       [QUOTED_NAME, { token: 'table', switchTo: '@tableAfter' }],
+      // FROM generate_series(1, 3), EXTRACT(YEAR FROM SYSDATE), TRIM('x' FROM UPPER(name)): 이름이 아니라 함수 호출
+      [/[\w@#$]+(?=\s*\()/, { cases: { '@builtinFunctions': { token: '@rematch', next: '@pop' }, '@keywords': { token: '@rematch', next: '@pop' }, '@default': { token: 'table', switchTo: '@tableAfter' } } }],
       // '.' 이 뒤따르면 스키마 이름. PUBLIC 처럼 키워드와 같은 이름도 포함한다.
       [/[\w@#$]+(?=\.)/, { token: 'table', switchTo: '@tableAfter' }],
       [
         /[\w@#$]+/,
         {
           cases: {
+            '@bareFunctions': { token: '@rematch', next: '@pop' },
             '@keywords': { token: '@rematch', next: '@pop' },
             '@default': { token: 'table', switchTo: '@tableAfter' },
           },

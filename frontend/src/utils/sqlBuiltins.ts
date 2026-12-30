@@ -122,14 +122,12 @@ export const builtinText = (set: BuiltinSet, f: Builtin, lang: string, t: T): Bu
 const escapeMd = (s: string) => s.replace(/[\\`*_{}[\]()#+\-!<>|~]/g, '\\$&');
 
 /** 자동 완성 옆 설명과 마우스 설명의 마크다운. 인자 모양은 마우스 설명에만 넣는다 */
-export const builtinMarkdown = (set: BuiltinSet, f: Builtin, lang: string, t: T, withForms: boolean): string => {
+export const builtinMarkdown = (set: BuiltinSet, f: Builtin, lang: string, t: T, show: 'all' | 'rest' | 'none'): string => {
   const { description, notes, url } = builtinText(set, f, lang, t);
   const forms = f.forms ?? [];
   const parts: string[] = [];
-  if (withForms || forms.length > 1) {
-    const shown = forms.length ? forms.slice(0, MAX_FORMS) : [f.name];
-    parts.push('```text\n' + shown.join('\n') + (forms.length > MAX_FORMS ? '\n…' : '') + '\n```');
-  }
+  const shown = show === 'none' ? [] : show === 'rest' ? forms.slice(1, MAX_FORMS) : forms.length ? forms.slice(0, MAX_FORMS) : [f.name];
+  if (shown.length) parts.push('```text\n' + shown.join('\n') + (forms.length > MAX_FORMS ? '\n…' : '') + '\n```');
   if (description) parts.push(escapeMd(description));
   if (notes.length) parts.push(notes.map(escapeMd).join('  \n'));
   if (url.startsWith('https://')) parts.push(`[${escapeMd(t('fn.docs', { version: set.version }))}](${url})`);

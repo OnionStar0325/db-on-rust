@@ -311,6 +311,8 @@ struct ClauseInfo {
     after_select: bool,
     /// `IN (` 처럼 서브쿼리나 값 목록이 올 수 있는 괄호 안 맨 앞
     subquery_or_list: bool,
+    /// 함수 호출·컬럼 목록·식의 괄호 안에서 첫 항목을 지난 자리 (`NVL(a, |`)
+    in_call: bool,
     /// 같은 괄호 단계(UNION 등으로 나뉜 같은 쿼리 안)에 이미 있는, 한 번만 쓰는 절 키워드 (소문자, `group by` 처럼)
     seen: HashSet<&'static str>,
 }
@@ -556,7 +558,15 @@ fn analyze_clause(chars: &[char], pos: usize) -> ClauseInfo {
     // 괄호 안 맨 앞: 괄호 앞 단어로 서브쿼리 자리인지 함수 호출/컬럼 목록인지 가른다
     let opener = open.and_then(|o| o.checked_sub(1)).and_then(|p| word(p).map(String::from));
     let paren_head = open.is_some() && before.is_empty();
-    let (clause, subquery_or_list) = if paren_head {
+    // `NVL(a, |`: 괄호 안에 절 키워드가 없으면 새 문장이 아니라 인자 자리. `(WITH x AS (…) |` 와 `FROM (a |` 는 그대로 둔다
+    let in_call = open.is_some()
+        && !paren_head
+        && last_clause.is_none()
+        && !matches!(opener.as_deref(), Some("exists" | "from" | "join" | "as"))
+        && before.first().and_then(|&k| word(seg[k])) != Some("with");
+    let (clause, subquery_or_list) = if in_call {
+        (Clause::Other, false)
+    } else if paren_head {
         match opener.as_deref() {
             // `EXISTS (` `FROM (` `JOIN (` `AS (`(CTE) `(` 만 있는 경우: 서브쿼리
             Some("exists" | "from" | "join" | "as") | None => (Clause::Start, false),
@@ -588,7 +598,7 @@ fn analyze_clause(chars: &[char], pos: usize) -> ClauseInfo {
         Some(Tok::Punct(_)) => (true, false),
     };
     let after_select = last.and_then(word) == Some("select");
-    ClauseInfo { clause, expects_value, after_as, after_select, subquery_or_list, seen }
+    ClauseInfo { clause, expects_value, after_as, after_select, subquery_or_list, in_call, seen }
 }
 
 /// 식이 끝난 뒤(다음 키워드 자리)에 올 수 있는 키워드 (나오는 순서대로)
@@ -1617,6 +1627,8 @@ pub fn build(ctx: &Context, sql: &str, offset: usize, limit: usize) -> Vec<Sugge
                 push(s, &mut out);
             }
         }
+    } else if info.in_call && !info.expects_value {
+        // `NVL(a |`: 인자가 끝났다. 쉼표나 닫는 괄호가 올 자리라 제안하지 않는다
     } else {
         // 값 자리: 절에 맞춰 컬럼 → 별칭 → 오브젝트 → 함수/키워드
         let clause = info.clause;
@@ -2434,6 +2446,22 @@ mod tests {
         assert!(run_kind(DatabaseKind::Oracle, "SELECT * FROM |").iter().all(|s| !s.builtin));
         // UPDATE / INSERT 의 대상에는 테이블만
         assert!(run_kind(DatabaseKind::Oracle, "INSERT INTO json|").iter().all(|s| !s.builtin));
+    }
+
+    #[test]
+    fn later_arguments_of_a_call() {
+        // 둘째 인자부터도 첫 인자처럼 컬럼과 함수. 새 문장의 키워드는 아니다
+        for sql in ["SELECT NVL(id, |) FROM sample_emp", "SELECT NVL(id, NVL(1, |)) FROM sample_emp", "SELECT * FROM sample_emp WHERE id IN (1, |)"] {
+            let r = run(sql);
+            assert!(!r.iter().any(|s| s.label == "INSERT INTO"), "{sql}");
+            assert!(r.iter().any(|s| s.kind == CompletionKind::Column) && r.iter().any(|s| s.builtin), "{sql} {:?}", labels(&r));
+        }
+        assert!(run("SELECT NVL(id, subst|) FROM sample_emp").iter().any(|s| s.label == "SUBSTR"));
+        // 인자가 끝난 자리
+        assert!(run("SELECT NVL(id |) FROM sample_emp").is_empty());
+        // 서브쿼리와 CTE 뒤는 전과 같이 문장 키워드
+        assert!(run("SELECT * FROM (WITH x AS (SELECT 1 FROM dual) |)").iter().any(|s| s.label == "SELECT"));
+        assert!(run("SELECT * FROM (|)").iter().any(|s| s.label == "SELECT"));
     }
 
     #[test]

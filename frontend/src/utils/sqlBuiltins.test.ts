@@ -52,6 +52,6 @@ describe('built-in function text', () => {
   });
   it('escapes markdown in descriptions', () => {
     const f = { name: 'X', kind: 'number', forms: ['X(a)'], en: 'a * b <c> _d_', ko: '가 * 나', url: 'x.html' };
-    expect(builtinMarkdown(sets.oracle, f, 'en', t, true)).toContain('a \\* b \\<c\\> \\_d\\_');
+    expect(builtinMarkdown(sets.oracle, f, 'en', t, 'all')).toContain('a \\* b \\<c\\> \\_d\\_');
   });
 });

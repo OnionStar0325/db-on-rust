@@ -25,6 +25,8 @@ describe('argument shapes', () => {
     expect(params('PI()')).toEqual([]);
     expect(params('SUBSTR(char, position [, substring_length])')).toEqual(['char', 'position', 'substring_length']);
     expect(params('X(a ({b, c}), d)')).toEqual(['a ({b, c})', 'd']);
+    // 인자를 담은 대괄호 뒤의 선택 구문은 그 인자가 아니다
+    expect(params("LISTAGG([ALL | DISTINCT] expr [, 'delimiter'] [ON OVERFLOW {ERROR | TRUNCATE}])")).toEqual([expect.stringContaining('expr'), "'delimiter'"]);
     expect(params("F('a, b', c)")).toEqual(["'a, b'", 'c']);
   });
   it('finds repeated arguments', () => {
