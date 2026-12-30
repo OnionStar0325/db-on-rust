@@ -23,10 +23,30 @@ use tao::dpi::LogicalSize;
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::{Icon, WindowBuilder};
-use wry::{WebContext, WebViewBuilder};
+use wry::{NewWindowResponse, WebContext, WebViewBuilder};
 
 #[cfg(target_os = "macos")]
 mod mac_menu;
+
+/// 내장 함수 자료가 가리키는 공식 문서 주소인가 (이 주소만 시스템 브라우저로 넘긴다)
+fn is_doc_url(url: &str) -> bool {
+    const HOSTS: [&str; 5] =
+        ["docs.oracle.com", "learn.microsoft.com", "dev.mysql.com", "www.postgresql.org", "www.sqlite.org"];
+    url.strip_prefix("https://")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(host, path)| HOSTS.contains(&host) && !path.contains(|c: char| c == '"' || c.is_whitespace()))
+}
+
+fn open_in_browser(url: &str) {
+    let program = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let _ = std::process::Command::new(program).arg(url).spawn();
+}
 
 /// 페이지 → 앱 알림
 enum UserEvent {
@@ -181,6 +201,15 @@ fn main() {
         .with_devtools(cfg!(debug_assertions))
         // 클립보드 읽기(navigator.clipboard.readText) 권한을 묻지 않고 허용한다 (쿼리 비교 창이 클립보드 내용을 넣는다)
         .with_clipboard(true)
+        // 내장 함수 설명의 공식 문서 링크는 앱 안의 새 창 대신 시스템 브라우저로 연다. 다른 새 창은 전과 같다
+        .with_new_window_req_handler(|url, _| {
+            if is_doc_url(&url) {
+                open_in_browser(&url);
+                NewWindowResponse::Deny
+            } else {
+                NewWindowResponse::Allow
+            }
+        })
         // 페이지가 종료 전 저장을 마치면 "flushed" 를 보낸다
         .with_ipc_handler(move |req| {
             if req.body() == "flushed" {
@@ -248,3 +277,24 @@ fn main() {
     });
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::is_doc_url;
+
+    #[test]
+    fn only_documentation_links_leave_the_app() {
+        assert!(is_doc_url("https://www.sqlite.org/lang_corefunc.html#abs"));
+        assert!(is_doc_url("https://docs.oracle.com/en/database/oracle/oracle-database/26/sqlrf/ABS.html"));
+        for url in [
+            "http://www.sqlite.org/x",
+            "https://www.sqlite.org.example.com/x",
+            "https://user@www.sqlite.org/x",
+            "https://example.com/https://www.sqlite.org/",
+            "file:///C:/Windows/System32/calc.exe",
+            "https://www.sqlite.org/\" x",
+        ] {
+            assert!(!is_doc_url(url), "{url}");
+        }
+    }
+}
