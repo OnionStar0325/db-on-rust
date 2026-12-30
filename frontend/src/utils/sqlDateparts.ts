@@ -111,6 +111,9 @@ const ORACLE_EXTRACT_UNITS: ReadonlySet<string> = new Set(
 );
 const ORACLE_INTERVAL_UNITS: ReadonlySet<string> = new Set(['YEAR', 'MONTH', 'DAY', 'HOUR', 'MINUTE', 'SECOND']);
 
+/** 26ai 날짜 함수(DATEADD, DATEDIFF, TIMESTAMPDIFF)의 단위 */
+const ORACLE_TIME_UNITS = 'YEAR MONTH DAY WEEK QUARTER HOUR MINUTE SECOND MILLISECOND MICROSECOND NANOSECOND';
+
 /**
  * Oracle 함수에서 컬럼이 아니라 키워드인 인수: [몇째 인수 (0 부터), 받는 이름 (대문자)].
  * 서버 검사의 `KEYWORD_ARGS`(crates/db-server/src/oracle_syntax.rs)와 같게 유지한다
@@ -119,7 +122,13 @@ const ORACLE_KEYWORD_ARGS: ReadonlyMap<string, readonly [number, ReadonlySet<str
   (
     [
       ['VECTOR_DISTANCE', [[2, 'COSINE DOT EUCLIDEAN L2 EUCLIDEAN_SQUARED L2_SQUARED HAMMING MANHATTAN L1 JACCARD']]],
-      ['TO_VECTOR', [[2, 'FLOAT32 FLOAT64 INT8 BINARY']]],
+      [
+        'TO_VECTOR',
+        [
+          [2, 'FLOAT32 FLOAT64 INT8 BINARY'],
+          [3, 'DENSE SPARSE'],
+        ],
+      ],
       ['TIME_BUCKET', [[3, 'START END']]],
       [
         'FUZZY_MATCH',
@@ -129,6 +138,9 @@ const ORACLE_KEYWORD_ARGS: ReadonlyMap<string, readonly [number, ReadonlySet<str
         ],
       ],
       ['PHONIC_ENCODE', [[0, 'DOUBLE_METAPHONE DOUBLE_METAPHONE_ALT']]],
+      ['DATEADD', [[0, ORACLE_TIME_UNITS]]],
+      ['DATEDIFF', [[0, ORACLE_TIME_UNITS]]],
+      ['TIMESTAMPDIFF', [[0, ORACLE_TIME_UNITS]]],
     ] as [string, [number, string][]][]
   ).map(([fn, args]) => [fn, args.map(([n, names]) => [n, new Set(names.split(' '))] as const)] as [string, [number, ReadonlySet<string>][]]),
 );

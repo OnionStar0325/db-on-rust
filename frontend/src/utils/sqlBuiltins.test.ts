@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { routineExcludeFor } from '../components/sqlLanguage';
 import { routineRefAt } from './sqlAliases';
+import { loadTestBuiltins } from '../testBuiltins';
+import { builtinMarkdown, builtinText, builtinUrl } from './sqlBuiltins';
+import { ko } from '../i18n/locales/ko';
+
+const sets = loadTestBuiltins();
 
 const call = (kind: Parameters<typeof routineExcludeFor>[0], name: string) => routineRefAt(`SELECT ${name}(1) FROM t`, 8, routineExcludeFor(kind));
 
@@ -28,5 +33,25 @@ describe('built-in functions per DBMS are not user routines', () => {
   });
   it('unknown DBMS excludes every list', () => {
     for (const n of ['NVL', 'GETDATE', 'GROUP_CONCAT', 'GENERATE_SERIES', 'JSON_EXTRACT']) expect(call('custom', n), n).toBeNull();
+  });
+});
+
+describe('built-in function text', () => {
+  const t = (key: string, params?: Record<string, string | number>) =>
+    (ko as Record<string, string>)[key].replace(/\{(\w+)\}/g, (_m, n) => String(params?.[n]));
+  it('follows the UI language', () => {
+    const f = sets.oracle.byName.get('NVL')!;
+    expect(builtinText(sets.oracle, f, 'ko', t).description).toBe(f.ko);
+    expect(builtinText(sets.oracle, f, 'en', t).description).toBe(f.en);
+  });
+  it('shows the required version, removal and documentation address', () => {
+    expect(builtinText(sets.oracle, sets.oracle.byName.get('VECTOR_DISTANCE')!, 'ko', t).notes).toContain('필요한 버전: Oracle 23ai 이상');
+    expect(builtinText(sets.mysql, sets.mysql.byName.get('MD5')!, 'ko', t).notes.join()).toContain('MySQL 8.4 문서까지만');
+    expect(builtinUrl(sets.sqlite, sets.sqlite.byName.get('ABS')!)).toBe('https://www.sqlite.org/lang_corefunc.html');
+    expect(builtinUrl(sets.mysql, sets.mysql.byName.get('MD5')!)).toBe('https://dev.mysql.com/doc/refman/8.4/en/encryption-functions.html');
+  });
+  it('escapes markdown in descriptions', () => {
+    const f = { name: 'X', kind: 'number', forms: ['X(a)'], en: 'a * b <c> _d_', ko: '가 * 나', url: 'x.html' };
+    expect(builtinMarkdown(sets.oracle, f, 'en', t, true)).toContain('a \\* b \\<c\\> \\_d\\_');
   });
 });

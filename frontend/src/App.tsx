@@ -440,8 +440,9 @@ export default function App() {
   // 쿼리 비교 창 열기. fromEditor: 왼쪽 = 에디터의 선택 영역(없으면 커서의 문장), 오른쪽 = 클립보드 (읽을 수 없으면 빈 칸).
   // 명령 팔레트에서는 빈 창
   const openCompare = async (fromEditor: boolean) => {
+    const compareKind = currentConnection ? dbKindFromUrl(currentConnection.connection_url) : 'custom';
     if (!fromEditor) {
-      setCompare({ key: Date.now(), left: '', right: '', source: null });
+      setCompare({ key: Date.now(), left: '', right: '', source: null, kind: compareKind });
       return;
     }
     const { selectedText, start, end, offset } = selectionRef.current;
@@ -465,7 +466,7 @@ export default function App() {
     } catch {
       // 권한이 없거나 텍스트가 아니면 빈 칸
     }
-    setCompare({ key: Date.now(), left, right, source });
+    setCompare({ key: Date.now(), left, right, source, kind: compareKind });
   };
   // 비교 창의 왼쪽 내용으로 에디터의 원래 범위를 바꾼다. 그 사이 탭이나 원래 범위가 바뀌었으면 적용하지 않는다
   const applyCompare = (text: string): boolean => {

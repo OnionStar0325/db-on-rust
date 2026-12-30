@@ -3,7 +3,8 @@ import { DiffEditor, DiffOnMount } from '@monaco-editor/react';
 import { ArrowLeft, ArrowRight, ChevronDown, ChevronUp, Check, X } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { isMac } from '../utils/keyLabel';
-import { SQL_LANGUAGE_ID } from './sqlLanguage';
+import type { DatabaseKind } from '../types';
+import { sqlLanguageFor } from './sqlLanguage';
 import { codeOf, commentRanges, isCommentChange, syncLinesEdit, type LineSpan, type SideRange, type TextSpan } from '../utils/sqlCompare';
 
 /** 비교 창에 넣을 내용. key 가 바뀌면 새 내용으로 다시 연다 */
@@ -11,6 +12,8 @@ export interface CompareInput {
   key: number;
   left: string;
   right: string;
+  /** 글자 색을 맞출 DBMS (연 탭의 접속) */
+  kind: DatabaseKind;
 }
 
 interface QueryCompareProps {
@@ -416,7 +419,7 @@ export const QueryCompare: React.FC<QueryCompareProps> = ({ input, canApply, onA
         <DiffEditor
           key={input.key}
           height="100%"
-          language={SQL_LANGUAGE_ID}
+          language={sqlLanguageFor(input.kind)}
           theme="db-dark"
           original={input.left}
           modified={input.right}

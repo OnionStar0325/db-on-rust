@@ -10,35 +10,42 @@
  *
  * 바인딩 변수(`:name`, `$name`, `$1`)는 `variable` 토큰으로 칠한다. 감지 규칙은 서버 VariableBinder 와 같다
  * (PostgreSQL 캐스트 `::type` 은 변수가 아니다. `v$session` 처럼 단어 중간의 `$` 는 이름의 일부).
+ *
+ * 내장 함수는 DBMS 마다 다르므로 DBMS 마다 언어를 하나씩 둔다 (`dbsql-oracle`). 탭의 모델은 접속한 DBMS 의 언어를 쓰고,
+ * 접속이 바뀌면 언어를 바꾼다 (Editor.tsx). 함수 이름은 그 언어를 처음 쓸 때 받는다 (utils/sqlBuiltins.ts).
  */
 import { conf, language } from 'monaco-editor/languages/definitions/sql/sql.js';
 import type { DatabaseKind } from '../types';
-import { builtinFunctionsFor } from '../utils/sqlBuiltins';
+import { type BuiltinSet, builtinsNow, loadBuiltins } from '../utils/sqlBuiltins';
 
+/** 접속이 없을 때의 언어 */
 export const SQL_LANGUAGE_ID = 'dbsql';
+
+const KINDS: readonly DatabaseKind[] = ['oracle', 'mssql', 'mysql', 'postgres', 'sqlite', 'custom'];
+
+/** 그 DBMS 의 에디터 언어 */
+export const sqlLanguageFor = (kind: DatabaseKind): string => (kind === 'custom' ? SQL_LANGUAGE_ID : `${SQL_LANGUAGE_ID}-${kind}`);
+
+/** 우리 SQL 언어 전부 (자동 완성·마우스 설명 제공자를 등록할 때) */
+export const SQL_LANGUAGE_IDS: readonly string[] = KINDS.map(sqlLanguageFor);
 
 const upperAll = (words: unknown) => (words as string[]).map((w) => w.toUpperCase());
 
-/** 에디터 Ctrl+클릭에서 사용자 프로시저/함수가 아닌 이름 (대문자) 캐시 */
-const routineExcludeCache = new Map<DatabaseKind, ReadonlySet<string>>();
+/** 에디터 Ctrl+클릭에서 사용자 프로시저/함수가 아닌 이름 (대문자) 캐시. 함수 자료를 받으면 다시 만든다 */
+const routineExcludeCache = new Map<DatabaseKind, { from: BuiltinSet | null; names: ReadonlySet<string> }>();
 
 /**
  * 사용자 프로시저/함수가 아닌 이름 (대문자): 키워드·연산자와 그 DBMS 의 빌트인 함수.
- * Monaco 기본 목록의 내장 함수는 T-SQL 것이므로 SQL Server(와 알 수 없는 DBMS)에서만 더한다
- * (Oracle 에서 사용자가 만든 GETDATE 같은 함수는 Ctrl+클릭으로 열 수 있게)
+ * 다른 DBMS 의 함수는 넣지 않는다 (Oracle 에서 사용자가 만든 GETDATE 같은 함수는 Ctrl+클릭으로 열 수 있게)
  */
 export const routineExcludeFor = (kind: DatabaseKind): ReadonlySet<string> => {
-  let s = routineExcludeCache.get(kind);
-  if (!s) {
-    s = new Set([
-      ...upperAll(language.keywords),
-      ...upperAll(language.operators),
-      ...(kind === 'mssql' || kind === 'custom' ? upperAll(language.builtinFunctions) : []),
-      ...builtinFunctionsFor(kind),
-    ]);
-    routineExcludeCache.set(kind, s);
-  }
-  return s;
+  const from = builtinsNow(kind);
+  if (!from) void loadBuiltins(kind);
+  const have = routineExcludeCache.get(kind);
+  if (have && have.from === from) return have.names;
+  const names = new Set([...upperAll(language.keywords), ...upperAll(language.operators), ...(from?.names ?? [])]);
+  routineExcludeCache.set(kind, { from, names });
+  return names;
 };
 
 const QUOTED_NAME = /"[^"]*"|\[[^\]]*\]|`[^`]*`/;
@@ -66,8 +73,9 @@ const wordRules = [
     WORD,
     {
       cases: {
+        // SYSDATE, CURRENT_DATE, @@ROWCOUNT 처럼 괄호 없이 쓰는 함수
+        '@bareFunctions': 'predefined',
         '@operators': 'keyword',
-        '@builtinVariables': 'predefined',
         '@keywords': 'keyword',
         '@default': 'identifier',
       },
@@ -154,13 +162,38 @@ const dbSqlLanguage = {
   },
 };
 
+/** 내장 함수 이름을 넣은 토크나이저 정의. VALUES 는 대부분 INSERT 의 절이므로 함수로 칠하지 않는다 */
+export const languageWith = (set: BuiltinSet | null) => {
+  const functions = [...(set?.byName.values() ?? [])].filter((f) => f.name !== 'VALUES');
+  return {
+    ...dbSqlLanguage,
+    builtinFunctions: functions.filter((f) => !f.nocall).map((f) => f.name),
+    bareFunctions: functions.filter((f) => f.bare).map((f) => f.name),
+    builtinVariables: [],
+  };
+};
+
+/** 함수 자료를 받지 못했을 때 다시 받기까지 */
+const RETRY_MS = 5_000;
+
 let registered = false;
 
 /** 한 번만 등록한다. beforeMount 에서 호출. */
 export const registerSqlLanguage = (monaco: any) => {
   if (registered) return;
   registered = true;
-  monaco.languages.register({ id: SQL_LANGUAGE_ID, extensions: ['.sql'], aliases: ['SQL'] });
-  monaco.languages.setLanguageConfiguration(SQL_LANGUAGE_ID, conf);
-  monaco.languages.setMonarchTokensProvider(SQL_LANGUAGE_ID, dbSqlLanguage);
+  for (const kind of KINDS) {
+    const id = sqlLanguageFor(kind);
+    monaco.languages.register({ id, extensions: kind === 'custom' ? ['.sql'] : [], aliases: kind === 'custom' ? ['SQL'] : [] });
+    monaco.languages.setLanguageConfiguration(id, conf);
+    // 함수 이름을 받은 뒤에 토크나이저를 만든다 (그 언어를 쓰는 모델이 처음 생길 때 한 번)
+    monaco.languages.registerTokensProviderFactory(id, {
+      create: async () => {
+        const set = await loadBuiltins(kind);
+        // 받지 못했으면 함수 색 없이 시작하고, 잠시 뒤 다시 받아 바꾼다
+        if (!set) setTimeout(() => void loadBuiltins(kind).then((s) => s && monaco.languages.setMonarchTokensProvider(id, languageWith(s))), RETRY_MS);
+        return languageWith(set);
+      },
+    });
+  }
 };

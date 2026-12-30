@@ -9,7 +9,9 @@ import { ACTION_IDS, parseKeybinding } from '../settings/keymap';
 import { EDITOR_FONT_FAMILY, EDITOR_FONT_MAX, EDITOR_FONT_MIN, EDITOR_FONT_SIZE } from '../settings/defaults';
 import { releaseConflictingMonacoKeys } from '../utils/monacoKeys';
 import { toMonacoSnippet } from '../settings/liveTemplate';
-import { registerSqlLanguage, routineExcludeFor, SQL_LANGUAGE_ID } from './sqlLanguage';
+import { registerSqlLanguage, routineExcludeFor, SQL_LANGUAGE_IDS, sqlLanguageFor } from './sqlLanguage';
+import { builtinHover, formBeside, HelpContext, openDetailsForBuiltins, registerSignatureHelp, resolveBuiltin } from './builtinHelp';
+import { loadBuiltins } from '../utils/sqlBuiltins';
 import { plainQQuotes } from '../utils/qQuote';
 import { splitOptionsFor, statementAtOffset } from '../utils/sqlStatements';
 import { CursorObject, cursorObjectAt, isDatepartAt } from '../utils/cursorObject';
@@ -147,7 +149,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
   runMarks = null,
   columnMode = false,
 }) => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const { settings, setEditor } = useSettings();
   const hostRef = useRef<HTMLDivElement>(null);
   // Ctrl+휠로 바꾼 글꼴 크기를 잠깐 보여 준다
@@ -174,10 +176,20 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
   onCursorObjectRef.current = onCursorObject;
   const tRef = useRef(t);
   tRef.current = t;
+  const langRef = useRef(lang);
+  langRef.current = lang;
   const connectionUrlRef = useRef(connectionUrl);
   connectionUrlRef.current = connectionUrl;
   const connectionIdRef = useRef(connectionId);
   connectionIdRef.current = connectionId;
+  /** 이 탭이 접속한 DBMS (글자 색과 내장 함수) */
+  const dbKind = connectionUrl ? dbKindFromUrl(connectionUrl) : 'custom';
+  /** 내장 함수 도움말이 읽는 지금 값 */
+  const helpRef = useRef<HelpContext>({
+    kind: () => (connectionUrlRef.current ? dbKindFromUrl(connectionUrlRef.current) : 'custom'),
+    lang: () => langRef.current,
+    t: () => tRef.current,
+  });
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
   // Ctrl+Q 정의 보기 창 (Quick View): 연 위치, 읽는 중 여부, 내용. 다른 곳 클릭이나 Esc 로만 닫힌다
@@ -563,7 +575,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
     if (!ready) return;
     const monaco = monacoRef.current;
 
-    const provider = monaco.languages.registerCompletionItemProvider(SQL_LANGUAGE_ID, {
+    const provider = monaco.languages.registerCompletionItemProvider(SQL_LANGUAGE_IDS, {
       provideCompletionItems: (model: any, position: any) => {
         // 제공자는 언어 전체에 등록된다: 에디터를 나눴을 때 다른 창의 에디터 몫까지 겹쳐 내지 않도록 자기 모델만 답한다
         if (model !== editorRef.current?.getModel()) return { suggestions: [] };
@@ -594,6 +606,22 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
     return () => provider.dispose();
   }, [ready, settings.templates]);
 
+  // ---- 접속한 DBMS 의 언어: 글자 색의 내장 함수가 DBMS 마다 다르다. 탭을 바꾸거나 접속을 바꾸면 그 탭의 모델에 맞춘다
+  useEffect(() => {
+    if (!ready) return;
+    void loadBuiltins(dbKind);
+    const model = editorRef.current?.getModel();
+    const language = sqlLanguageFor(dbKind);
+    if (model && model.getLanguageId() !== language) monacoRef.current.editor.setModelLanguage(model, language);
+  }, [ready, dbKind, modelKey]);
+
+  // ---- 인자 도움말: `(` 나 `,` 를 치면 내장 함수의 인자 모양과 지금 인자
+  useEffect(() => {
+    if (!ready) return;
+    const help = registerSignatureHelp(monacoRef.current, helpRef.current, (model) => (model === editorRef.current?.getModel() ? modelText(model) : null));
+    return () => help.dispose();
+  }, [ready]);
+
   // ---- 백엔드 자동완성: 스키마 캐시 기반, 커서 문맥(FROM 뒤 / alias. / 컬럼 자리)에 맞는 후보
   useEffect(() => {
     if (!ready) return;
@@ -618,7 +646,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
       if (retrigger) editorRef.current?.trigger('accept', 'editor.action.triggerSuggest', null);
     });
 
-    const provider = monaco.languages.registerCompletionItemProvider(SQL_LANGUAGE_ID, {
+    const provider = monaco.languages.registerCompletionItemProvider(SQL_LANGUAGE_IDS, {
       triggerCharacters: ['.', ' '],
       provideCompletionItems: async (model: any, position: any) => {
         if (model !== editorRef.current?.getModel()) return { suggestions: [] };
@@ -654,10 +682,11 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
             limit: COMPLETION_LIMIT,
           });
           if (!res.ok) return { suggestions: [] };
-          const items: { label: string; kind: string; detail?: string; insert_text?: string; sort: string; note?: string; keys?: KeyInfo }[] = await res.json();
+          const items: { label: string; kind: string; detail?: string; insert_text?: string; sort: string; note?: string; keys?: KeyInfo; builtin?: boolean; deprecated?: boolean }[] = await res.json();
           // 컬럼의 PK·인덱스: 목록에서 설명 글자(note)를 아이콘으로 바꿔 그릴 때 쓴다
           for (const item of items) if (item.note && item.keys) registerKeyInfo(item.note, item.keys);
 
+          const lineBefore: string = model.getLineContent(position.lineNumber).slice(0, word.startColumn - 1);
           return {
             // 글자를 칠 때마다 서버에 다시 묻는다. Monaco 는 완전한 목록이면 이어서 친 글자로 받아 둔 목록만 거르므로
             // (1) 상한에서 잘린 목록이면 `FROM ` 에서 받은 앞쪽 300개 중 `t` 와 비슷한 것만 남고
@@ -667,17 +696,24 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
               // 함수/프로시저는 파라미터 자리(`${1:P_ID}`)가 있는 스니펫
               const isFunction = item.kind === 'Function' || item.kind === 'Procedure';
               const isSchema = item.kind === 'Schema';
+              // `@@ROWCOUNT`: 이미 친 `@` 까지 바꾼다 (`@` 는 단어에 들어가지 않는다)
+              const typedAt = item.label.startsWith('@@') ? (lineBefore.match(/@{1,2}$/)?.[0].length ?? 0) : 0;
               return {
                 // 컬럼의 PK·인덱스(이름#순서)는 목록의 모든 줄에 보이도록 오른쪽 설명으로
-                label: item.note ? { label: item.label, description: item.note } : item.label,
+                // 내장 함수는 이름 옆에 인자 모양
+                label: item.note || item.builtin ? { label: item.label, detail: item.builtin ? formBeside(item.label, item.detail) : undefined, description: item.note } : item.label,
                 kind: kindMap[item.kind] ?? K.Text,
                 detail: item.detail ?? undefined,
                 insertText: item.insert_text ?? item.label,
                 insertTextRules: isFunction ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet : undefined,
                 sortText: item.sort,
                 // 밑줄을 뺀 이름도 붙여 둔다: Monaco 가 받아 둔 목록을 거를 때도 `TBABC` 로 `TB_ABC_DEF` 를 찾게
-                filterText: item.label.includes('_') ? `${item.label} ${item.label.replace(/_/g, '')}` : item.label,
-                range,
+                filterText: item.label.startsWith('@@') ? item.label.slice(2 - typedAt) : item.label.includes('_') ? `${item.label} ${item.label.replace(/_/g, '')}` : item.label,
+                range: typedAt ? { ...range, startColumn: range.startColumn - typedAt } : range,
+                tags: item.deprecated ? [monaco.languages.CompletionItemTag.Deprecated] : undefined,
+                // 설명을 찾을 때 쓴다 (resolveCompletionItem)
+                builtinName: item.builtin ? item.label : undefined,
+                builtinKind: kindNow,
                 // 고른 항목을 서버에 알려 가중치를 올린다 (`HR.` / `e.` 는 넣은 뒤 이어서 후보를 다시 연다)
                 command: { id: acceptCommand, title: '', arguments: [url ?? null, item.kind, item.label, isSchema] },
               };
@@ -687,6 +723,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
           return { suggestions: [] };
         }
       },
+      resolveCompletionItem: (item: any) => resolveBuiltin(helpRef.current, item),
     });
     return () => {
       provider.dispose();
@@ -736,13 +773,13 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
       const pad = Math.min(...lines.slice(1).filter((l) => l.trim()).map((l) => l.match(/^\s*/)![0].length), Infinity);
       return pad === Infinity ? s : [lines[0], ...lines.slice(1).map((l) => l.slice(pad))].join('\n');
     };
-    const code = (s: string) => '```' + SQL_LANGUAGE_ID + '\n' + s.replace(/```/g, "'''") + '\n```';
+    const code = (s: string) => '```' + sqlLanguageFor(editorKind()) + '\n' + s.replace(/```/g, "'''") + '\n```';
     const aliasMarkdown = (def: AliasDef, raw: string) =>
       def.target.kind === 'table'
         ? tRef.current('editor.aliasTable', { alias: def.alias, table: def.target.text })
         : `${tRef.current(def.cte ? 'editor.aliasCte' : 'editor.aliasInlineView', { alias: def.alias })}\n\n${code(dedent(raw.slice(def.target.start, def.target.end)))}`;
 
-    const definition = monaco.languages.registerDefinitionProvider(SQL_LANGUAGE_ID, {
+    const definition = monaco.languages.registerDefinitionProvider(SQL_LANGUAGE_IDS, {
       provideDefinition: (model: any, position: any) => {
         if (model !== editorRef.current?.getModel()) return null;
         const { text, base, rel } = statementAt(model, position);
@@ -778,13 +815,16 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
       if (openRoutine && routine && !isDatepartAt(text, routine.start, splitOptionsFor(editorKind()))) openRoutine(ref(routine.parts));
     });
 
-    // 마우스 hover: 별칭일 때만 (Ctrl+Q 정의 보기는 Quick View 창)
-    const hover = monaco.languages.registerHoverProvider(SQL_LANGUAGE_ID, {
+    // 마우스 hover: 별칭이면 그 정의, 아니면 내장 함수의 설명 (Ctrl+Q 정의 보기는 Quick View 창)
+    const hover = monaco.languages.registerHoverProvider(SQL_LANGUAGE_IDS, {
       provideHover: async (model: any, position: any) => {
         if (model !== editorRef.current?.getModel()) return null;
         const { text, raw, base, rel } = statementAt(model, position);
         const hit = aliasAt(text, rel);
-        if (!hit) return null;
+        if (!hit) {
+          const fn = await builtinHover(helpRef.current, text, rel);
+          return fn && !model.isDisposed() ? { range: rangeOf(model, base, fn.start, fn.end), contents: fn.contents } : null;
+        }
         return { range: rangeOf(model, base, hit.n.start, hit.n.end), contents: [{ value: aliasMarkdown(hit.def, raw) }] };
       },
     });
@@ -800,7 +840,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
       const own = aliasAt(text, rel)?.def ?? null;
       const def = own ?? (viaQualifier && !defs.some((d) => d.target.kind === 'table' && d.target.parts?.join('.') === `${n.qualifier}.${n.name}`) ? viaQualifier : null);
       if (def && def.target.kind === 'subquery') {
-        return { lead: tRef.current(def.cte ? 'editor.aliasCte' : 'editor.aliasInlineView', { alias: def.alias }), code: dedent(raw.slice(def.target.start, def.target.end)) };
+        return { lead: tRef.current(def.cte ? 'editor.aliasCte' : 'editor.aliasInlineView', { alias: def.alias }), code: dedent(raw.slice(def.target.start, def.target.end)), language: sqlLanguageFor(editorKind()) };
       }
       const parts = def ? def.target.parts! : n.qualifier ? [n.qualifier, n.name] : [n.name];
       const url = connectionUrlRef.current;
@@ -844,6 +884,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
         lead: def ? tRef.current('editor.aliasTable', { alias: def.alias, table: def.target.text }) : undefined,
         title: { kind: d.kind, name: `${d.schema ? `${d.schema}.` : ''}${d.name}`, synonym: d.via_synonym },
         code: d.text,
+        language: sqlLanguageFor(editorKind()),
         ...detailsOf(d),
         detailsLoading: !!pending,
         loadDetails: pending
@@ -1105,6 +1146,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
     );
 
     limitSuggestWidth(editor, SUGGEST_MAX_WIDTH_RATIO);
+    openDetailsForBuiltins(editor);
     // 자동 완성 목록의 PK·인덱스 표시를 아이콘으로 (마우스를 올리면 상세)
     const removeKeyIcons = installSuggestKeyIcons(editor, () => ({
       pk: tRef.current('complete.keyPk'),
@@ -1160,7 +1202,8 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
     >
       <Editor
         height="100%"
-        defaultLanguage={SQL_LANGUAGE_ID}
+        // 새 모델의 언어. 접속이 바뀌면 위 효과가 모델의 언어를 바꾼다
+        defaultLanguage={sqlLanguageFor(dbKind)}
         theme="db-dark"
         beforeMount={handleBeforeMount}
         defaultValue={doc.text}

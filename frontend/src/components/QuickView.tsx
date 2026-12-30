@@ -26,6 +26,8 @@ export interface QuickViewContent {
   columnComments?: { column: string; comment: string }[] | null;
   /** 테이블/뷰: 인덱스 (읽지 못했으면 null) */
   indexes?: QuickIndex[] | null;
+  /** 정의 SQL 의 에디터 언어 (접속한 DBMS) */
+  language?: string;
   /** 코멘트·인덱스를 스키마 캐시에서 가져왔으면 그 정보를 읽은 시각 (epoch ms) */
   cachedAt?: number | null;
   /** 코멘트·인덱스를 읽지 못한 까닭 */
@@ -51,12 +53,12 @@ const inlineMarkdown = (text: string): React.ReactNode[] =>
   });
 
 /** SQL 을 에디터와 같은 색으로 (Monaco colorize). 색을 입히기 전에는 그냥 글자 */
-const ColorizedSql: React.FC<{ monaco: any; code: string }> = ({ monaco, code }) => {
+const ColorizedSql: React.FC<{ monaco: any; code: string; language: string }> = ({ monaco, code, language }) => {
   const [html, setHtml] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
     setHtml(null);
-    Promise.resolve(monaco?.editor?.colorize?.(code, SQL_LANGUAGE_ID, { tabSize: 2 }))
+    Promise.resolve(monaco?.editor?.colorize?.(code, language, { tabSize: 2 }))
       .then((h: unknown) => {
         if (live && typeof h === 'string') setHtml(h);
       })
@@ -64,7 +66,7 @@ const ColorizedSql: React.FC<{ monaco: any; code: string }> = ({ monaco, code })
     return () => {
       live = false;
     };
-  }, [monaco, code]);
+  }, [monaco, code, language]);
   const cls = 'm-0 px-3 py-2 bg-jb-bg font-mono text-[12px] leading-[18px] whitespace-pre text-jb-text';
   // colorize 는 원문을 이스케이프한 HTML 을 돌려준다
   return html !== null ? <pre className={cls} dangerouslySetInnerHTML={{ __html: html }} /> : <pre className={cls}>{code}</pre>;
@@ -109,7 +111,7 @@ const QuickViewBody: React.FC<{ monaco: any; loading: boolean; content: QuickVie
           {c.comment}
         </div>
       )}
-      {c.code && <ColorizedSql monaco={monaco} code={c.code} />}
+      {c.code && <ColorizedSql monaco={monaco} code={c.code} language={c.language ?? SQL_LANGUAGE_ID} />}
       {isTable && c.indexes && c.indexes.length > 0 && (
         <div className="px-3 pb-2">
           <div className="pt-1 pb-1 text-[11px] text-jb-muted font-semibold">{t('quickView.indexes', { n: c.indexes.length })}</div>
