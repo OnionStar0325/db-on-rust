@@ -20,4 +20,5 @@ release/
 .cursor/
 .omd/
 
-
+# Python
+__pycache__/
