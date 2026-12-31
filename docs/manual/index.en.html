@@ -428,7 +428,7 @@ cargo run -p db-server</code></pre>
 <pre><code>scripts/build-desktop.ps1      # or: cargo build -p db-desktop --release
 release/desktop/db-on-rust.exe</code></pre>
 <p>The desktop app is left out of the default <code>cargo build</code> / <code>cargo test</code> targets because it depends on a system WebView. Build it with <code>-p db-desktop</code>.</p>
-<p id="desktop-mac-menu"><b>macOS menu bar</b>: the desktop app has an app menu (Hide <kbd>⌘H</kbd>, Hide Others <kbd>⌥⌘H</kbd>, Quit <kbd>⌘Q</kbd>), an Edit menu (undo, cut, copy, paste, select all) and a Window menu (Minimize <kbd>⌘M</kbd>, Zoom, Full Screen). Quitting with <kbd>⌘Q</kbd> saves the screen state (tabs, settings) first, the same as closing the window. <kbd>⌘W</kbd> closes the app's tab, not the window.<a class="since" href="#v0.2.0-rc.6" title="Changed in v0.2.0-rc.6 (version history)">v0.2.0-rc.6</a></p>
+<p id="desktop-mac-menu"><b>macOS menu bar</b>: the desktop app has an app menu (Hide <kbd>⌘H</kbd>, Hide Others <kbd>⌥⌘H</kbd>, Quit <kbd>⌘Q</kbd>), an Edit menu (undo, cut, copy, paste, select all) and a Window menu (Minimize <kbd>⌘M</kbd>, Zoom, Full Screen <kbd>⌃⌘F</kbd>). The menu shortcuts also work while the cursor is in the editor or the grid. Quitting with <kbd>⌘Q</kbd> saves the screen state (tabs, settings) first, the same as closing the window. <kbd>⌘W</kbd> closes the app's tab, not the window.<a class="since" href="#v0.2.0-rc.6" title="Changed in v0.2.0-rc.6 (version history)">v0.2.0-rc.6</a><a class="since" href="#next" title="Changed in the next version (version history)">Next</a></p>
 
 <h3 id="dev">Development mode</h3>
 <pre><code># Terminal 1: API server
@@ -1456,6 +1456,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
   <li><a href="#settings-format">Formatting</a> a long statement with <code>||</code> inside <code>CASE</code> could close the app. This is fixed.</li>
   <li>MySQL, SQL Server: formatting no longer changes unquoted <a href="#settings-format-case">names such as tables and columns</a> to upper case. On servers that treat names as case-sensitive, the formatted statement could not find its tables.</li>
   <li>The notice that a manual-commit session was closed, read-only connection notices, editor check messages and other app messages no longer appear in English on the Korean screen. Errors from the database are still shown as sent.</li>
+  <li>macOS: fixed <a href="#desktop-mac-menu"><kbd>⌘Q</kbd> not quitting the app</a>. Hide <kbd>⌘H</kbd>, Minimize <kbd>⌘M</kbd> and Full Screen <kbd>⌃⌘F</kbd>, which failed for the same reason, work too.</li>
 </ul>
 <h3 id="v0.2.0-rc.32" class="ver-entry">v0.2.0-rc.32<span class="meta">2026-12-31</span></h3>
 <ul>
