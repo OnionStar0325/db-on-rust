@@ -102,6 +102,8 @@ pub struct ServerConfig {
     pub static_dir: Option<PathBuf>,
     /// 접속 목록과 스키마 캐시를 데이터 폴더에 파일로 저장 (비밀번호는 OS 자격 증명 저장소)
     pub persist: bool,
+    /// `persist` 일 때 비밀번호를 둘 곳. 없으면 OS 자격 증명 저장소. 시험에서는 꼭 메모리 저장소를 넣는다
+    pub secrets: Option<Arc<dyn store::SecretStore>>,
     /// 데스크톱 앱으로 실행 중 (폴더 열기, 파일로 내보내기 같은 로컬 기능 허용)
     pub desktop: bool,
     /// 원격 허용 모드의 접근 토큰. 있으면 모든 요청에 이 토큰(쿠키 또는 헤더)이 필요하다 (access_guard)
@@ -175,6 +177,7 @@ impl ServerConfig {
             extra_origins,
             static_dir: None,
             persist: false,
+            secrets: None,
             desktop: false,
             access_token: None,
             account_verifier: None,
@@ -336,9 +339,10 @@ pub async fn build_app(cfg: ServerConfig) -> Router {
     ];
 
     // 파일 저장: 저장된 접속 목록이 있으면 그것을 쓰고, 처음이면 데모 SQLite 접속만 만들어 저장한다.
-    let store: Option<Arc<store::Store>> = cfg
-        .persist
-        .then(|| Arc::new(store::Store::new(cfg.data_dir.clone(), Arc::new(store::OsSecretStore))));
+    let store: Option<Arc<store::Store>> = cfg.persist.then(|| {
+        let secrets = cfg.secrets.clone().unwrap_or_else(|| Arc::new(store::OsSecretStore::open()));
+        Arc::new(store::Store::new(cfg.data_dir.clone(), secrets))
+    });
     // 닫은 탭의 본문 파일 정리
     if let Some(s) = &store {
         s.remove_orphan_tab_bodies();

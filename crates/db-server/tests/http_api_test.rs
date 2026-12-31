@@ -8,6 +8,7 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use db_server::store::MemorySecretStore;
 use db_server::{build_app, ServerConfig};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
@@ -299,13 +300,37 @@ async fn unsaved_key_requires_login_and_is_kept_in_memory() {
     assert_eq!(me["login_required"], json!(false));
 }
 
+/// 파일 저장을 켠 서버. 비밀번호는 메모리 저장소에 둔다
+async fn saving_app(tag: &str) -> (axum::Router, std::sync::Arc<MemorySecretStore>) {
+    let secrets = std::sync::Arc::new(MemorySecretStore::default());
+    let mut cfg = ServerConfig::loopback(PORT, data_dir(tag));
+    cfg.persist = true;
+    cfg.secrets = Some(secrets.clone());
+    (build_app(cfg).await, secrets)
+}
+
+/// 저장소를 넣지 않고 저장을 켜면 실제 OS 자격 증명 저장소를 열기 전에 멈춘다
+#[tokio::test]
+#[should_panic(expected = "OS credential store")]
+async fn persisting_without_a_secret_store_fails_in_tests() {
+    let mut cfg = ServerConfig::loopback(PORT, data_dir("os-store"));
+    cfg.persist = true;
+    let _ = build_app(cfg).await;
+}
+
+#[tokio::test]
+async fn saved_passwords_go_to_the_configured_store() {
+    let (app, secrets) = saving_app("secrets").await;
+    let body = json!({ "name": "c", "level": "local", "connection_url": "postgres://u:hidden@db.example/app" });
+    let (_, c) = call(&app, "POST", "/api/connections", Some(body)).await;
+    assert!(c["id"].is_string(), "{c}");
+    assert!(secrets.0.lock().unwrap().values().any(|v| v == "hidden"));
+}
+
 /// 에디터 탭 본문: 요청 본문 기본 한도(2MB)와 화면 상태 한도(8MB)를 넘는 탭도 저장하고 다시 읽는다
 #[tokio::test]
 async fn tab_bodies_are_saved_per_tab_beyond_default_limits() {
-    let dir = data_dir("tabs");
-    let mut cfg = ServerConfig::loopback(PORT, dir.clone());
-    cfg.persist = true;
-    let app = build_app(cfg).await;
+    let (app, _) = saving_app("tabs").await;
     let put = |id: &'static str, sql: String| {
         let app = app.clone();
         async move {

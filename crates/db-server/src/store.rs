@@ -154,17 +154,29 @@ fn percent_decode(s: &str) -> String {
 
 // ---------------------------------------------------------------- 비밀번호 저장소
 
-pub trait SecretStore: Send + Sync {
+pub trait SecretStore: Send + Sync + std::fmt::Debug {
     fn get(&self, key: &str) -> Result<Option<String>, String>;
     fn set(&self, key: &str, secret: &str) -> Result<(), String>;
     fn delete(&self, key: &str) -> Result<(), String>;
     fn name(&self) -> &'static str;
 }
 
-/// OS 자격 증명 저장소
-pub struct OsSecretStore;
+/// OS 자격 증명 저장소. [`OsSecretStore::open`] 으로만 만들 수 있다
+#[derive(Debug)]
+pub struct OsSecretStore(());
 
 impl OsSecretStore {
+    /// 시험에서 부르면 패닉한다: 시험이 사용자의 실제 비밀번호를 읽거나 지우지 못하게 한다.
+    /// 시험은 `ServerConfig::secrets` 에 [`MemorySecretStore`] 를 넣는다
+    pub fn open() -> Self {
+        let exe = std::env::current_exe().unwrap_or_default();
+        assert!(
+            !cfg!(test) && !is_cargo_test_exe(&exe),
+            "tests must not use the OS credential store: set ServerConfig::secrets to a MemorySecretStore"
+        );
+        Self(())
+    }
+
     fn entry(key: &str) -> Result<keyring::Entry, String> {
         keyring::Entry::new(SERVICE, key).map_err(|e| e.to_string())
     }
@@ -195,8 +207,16 @@ impl SecretStore for OsSecretStore {
     }
 }
 
+/// cargo 가 만든 시험 실행 파일(`target/…/deps/이름-16자리 해시`)인지. 통합 시험은 이 크레이트를 `cfg(test)` 없이 빌드하므로
+/// 실행 파일의 자리로 가린다. 앱은 `deps` 밖에 해시 없는 이름으로 있다
+fn is_cargo_test_exe(exe: &Path) -> bool {
+    let in_deps = exe.parent().and_then(Path::file_name).is_some_and(|d| d == "deps");
+    let hashed = exe.file_stem().and_then(|s| s.to_str()).and_then(|s| s.rsplit_once('-'));
+    in_deps && hashed.is_some_and(|(_, hash)| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// 테스트용 메모리 저장소
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct MemorySecretStore(pub std::sync::Mutex<std::collections::HashMap<String, String>>);
 
 impl SecretStore for MemorySecretStore {
@@ -940,8 +960,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[test]
+    #[should_panic(expected = "OS credential store")]
+    fn tests_cannot_open_the_os_credential_store() {
+        OsSecretStore::open();
+    }
+
+    #[test]
+    fn only_cargo_test_executables_are_refused() {
+        for (path, refused) in [
+            ("/w/target/debug/deps/http_api_test-0123456789abcdef.exe", true),
+            ("/w/target/release/deps/db_server-0123456789abcdef", true),
+            ("/w/target/debug/db-server.exe", false),
+            ("/w/target/release/db-desktop.exe", false),
+            ("/Applications/db-on-rust.app/Contents/MacOS/db-desktop", false),
+            ("/opt/deps/db-desktop", false),
+            ("", false),
+        ] {
+            assert_eq!(is_cargo_test_exe(Path::new(path)), refused, "{path}");
+        }
+        assert!(is_cargo_test_exe(&std::env::current_exe().unwrap()));
+    }
+
     /// 쓰기/삭제 호출 횟수를 세는 자격 증명 저장소
-    #[derive(Default)]
+    #[derive(Debug, Default)]
     struct CountingSecretStore {
         inner: MemorySecretStore,
         writes: std::sync::atomic::AtomicUsize,
