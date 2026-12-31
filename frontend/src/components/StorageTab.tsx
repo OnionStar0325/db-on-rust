@@ -3,6 +3,7 @@ import { useMessage } from './MessageDialog';
 import { FolderOpen, Download, Upload, Trash2, AlertCircle, CheckCircle2, ShieldCheck } from 'lucide-react';
 import { useI18n, TFunction } from '../i18n';
 import { postJson } from '../utils/api';
+import { trackWork } from '../utils/activeWork';
 import { deniedText, readDenied } from '../utils/passwordAccess';
 import { localizeServerNote } from '../utils/serverNotes';
 
@@ -95,7 +96,10 @@ export const StorageTab: React.FC<Props> = ({ onConnectionsChanged, onCacheChang
       if (includePasswords && !(await confirmDialog.confirm({ message: t('storage.confirmPasswords') }))) return;
       if (info?.desktop) {
         // 데스크톱: 다운로드 폴더에 직접 저장
-        const r = await exportApi<{ path: string }>('/api/connections/export-file', { include_passwords: includePasswords, lang }, t);
+        const r = await trackWork(
+          { kind: 'export', name: t('storage.colConnection') },
+          exportApi<{ path: string }>('/api/connections/export-file', { include_passwords: includePasswords, lang }, t),
+        );
         setExportedPath(r.path);
         setMessage({ ok: true, text: t('storage.exported', { path: r.path }) });
       } else {
@@ -118,7 +122,10 @@ export const StorageTab: React.FC<Props> = ({ onConnectionsChanged, onCacheChang
       } catch {
         throw new Error(t('storage.importInvalid'));
       }
-      const r = await api<{ created: number; skipped: number; errors: string[] }>('/api/connections/import', { data });
+      const r = await trackWork(
+        { kind: 'import', name: file.name },
+        api<{ created: number; skipped: number; errors: string[] }>('/api/connections/import', { data }),
+      );
       setMessage({
         ok: r.errors.length === 0,
         text: t('storage.imported', { created: r.created, skipped: r.skipped }) + (r.errors.length ? ` — ${r.errors.map((e) => localizeServerNote(e, t)).join('; ')}` : ''),

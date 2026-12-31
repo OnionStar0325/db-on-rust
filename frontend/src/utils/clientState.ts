@@ -61,6 +61,9 @@ export const reportSave = (what: string, problem: SaveProblem | null) => {
   else unreported.push(problem);
 };
 
+/** 저장하지 못하고 있는 내용이 있는지 */
+export const hasSaveProblem = () => failing.size > 0;
+
 /** 저장 실패를 받는다. 화면이 뜨기 전에 생긴 것도 이때 전달한다 (해제 함수 반환) */
 export const onSaveProblem = (fn: (p: SaveProblem) => void) => {
   problemListener = fn;

@@ -4,6 +4,7 @@ import { dropStoredCursors, isSessionCursor } from '../tabs/resultSlots';
 import type { TxMode } from '../types';
 import { postJson } from '../utils/api';
 import { localizeServerNote } from '../utils/serverNotes';
+import { startWork } from '../utils/activeWork';
 import type { CursorActions } from './cursorActions';
 import { envBadgeOf, envNameOf, txModeOf } from './helpers';
 import type { AppState, TxResponse } from './state';
@@ -16,6 +17,9 @@ export function createTxActions(s: AppState & Pick<CursorActions, 'dropBuffer'>)
     setTabs((prev) => prev.map((x) => (x.id === id ? { ...x, ...patch } : x)));
 
   const txRequest = async (action: 'commit' | 'rollback' | 'close', body: Record<string, unknown>): Promise<TxResponse> => {
+    // 커밋하는 동안 앱을 닫으면 반영됐는지 알 수 없다: 닫기 확인에 실행 중인 작업으로 넣는다
+    const commits = action === 'commit' || (action === 'close' && body.commit === true);
+    const endWork = commits ? startWork({ kind: 'commit', sessionId: String(body.session_id) }) : null;
     try {
       const res = await postJson(`/api/tx/${action}`, body);
       if (!res.ok) return { open: true, pending: true, error: `HTTP ${res.status}` };
@@ -23,6 +27,8 @@ export function createTxActions(s: AppState & Pick<CursorActions, 'dropBuffer'>)
       return r.error ? { ...r, error: localizeServerNote(r.error, t) } : r;
     } catch (err) {
       return { open: true, pending: true, error: String(err) };
+    } finally {
+      endWork?.();
     }
   };
 

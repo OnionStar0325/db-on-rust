@@ -13,6 +13,7 @@ import { postJson } from '../utils/api';
 import { canCancelFrom } from '../utils/browserKeys';
 import { lazyTextRef } from '../utils/modelText';
 import { dbKindFromUrl } from '../utils/dbKind';
+import { closeConfirmOpen } from './closeGuard';
 import { LARGE_SQL_COMMIT_DELAY, SQL_COMMIT_DELAY, currentSchemaQuery } from './helpers';
 
 /**
@@ -252,6 +253,7 @@ export function useGlobalShortcuts(settings: Settings, handleActionRef: RefObjec
     // 데스크톱 앱: WebView2 가 먹는 키(Ctrl+F4)를 앱이 받아 이 함수로 넘긴다 (그 키에 묶인 동작 실행)
     const w = window as unknown as { __dbtoolKey?: (combo: string) => void };
     w.__dbtoolKey = (combo: string) => {
+      if (closeConfirmOpen()) return;
       const id = ACTION_IDS.find((a) => settings.keymap[a] === combo);
       if (id) handleActionRef.current(id);
     };
@@ -265,7 +267,7 @@ export function useGlobalShortcuts(settings: Settings, handleActionRef: RefObjec
 /**
  * 웹 빌드(브라우저): 브라우저 탭을 닫거나 새로고침할 때 "사이트를 나갈까요?" 를 묻는다.
  * Ctrl+F4 는 브라우저가 먼저 처리해 브라우저 탭을 닫으므로, 실수로 눌러도 작업을 잃지 않게 한다.
- * SQL 이 들어 있는 탭이 있을 때만 묻는다. 데스크톱 앱(window.ipc)은 창 닫기 흐름이 따로 있어 묻지 않는다.
+ * SQL 이 들어 있는 탭이 있을 때만 묻는다. 데스크톱 앱(window.ipc)은 앱을 닫을 때 useCloseGuard 가 묻는다.
  */
 export function useLeaveGuard(hasWork: () => boolean) {
   const ref = useRef(hasWork);

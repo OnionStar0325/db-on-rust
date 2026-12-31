@@ -1,7 +1,7 @@
 import { createTab, multiSessionId, nextTabName, persistTabs } from '../tabs/tabs';
 import type { TabState } from '../tabs/tabs';
 import { dropTableDef, getTableDef, putTableDef, reloadTableDef } from '../tabs/tableDef';
-import { closeSlot, openCursorsOf, slotHasPending, switchSlot } from '../tabs/resultSlots';
+import { closeSlot, openCursorsOf, slotHasPending, switchSlot, tabHasPending } from '../tabs/resultSlots';
 import type { ConnectionProfile } from '../types';
 import { postJson } from '../utils/api';
 import { dbKindFromUrl } from '../utils/dbKind';
@@ -22,7 +22,7 @@ export function createTabActions(
     t, message, tabs, setTabs, activeTabId, setActiveTabId, perConnection, connections, currentConnection, setCurrentConnection,
     currentConnRef, sqlRef, replaceSql, selectionRef, gridActiveRef, pendingRun, lastRun, isRunning, multiRun, setMultiRun,
     queryResult, setQueryResult, gridContext, setGridContext, fetchInfo, setFetchInfo, dirtyCells, setDirtyCells, newRows, setNewRows,
-    deletedRows, setDeletedRows, selectedCellData, setSelectedCellData, applySql, setApplySql, applyError, setApplyError, pendingCount,
+    deletedRows, setDeletedRows, selectedCellData, setSelectedCellData, applySql, setApplySql, applyError, setApplyError,
     setTargetPickerOpen, setCacheVersion, closeCursor, txRequest, dropSessionCursor, handleCancel, resetGridUndo,
     layout, setLayout, setResultSeq, abortOf, activeTabIdRef, tabActionsRef, runConfirmedRef, applying,
   } = s;
@@ -455,11 +455,7 @@ export function createTabActions(
     for (const id of ids) {
       const target = tabs.find((x) => x.id === id);
       if (!target) continue;
-      const isActive = id === activeTabId;
-      // 보관 중인 결과 그리드의 변경도 본다
-      const hasPending =
-        (isActive ? pendingCount > 0 : slotHasPending(target)) || target.resultSlots.some(slotHasPending);
-      if (hasPending && !(await message.confirm({ message: t('tab.confirmClose', { name: target.name }), danger: true }))) continue;
+      if (tabHasPending(id === activeTabId ? liveOf(target) : target) && !(await message.confirm({ message: t('tab.confirmClose', { name: target.name }), danger: true }))) continue;
       if (target.txPending && !(await message.confirm({ message: t('tx.confirmCloseTab', { name: target.name }), danger: true }))) continue;
       closing.push(target);
     }

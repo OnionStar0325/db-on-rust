@@ -2,6 +2,7 @@ import { DataValue } from '../types';
 import { textOf } from './dataValue';
 import { jsonOf, stringifyExact } from './losslessJson';
 import { postJson } from './api';
+import { trackWork } from './activeWork';
 
 export type ExportFormat = 'csv' | 'tsv' | 'json' | 'md' | 'xlsx';
 
@@ -61,7 +62,7 @@ const isDesktop = (): Promise<boolean> => {
  * (웹뷰의 파일 다운로드에 의존하지 않음). 웹은 브라우저 다운로드를 쓰고 null 을 돌려준다.
  */
 export const saveExport = (name: string, format: ExportFormat, table: ExportTable): Promise<string | null> =>
-  format === 'xlsx' ? saveXlsx(name, table) : saveTextFile(
+  format === 'xlsx' ? trackWork({ kind: 'export', name: `${name}.xlsx` }, saveXlsx(name, table)) : saveTextFile(
     name,
     format,
     format === 'csv' ? toCsv(table) : format === 'tsv' ? toTsv(table) : format === 'md' ? toMarkdown(table) : toJson(table),
@@ -96,7 +97,10 @@ const MIME: Record<SaveExt, string> = {
 export type SaveExt = Exclude<ExportFormat, 'xlsx'> | 'sql';
 
 /** 텍스트 파일 저장. 저장 위치 규칙은 saveExport 와 같다 */
-export const saveTextFile = async (name: string, format: SaveExt, content: string): Promise<string | null> => {
+export const saveTextFile = (name: string, format: SaveExt, content: string): Promise<string | null> =>
+  trackWork({ kind: 'export', name: `${name}.${format}` }, writeTextFile(name, format, content));
+
+const writeTextFile = async (name: string, format: SaveExt, content: string): Promise<string | null> => {
   if (await isDesktop()) {
     const res = await postJson('/api/export/save-file', { name, ext: format, content });
     if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);

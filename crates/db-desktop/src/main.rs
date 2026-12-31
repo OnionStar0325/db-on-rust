@@ -2,7 +2,8 @@
 //!
 //! - 서버는 같은 프로세스 안에서 127.0.0.1 의 임의 포트로 열리고, 창은 그 주소를 로드한다.
 //!   (외부에서 접근할 수 없고, Host/Origin 검사로 다른 웹사이트의 호출도 막는다)
-//! - 창을 닫으면 서버도 함께 종료된다. 닫기 직전에 화면 상태(에디터 탭/설정)를 서버 데이터 폴더에 저장하도록
+//! - 창을 닫으면 서버도 함께 종료된다. 닫기 전에 페이지에 물어 적용하지 않은 변경, 커밋하지 않은 트랜잭션, 실행 중인 작업이
+//!   있으면 확인 창을 띄운다 (순서는 `closing`). 닫기로 하면 화면 상태(에디터 탭/설정)를 서버 데이터 폴더에 저장하도록
 //!   페이지에 요청하고, 저장이 끝났다는 IPC 를 받거나 5초가 지나면 종료한다 (재실행 시 같은 탭 구성으로 복원).
 //! - 데이터(데모 SQLite 등)는 사용자 데이터 폴더에 둔다. `DBTOOL_DATA_DIR` 로 바꿀 수 있다.
 //! - Windows 는 WebView2 런타임이 필요하다 (Windows 11 에는 기본 포함).
@@ -10,7 +11,7 @@
 //! - Windows: WebView2 는 Ctrl+F4 를 브라우저 단축키(탭 닫기)로 먹어 페이지에 전달하지 않는다.
 //!   그 키를 네이티브에서 받아 페이지의 키맵(`window.__dbtoolKey`)으로 넘긴다 (앱의 탭 닫기 등).
 //!   Alt+F4(창 닫기)는 그대로 둔다.
-//! - macOS: 메뉴 막대(앱·편집·윈도우)를 건다 (`mac_menu`). ⌘Q 는 창 닫기와 같은 흐름으로 저장 후 종료한다.
+//! - macOS: 메뉴 막대(앱·편집·윈도우)를 건다 (`mac_menu`). ⌘Q 와 Dock 의 종료는 창 닫기와 같은 흐름을 탄다.
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
 use db_server::account::{AccountVerifier, Denied};
@@ -20,7 +21,9 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tao::dpi::LogicalSize;
-use tao::event::{Event, StartCause, WindowEvent};
+#[cfg(target_os = "macos")]
+use tao::event::StartCause;
+use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::{Icon, WindowBuilder};
 use wry::{NewWindowResponse, WebContext, WebViewBuilder};
@@ -28,8 +31,10 @@ use wry::{NewWindowResponse, WebContext, WebViewBuilder};
 mod closing;
 #[cfg(target_os = "macos")]
 mod mac_menu;
+#[cfg(target_os = "macos")]
+mod mac_quit;
 
-use closing::{close_step, CloseSource, CloseStep};
+use closing::{CloseSource, CloseStep, Closing, PageMessage};
 
 /// 내장 함수 자료가 가리키는 공식 문서 주소인가 (이 주소만 시스템 브라우저로 넘긴다)
 fn is_doc_url(url: &str) -> bool {
@@ -51,14 +56,25 @@ fn open_in_browser(url: &str) {
     let _ = std::process::Command::new(program).arg(url).spawn();
 }
 
+const TITLE: &str = concat!("db-on-rust ", env!("CARGO_PKG_VERSION"));
+
+/// 페이지에 닫아도 되는지 묻는다 (frontend/src/app/closeGuard.ts)
+const ASK_SCRIPT: &str = "window.__dbtoolAskClose ? window.__dbtoolAskClose() : window.ipc.postMessage('close:go')";
+/// 페이지에 화면 상태 저장을 요청한다 (frontend/src/utils/clientState.ts)
+const FLUSH_SCRIPT: &str = concat!(
+    "(window.__dbtoolFlush ? window.__dbtoolFlush() : Promise.resolve())",
+    ".catch(() => undefined)",
+    ".finally(() => window.ipc && window.ipc.postMessage('flushed'))",
+);
+
 /// 페이지 → 앱 알림
 enum UserEvent {
-    /// 종료 전 화면 상태 저장 완료
-    Flushed,
+    /// 닫기 확인과 종료 전 저장에 대한 페이지의 답
+    Page(PageMessage),
     /// WebView2 가 먹은 단축키를 페이지 키맵으로 넘긴다 (예: "Ctrl+F4")
     #[cfg_attr(not(windows), allow(dead_code))]
     Key(&'static str),
-    /// 메뉴의 종료(⌘Q): 창 닫기와 같이 저장 후 종료 (macOS)
+    /// 메뉴의 종료(⌘Q)와 Dock 의 종료: 창 닫기와 같은 흐름 (macOS)
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Quit,
 }
@@ -182,10 +198,17 @@ fn main() {
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+    #[cfg(target_os = "macos")]
+    {
+        let proxy = std::sync::Mutex::new(event_loop.create_proxy());
+        mac_quit::install(move || {
+            proxy.lock().is_ok_and(|proxy| proxy.send_event(UserEvent::Quit).is_ok())
+        });
+    }
     #[cfg(windows)]
     let key_proxy = event_loop.create_proxy();
     let window = WindowBuilder::new()
-        .with_title(concat!("db-on-rust ", env!("CARGO_PKG_VERSION")))
+        .with_title(TITLE)
         .with_window_icon(window_icon())
         .with_inner_size(LogicalSize::new(1440.0, 900.0))
         .with_min_inner_size(LogicalSize::new(960.0, 600.0))
@@ -213,10 +236,9 @@ fn main() {
                 NewWindowResponse::Allow
             }
         })
-        // 페이지가 종료 전 저장을 마치면 "flushed" 를 보낸다
         .with_ipc_handler(move |req| {
-            if req.body() == "flushed" {
-                let _ = proxy.send_event(UserEvent::Flushed);
+            if let Some(message) = PageMessage::parse(req.body()) {
+                let _ = proxy.send_event(UserEvent::Page(message));
             }
         })
         .build(&window)
@@ -230,8 +252,11 @@ fn main() {
     #[cfg(target_os = "macos")]
     let mut app_menu = None;
 
-    let mut closing = false;
-    event_loop.run(move |event, _, control_flow| {
+    let mut closing = Closing::new();
+    // 응답이 없을 때 창 제목에 붙일 안내 (페이지가 화면 언어로 보낸다)
+    let mut stuck_hint = String::new();
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+    event_loop.run(move |event, target, control_flow| {
         #[cfg(target_os = "macos")]
         if let Event::NewEvents(StartCause::Init) = &event {
             if let Some(proxy) = menu_proxy.take() {
@@ -245,43 +270,63 @@ fn main() {
         }
         #[cfg(target_os = "macos")]
         let _ = &app_menu;
-        match event {
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } | Event::UserEvent(UserEvent::Quit) => {
-                let source = if matches!(event, Event::UserEvent(_)) { CloseSource::Menu } else { CloseSource::Window };
-                match close_step(closing, source) {
-                    CloseStep::SaveThenExit => {}
-                    CloseStep::ExitNow => {
-                        *control_flow = ControlFlow::Exit;
-                        return;
-                    }
-                    CloseStep::KeepWaiting => return,
+        let now = Instant::now();
+        let was_stuck = closing.stuck();
+        let mut step = match event {
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => closing.request(CloseSource::Window, now),
+            Event::UserEvent(UserEvent::Quit) => closing.request(CloseSource::Menu, now),
+            Event::UserEvent(UserEvent::Page(message)) => {
+                let step = closing.page(&message, now);
+                if let PageMessage::Ready(hint) = message {
+                    stuck_hint = hint;
                 }
-                // 창은 바로 숨기고, 페이지에 화면 상태 저장을 요청한 뒤 끝나면(또는 시간 초과 시) 종료.
-                // 수십 MB 탭 본문도 저장할 수 있게 넉넉히 기다린다 (보통은 바로 끝난다)
-                closing = true;
+                step
+            }
+            Event::UserEvent(UserEvent::Key(combo)) => {
+                if !closing.saving() {
+                    let _ = webview.evaluate_script(&format!("window.__dbtoolKey && window.__dbtoolKey({combo:?})"));
+                }
+                CloseStep::Nothing
+            }
+            _ => closing.tick(now),
+        };
+        match step {
+            CloseStep::Ask => {
+                let _ = webview.evaluate_script(ASK_SCRIPT);
+            }
+            CloseStep::ShowWindow => {
+                // 가린 앱(⌘H)을 Dock 에서 종료한 경우
+                #[cfg(target_os = "macos")]
+                tao::platform::macos::EventLoopWindowTargetExtMacOS::show_application(target);
+                if window.is_minimized() {
+                    window.set_minimized(false);
+                }
+                if !window.is_focused() {
+                    window.set_focus();
+                }
+                let _ = webview.focus();
+            }
+            // 창은 바로 숨기고, 페이지에 화면 상태 저장을 요청한 뒤 끝나면(또는 시간 초과 시) 종료
+            CloseStep::Save => {
                 window.set_visible(false);
-                let flushed = webview.evaluate_script(
-                    concat!(
-                        "(window.__dbtoolFlush ? window.__dbtoolFlush() : Promise.resolve())",
-                        ".catch(() => undefined)",
-                        ".finally(() => window.ipc && window.ipc.postMessage('flushed'))",
-                    ),
-                );
-                *control_flow = if flushed.is_ok() {
-                    ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(5000))
-                } else {
-                    ControlFlow::Exit
-                };
+                if webview.evaluate_script(FLUSH_SCRIPT).is_err() {
+                    step = CloseStep::Exit;
+                }
             }
-            Event::UserEvent(UserEvent::Flushed) if closing => *control_flow = ControlFlow::Exit,
-            Event::UserEvent(UserEvent::Key(combo)) if !closing => {
-                let _ = webview.evaluate_script(&format!("window.__dbtoolKey && window.__dbtoolKey({combo:?})"));
-                *control_flow = ControlFlow::Wait;
-            }
-            Event::NewEvents(StartCause::ResumeTimeReached { .. }) if closing => *control_flow = ControlFlow::Exit,
-            _ if !closing => *control_flow = ControlFlow::Wait,
-            _ => {}
+            CloseStep::Nothing | CloseStep::WarnStuck | CloseStep::Exit => {}
         }
+        if closing.stuck() != was_stuck {
+            if closing.stuck() {
+                window.set_title(&format!("{TITLE} - {stuck_hint}"));
+            } else {
+                window.set_title(TITLE);
+            }
+        }
+        *control_flow = match (step, closing.deadline()) {
+            (CloseStep::Exit, _) => ControlFlow::Exit,
+            (_, Some(until)) => ControlFlow::WaitUntil(until),
+            _ => ControlFlow::Wait,
+        };
     });
 }
 

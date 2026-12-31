@@ -24,6 +24,8 @@ png = "0.17"
 # macOS: 메뉴 막대 (⌘Q 종료, ⌘H 가리기, 편집 메뉴의 ⌘C/⌘V 등). tao 와 같은 objc2 0.6 을 쓴다
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { version = "0.22", default-features = false }
+# Dock 의 종료를 받는다 (mac_quit)
+objc2 = "0.6"
 
 # Windows: WebView2 가 브라우저 단축키로 먹는 키(Ctrl+F4)를 받아 페이지로 넘긴다 (wry 와 같은 버전)
 [target.'cfg(windows)'.dependencies]

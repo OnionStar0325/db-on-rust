@@ -176,3 +176,7 @@ export const closeSlot = (tab: TabState, id: string): SlotChange | null => {
 
 /** 결과에 적용하지 않은 변경이 있는지 */
 export const slotHasPending = (s: Pick<ResultSlot, 'dirtyCells' | 'newRows' | 'deletedRows'>) => pendingOf(s) > 0;
+
+/** 탭에 적용하지 않은 변경이 있는지 (보관 중인 결과 그리드도 본다). 활성 탭은 실시간 값을 넣은 탭으로 부른다 */
+export const tabHasPending = (tab: Pick<TabState, 'dirtyCells' | 'newRows' | 'deletedRows' | 'resultSlots'>) =>
+  slotHasPending(tab) || tab.resultSlots.some(slotHasPending);

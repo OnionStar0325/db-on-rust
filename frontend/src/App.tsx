@@ -43,6 +43,10 @@ import { DEFAULT_SQL, NO_KEYS, RunMode, firstLine, txModeOf } from './app/helper
 import type { AppState, FetchChunk } from './app/state';
 import { clamp, fitSides, maxBottom, maxRight, maxSidebar, MIN_BOTTOM, MIN_RIGHT, MIN_SIDEBAR } from './app/panelSizes';
 import { NARROW_RIGHT, NARROW_SIDEBAR, useCurrentSchema, useEditorSql, useGlobalShortcuts, useInitialConnections, useLeaveGuard, useTxHeartbeat, useViewport } from './app/hooks';
+import { useCloseGuard } from './app/closeGuard';
+import { unfinishedWork } from './app/unfinished';
+import { CloseConfirm } from './components/CloseConfirm';
+import { activeWork } from './utils/activeWork';
 import { ChevronRight } from 'lucide-react';
 import { ShellList, createSession, fetchShells, getSnapshot as terminalSnapshot, setAppKeys, subscribe as subscribeTerminals } from './terminal/terminalStore';
 import { createCursorActions } from './app/cursorActions';
@@ -578,6 +582,12 @@ export default function App() {
     return hasSql(sqlRef.current) || tabsRef.current.some((x) => hasSql(x.sql));
   });
 
+  // 데스크톱 앱: 닫으면 잃는 것이 있으면 닫기 전에 묻는다
+  const closeGuard = useCloseGuard(
+    () => unfinishedWork({ tabs: tabActions.syncedTabs(), connections, runningTabs, applyingTabId: applying === 'idle' ? null : activeTabId, work: activeWork() }),
+    t('close.stuckHint'),
+  );
+
   // 멀티 DB 결과 보기 방식 (탭별). BottomPanel 이 memo 이므로 고정 참조
   const activeTabIdForView = useRef(activeTabId);
   activeTabIdForView.current = activeTabId;
@@ -958,6 +968,8 @@ export default function App() {
         connError={connError}
         columnMode={columnMode}
       />
+
+      {closeGuard.work && <CloseConfirm work={closeGuard.work} onStay={closeGuard.stay} onLeave={closeGuard.leave} />}
 
       {/* 팝업 모달들 */}
       <VariableModal
