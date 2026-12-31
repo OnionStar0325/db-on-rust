@@ -153,14 +153,17 @@ export interface MultiDbRun {
 export interface ConsoleEntry {
   id: number;
   time: string;
-  kind: 'query' | 'apply' | 'error' | 'fetch';
+  kind: 'query' | 'apply' | 'error' | 'fetch' | 'cancel';
   sql: string;
   ms?: number;
   rows?: number;
   affected?: number;
   /** fetch 로그: 추가로 불러온 행 수(rows)와 현재까지 로드된 총 행 수 */
   total?: number;
+  /** 오류 내용. cancel 로그: 취소한 실행이 어떻게 끝났는지 */
   error?: string;
+  /** cancel 로그: 취소되지 않은 것이 있어 확인이 필요하다 */
+  warn?: boolean;
   /** apply 로그: 수동 커밋 세션에 반영됐지만 아직 커밋하지 않음 */
   uncommitted?: boolean;
 }

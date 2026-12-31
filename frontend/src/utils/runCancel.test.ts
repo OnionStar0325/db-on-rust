@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { postJson } from './api';
-import { cancelRun, cancelledNotice, holdCancel, isStopping, newRunId, stopAfterStatement, wasCancelled } from './runCancel';
+import { cancelRun, cancelledNotice, holdCancel, isStopping, lostReasonOf, newRunId, stopAfterStatement, wasCancelled } from './runCancel';
 
 vi.mock('./api', () => ({ postJson: vi.fn(() => Promise.resolve(new Response(null, { status: 204 }))) }));
 afterEach(() => vi.clearAllMocks());
@@ -24,6 +24,20 @@ describe('holdCancel', () => {
     holdCancel(run, true);
     stopAfterStatement(run);
     expect([isStopping(run), wasCancelled(run)]).toEqual([true, false]);
+  });
+});
+
+describe('lostReasonOf', () => {
+  it('knows whether the cancel request reached the server', async () => {
+    const [sent, lost] = [new AbortController(), new AbortController()];
+    newRunId(sent);
+    newRunId(lost);
+    cancelRun(sent);
+    vi.mocked(postJson).mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    cancelRun(lost);
+    await vi.waitFor(() => expect(lost.signal.aborted).toBe(true));
+    expect([lostReasonOf(sent), lostReasonOf(lost)]).toEqual(['noAnswer', 'requestFailed']);
+    expect(sent.signal.aborted).toBe(false);
   });
 });
 

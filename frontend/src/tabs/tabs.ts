@@ -1,3 +1,4 @@
+import type { CancelReport } from '../utils/cancelReport';
 import { DataValue, GridContext, MultiDbRun, MultiView, QueryResult, RecordField, SelectedCell, TxMode } from '../types';
 import { DEFAULT_DIFF_OPTIONS, MultiDiffOptions } from '../utils/multiDiff';
 import { LEGACY_TABS_KEY, TABS_KEY, reportSave, setStoredItem, storedTabs } from '../utils/clientState';
@@ -53,6 +54,8 @@ export interface TabState {
   multiTxPending: Record<string, boolean>;
   /** 마지막 실행의 오류 (에디터 아래에 표시, 다음 실행이나 X 버튼으로 지운다). 저장하지 않는다 */
   runError: RunError[] | null;
+  /** 마지막 실행을 취소했으면 어떻게 끝났는지 (결과 영역에 표시, 다음 실행이나 X 버튼으로 지운다). 저장하지 않는다 */
+  cancelReport: CancelReport | null;
   /** 실행 표시: 실행 중/완료된 문장 위치 (에디터 왼쪽에 표시, 다음 실행에서 지운다). 저장하지 않는다 */
   runMarks: RunMark[] | null;
   /** 다른 탭을 보는 동안 백그라운드 실행이 끝나 새 결과가 들어왔는지 (다시 열 때 결과 그리드로 전환). 저장하지 않는다 */
@@ -136,6 +139,7 @@ export const createTab = (name: string, sql: string, connectionId: string | null
   multiDiff: DEFAULT_DIFF_OPTIONS,
   multiTxPending: {},
   runError: null,
+  cancelReport: null,
   runMarks: null,
 });
 

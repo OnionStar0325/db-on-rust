@@ -647,6 +647,10 @@ export default function App() {
   const handleCloseResult = useStableCallback((id: string) => void tabActions.closeResult(id));
   const handleFetchAll = useStableCallback(() => fetchMore(true));
   const handleClearConsole = useCallback(() => setConsoleLog([]), []);
+  const handleDismissCancelReport = useCallback(
+    () => setTabs((list) => list.map((x) => (x.id === activeTabIdRef.current ? { ...x, cancelReport: null } : x))),
+    [setTabs],
+  );
 
   const tabItems: TabItem[] = tabs.map((x) => {
     const live = x.id === activeTabId;
@@ -899,6 +903,8 @@ export default function App() {
               onSelectResult={handleSelectResult}
               onCloseResult={handleCloseResult}
               resultLocked={tabActions.resultLocked()}
+              cancelReport={activeTab?.cancelReport}
+              onDismissCancelReport={handleDismissCancelReport}
               terminalEnabled={!!shellList?.enabled}
               shells={shellList?.shells}
               defaultShellId={defaultShellId}

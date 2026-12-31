@@ -7,12 +7,15 @@
  * 서버 응답이 오래 오지 않으면(서버는 최대 10초 기다림) 그때 요청을 끊는다.
  */
 import { postJson } from './api';
+import type { LostReason } from './cancelReport';
 
 /** 서버가 취소를 기다리는 시간(10초)보다 넉넉히 기다린 뒤 요청을 끊는다 */
 const ABORT_FALLBACK_MS = 15_000;
 
 const runIds = new WeakMap<AbortController, Set<string>>();
 const cancelled = new WeakSet<AbortController>();
+/** 취소 요청을 서버에 전하지 못한 실행 */
+const requestFailed = new WeakSet<AbortController>();
 /** 지금 실행 중인 문장이 취소할 수 없는 문장(Oracle DDL, PL/SQL)인 실행 */
 const held = new WeakSet<AbortController>();
 /** 지금 문장까지만 실행하고 남은 문장은 실행하지 않을 실행 */
@@ -51,9 +54,22 @@ export const cancelRun = (controller: AbortController | null | undefined): void 
     controller.abort();
     return;
   }
-  for (const id of ids) postJson('/api/query/cancel', { run_id: id }).catch(() => controller.abort());
+  for (const id of ids) {
+    postJson('/api/query/cancel', { run_id: id }).then(
+      (res) => {
+        if (!res.ok) requestFailed.add(controller);
+      },
+      () => {
+        requestFailed.add(controller);
+        controller.abort();
+      },
+    );
+  }
   setTimeout(() => controller.abort(), ABORT_FALLBACK_MS);
 };
+
+/** 취소한 실행의 응답을 받지 못했을 때 그 이유 */
+export const lostReasonOf = (controller: AbortController): LostReason => (requestFailed.has(controller) ? 'requestFailed' : 'noAnswer');
 
 /** 사용자가 취소한 실행인지 (취소된 실행의 결과는 보여 주지 않는다. 알릴 것은 cancelledNotice 가 정한다) */
 export const wasCancelled = (controller: AbortController): boolean => cancelled.has(controller);
@@ -67,7 +83,8 @@ export interface CancelledRun {
 }
 
 /**
- * 취소한 실행에서 사용자에게 알려야 할 것. 보통은 없다(조용히 끝낸다). "취소됨"과 사실이 다를 때만 알린다.
+ * 취소한 실행에서 대화 상자로도 알려야 할 것. 보통은 없다. "취소됨"과 사실이 다를 때만 알린다.
+ * (어떻게 끝났는지는 늘 결과 영역과 Console Output 에 표시한다: cancelReport.ts)
  * - finished: 취소가 닿기 전에 끝나 데이터에 반영됐다 (수동 커밋이면 트랜잭션에 남았다)
  * - sessionLost: 수동 커밋 세션이 닫혀 그 전의 커밋하지 않은 변경도 롤백됐다
  * - note: 서버가 덧붙인 설명 (서버에서 아직 끝나지 않은 문장 등)

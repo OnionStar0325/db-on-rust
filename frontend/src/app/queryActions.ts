@@ -1,7 +1,9 @@
 import type { RunError, RunMark, TabState } from '../tabs/tabs';
 import { dropStoredCursors, markSessionCursor, openNewSlot } from '../tabs/resultSlots';
 import { localizeServerNote } from '../utils/serverNotes';
-import { cancelRun, cancelledNotice, isStopping, newRunId, throwIfCancelled, wasCancelled } from '../utils/runCancel';
+import { cancelItemOf, cancelReport, cancelReportText } from '../utils/cancelReport';
+import type { CancelItem } from '../utils/cancelReport';
+import { cancelRun, cancelledNotice, isStopping, lostReasonOf, newRunId, throwIfCancelled, wasCancelled } from '../utils/runCancel';
 import type { DatabaseKind, GridContext, PoolStatus, QueryResult } from '../types';
 import { dbTimeOf } from '../types';
 import { postJson } from '../utils/api';
@@ -225,6 +227,7 @@ export function createQueryActions(
     // 새 실행: 이전 실행의 오류 표시와 실행 표시(완료 표시 포함)를 지운다
     setTabRunError(runTabId, null);
     setTabRunMarks(runTabId, null);
+    setTabs((prev) => prev.map((x) => (x.id === runTabId && x.cancelReport ? { ...x, cancelReport: null } : x)));
     const errors: RunError[] = [];
     // 실행 표시: 실행 중인 문장은 회전, 성공한 문장은 완료, 실패한 문장은 오류 표시만 남긴다
     let marks: RunMark[] = [];
@@ -241,6 +244,19 @@ export function createQueryActions(
       setTabRunMarks(runTabId, marks.length ? marks : null);
     };
 
+    // 취소한 실행이 실제로 어떻게 끝났는지 결과 영역과 Console Output 에 남긴다
+    let current = 0;
+    let done = 0;
+    let reported = false;
+    const reportCancel = (item: CancelItem, sql: string) => {
+      reported = true;
+      const script = statements.length > 1 ? { total: statements.length, at: item.state === 'notRun' ? null : current + 1, done, failed: errors.length } : null;
+      const report = cancelReport(item, script, !!txSession, t);
+      setTabs((prev) => prev.map((x) => (x.id === runTabId ? { ...x, cancelReport: report } : x)));
+      log({ kind: 'cancel', sql, error: cancelReportText(report), warn: report.warn });
+      return report;
+    };
+
     try {
       let last: QueryResult | null = null;
       let lastSql = '';
@@ -248,6 +264,10 @@ export function createQueryActions(
       let ranDdl = false;
       for (let i = 0; i < statements.length; i++) {
         let failure: string | null = null;
+        current = i;
+        // 앞 문장의 응답을 읽는 동안 취소했으면 다음 문장을 보내지 않는다
+        if (wasCancelled(controller)) reportCancel({ state: 'notRun' }, statements[i]);
+        throwIfCancelled(controller);
         markRunning(offsetOf(i));
         holdRun(runTabId, controller, runsToCompletion(kind, statements[i]));
         const res = await postJson('/api/query/execute', {
@@ -269,21 +289,24 @@ export function createQueryActions(
           extra_connection: extraConnection || undefined,
         }, controller.signal);
         // 사용자가 취소했으면 결과를 보여 주지 않고 끝낸다 (서버가 DB 쪽에서 문장을 멈춘 뒤 응답).
-        // "취소됨"과 사실이 다르면(이미 반영됨, 이전 변경까지 롤백됨 등) 그것만 알린다
-        if (wasCancelled(controller) && res.ok) {
-          const first = (await outcomesOf(res))[0];
+        // 어떻게 끝났는지 표시하고, "취소됨"과 사실이 다르면(이미 반영됨, 이전 변경까지 롤백됨 등) 따로 알린다
+        if (wasCancelled(controller)) {
+          const first = res.ok ? (await outcomesOf(res))[0] : undefined;
+          // 취소하기 전에 끝난 조회의 결과는 보여 주지 않으므로 커서를 닫는다
+          if (first?.cursor_id) closeCursor(first.cursor_id);
           const notice = cancelledNotice(first, !!tabsRef.current?.find((x) => x.id === runTabId)?.txPending);
           if (typeof first?.tx_pending === 'boolean') setTabTx(runTabId, { txPending: first.tx_pending });
           const sql: string = first?.executed_sql ?? statements[i];
           if (notice?.kind === 'finished') {
             log({ kind: 'query', sql, ms: dbTimeOf(first.data), rows: 0, affected: notice.affected });
+          }
+          const report = reportCancel(cancelItemOf(first), notice?.kind === 'finished' ? '' : sql);
+          if (notice?.kind === 'finished') {
             message.warning(t(txSession ? 'run.finishedBeforeCancelTx' : 'run.finishedBeforeCancel', { n: notice.affected }));
           } else if (notice?.kind === 'sessionLost') {
             message.warning(t('tx.sessionReset'));
           } else if (notice) {
-            const detail = localizeServerNote(notice.text, t);
-            log({ kind: 'error', sql, error: detail });
-            setTabRunError(runTabId, [...errors, { title: t('run.cancelledTitle'), detail, offset: offsetOf(i) }]);
+            setTabRunError(runTabId, [...errors, { title: report.title, detail: localizeServerNote(notice.text, t), offset: offsetOf(i) }]);
           }
         }
         throwIfCancelled(controller);
@@ -322,6 +345,7 @@ export function createQueryActions(
         }
 
         settleRunning(!failure);
+        if (!failure) done++;
         if (failure) {
           // 팝업 대신 에디터 아래에 표시한다 (스크립트에서 계속 실행하면 오류가 쌓인다)
           errors.push({
@@ -405,8 +429,10 @@ export function createQueryActions(
         if (mode !== 'explain') loadGridContext(lastSql, runTabId, slot?.tab.resultId);
       }
     } catch (err) {
-      // 사용자가 취소한 경우(AbortError)는 조용히 종료
-      if ((err as { name?: string })?.name !== 'AbortError') {
+      if (controller.signal.aborted && !reported) {
+        // 취소했지만 실행 응답을 받지 못해 요청을 끊었다: 취소됐는지 알 수 없다
+        reportCancel(cancelItemOf(null, lostReasonOf(controller)), statements[current]);
+      } else if ((err as { name?: string })?.name !== 'AbortError') {
         console.error('Execute query failed:', err);
         setTabRunError(runTabId, [...errors, { title: t('app.queryFailedTitle'), detail: String(err) }]);
       }

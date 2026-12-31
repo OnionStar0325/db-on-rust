@@ -1,6 +1,8 @@
 import { multiSessionId } from '../tabs/tabs';
 import { localizeServerNote } from '../utils/serverNotes';
-import { cancelledNotice, isStopping, newRunId, throwIfCancelled, wasCancelled } from '../utils/runCancel';
+import { cancelItemOf, cancelReportText, multiCancelReport } from '../utils/cancelReport';
+import type { CancelTarget } from '../utils/cancelReport';
+import { cancelledNotice, isStopping, lostReasonOf, newRunId, throwIfCancelled, wasCancelled } from '../utils/runCancel';
 import type { ConnectionProfile, MultiDbResult, QueryResult } from '../types';
 import { dbTimeOf } from '../types';
 import { postJson } from '../utils/api';
@@ -79,6 +81,7 @@ export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPend
 
     const controller = new AbortController();
     startRun(tabId, controller);
+    setTabs((prev) => prev.map((x) => (x.id === tabId && x.cancelReport ? { ...x, cancelReport: null } : x)));
     type Outcome = {
       target_id: string;
       success: boolean;
@@ -95,9 +98,38 @@ export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPend
       const timeout_secs = settings.exec.queryTimeoutSec > 0 ? settings.exec.queryTimeoutSec : undefined;
       return postJson('/api/query/execute', { ...body, run_id: newRunId(controller), timeout_secs, history: true }, controller.signal);
     };
-    /** 취소된 실행은 결과를 보여 주지 않고 끝낸다. "취소됨"과 사실이 다른 대상만 알린다 */
+    // 대상별 문장 진행. round 는 지금 실행하는 차례이고 answers 는 이 차례에 받은 응답이다
+    const doneOf = new Map<string, number>();
+    const failedOf = new Map<string, number>();
+    const stopped = new Set<string>();
+    let round = 0;
+    let reported = false;
+    let answers = new Map<string, Outcome>();
+    /** 취소한 실행이 대상마다 실제로 어떻게 끝났는지 결과 영역과 Console Output 에 남긴다. sent 는 이 차례의 문장을 보냈는지 */
+    const reportCancel = (sent: boolean) => {
+      reported = true;
+      const items = plans.map((p): CancelTarget & { sql: string } => {
+        const total = p.statements.length;
+        const [done, failed] = [doneOf.get(p.c.id) ?? 0, failedOf.get(p.c.id) ?? 0];
+        const over = round >= total || stopped.has(p.c.id);
+        const item: CancelTarget['item'] = !over
+          ? sent
+            ? cancelItemOf(answers.get(p.c.id), lostReasonOf(controller))
+            : { state: 'notRun' }
+          : stopped.has(p.c.id)
+            ? { state: 'failed', detail: final.get(p.c.id)?.error ?? undefined }
+            : { state: 'finished' };
+        const at = !over && sent ? round + 1 : null;
+        return { name: p.c.name, item, script: total > 1 ? { total, at, done, failed } : null, sql: `-- [${p.c.name}]\n${p.statements[Math.min(round, total - 1)] ?? ''}` };
+      });
+      const report = multiCancelReport(items, manual, t);
+      setTabs((prev) => prev.map((x) => (x.id === tabId ? { ...x, cancelReport: report } : x)));
+      log({ kind: 'cancel', sql: [...new Set(items.map((x) => x.sql))].join('\n'), error: cancelReportText(report), warn: report.warn });
+    };
+    /** 취소된 실행은 결과를 보여 주지 않고 끝낸다. "취소됨"과 사실이 다른 대상은 대화 상자로도 알린다 */
     const endIfCancelled = (outcomes: Map<string, Outcome & { tx_reset?: boolean }>) => {
       if (!wasCancelled(controller)) return;
+      reportCancel(true);
       const lines = targets.flatMap((c) => {
         const notice = cancelledNotice(outcomes.get(c.id), !!tab?.multiTxPending[c.id]);
         if (!notice) return [];
@@ -117,6 +149,7 @@ export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPend
     /** 한 차례 실행: 대상 ID 별 응답 (HTTP 오류면 error 만 채운다) */
     const runBatch = async (batch: { c: ConnectionProfile; sql: string }[]): Promise<Map<string, Outcome>> => {
       const out = new Map<string, Outcome>();
+      answers = new Map();
       const fail = (id: string, error: string): Outcome => ({ target_id: id, success: false, error });
       if (manual) {
         await Promise.all(
@@ -125,6 +158,7 @@ export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPend
             const o = res.ok ? (await outcomesOf<Outcome & { tx_reset?: boolean }>(res))[0] : undefined;
             // 수동 커밋 세션의 연결 상태를 알 수 없어 서버가 세션을 닫았다 (커밋하지 않은 변경은 롤백됨)
             if (o?.tx_reset && !wasCancelled(controller)) message.warning(t('tx.sessionResetTarget', { name: c.name }));
+            if (o) answers.set(c.id, o);
             out.set(c.id, o ? { ...o, target_id: c.id } : fail(c.id, res.ok ? t('ds.errUnknown') : `HTTP ${res.status}`));
           }),
         );
@@ -137,6 +171,7 @@ export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPend
       }
       const res = await post({ targets: batch.map(({ c, sql }) => targetDto(c, sql)) });
       const outcomes: Outcome[] = res.ok ? await outcomesOf(res) : [];
+      answers = new Map(outcomes.map((o) => [o.target_id, o]));
       for (const { c } of batch) {
         out.set(c.id, outcomes.find((x) => x.target_id === c.id) ?? fail(c.id, res.ok ? t('ds.errUnknown') : `HTTP ${res.status}`));
       }
@@ -148,10 +183,13 @@ export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPend
     const ddlDone = new Set<string>();
     try {
       const rounds = Math.max(...plans.map((p) => p.statements.length));
-      const stopped = new Set<string>();
       for (let i = 0; i < rounds; i++) {
+        round = i;
         const batch = plans.filter((p) => i < p.statements.length && !stopped.has(p.c.id));
         if (batch.length === 0 || isStopping(controller)) break;
+        // 앞 차례의 응답을 읽는 동안 취소했으면 다음 문장을 보내지 않는다
+        if (wasCancelled(controller)) reportCancel(false);
+        throwIfCancelled(controller);
         // 대상들을 한 요청으로 실행하므로 어느 대상이 먼저 끝났는지 모른다: 이 차례가 모두 끝날 때까지 취소를 막는다
         holdRun(tabId, controller, batch.some((p) => runsToCompletion(dbKindFromUrl(p.c.connection_url), p.statements[i])));
         const outcomes = await runBatch(batch.map((p) => ({ c: p.c, sql: p.statements[i] })));
@@ -159,6 +197,7 @@ export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPend
           const o = outcomes.get(p.c.id);
           const ok = !!o?.success && !!o.data;
           const executed = `-- [${p.c.name}]\n${o?.executed_sql ?? p.statements[i]}`;
+          (ok ? doneOf : failedOf).set(p.c.id, ((ok ? doneOf : failedOf).get(p.c.id) ?? 0) + 1);
           if (ok) {
             final.set(p.c.id, { data: o!.data!, error: null, sql: p.statements[i], truncated: !!o!.has_more });
             log({ kind: 'query', sql: executed, ms: dbTimeOf(o!.data!), rows: o!.data!.total_rows, affected: o!.data!.affected_rows });
@@ -202,8 +241,9 @@ export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPend
         ).then(() => setCacheVersion((v) => v + 1));
       }
     } catch (err) {
-      // 사용자가 취소한 경우(AbortError)는 조용히 종료
-      if ((err as { name?: string })?.name !== 'AbortError') message.error(t('app.queryFailedTitle'), String(err));
+      // 취소했지만 실행 응답을 받지 못해 요청을 끊었다: 응답이 없는 대상은 취소됐는지 알 수 없다
+      if (controller.signal.aborted && !reported) reportCancel(true);
+      else if ((err as { name?: string })?.name !== 'AbortError') message.error(t('app.queryFailedTitle'), String(err));
     } finally {
       endRun(tabId);
     }

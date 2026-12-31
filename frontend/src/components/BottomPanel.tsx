@@ -18,7 +18,9 @@ import {
   History,
   SquareTerminal,
   ListTree,
-  X
+  X,
+  Ban,
+  AlertTriangle
 } from 'lucide-react';
 import { ConnectionProfile, DatabaseKind, QueryResult, DataValue, ConsoleEntry, RecordField, MultiDbRun, MultiView, dbTimeOf } from '../types';
 import { ResultGrid, Cell as GridCell } from './ResultGrid';
@@ -36,6 +38,7 @@ import { TerminalPanel } from './TerminalPanel';
 import { MultiDiffView } from './MultiDiffView';
 import { PlanTreeView } from './PlanTreeView';
 import { buildPlanTree } from '../utils/planTree';
+import type { CancelReport } from '../utils/cancelReport';
 import type { ShellInfo } from '../terminal/terminalStore';
 
 // 멀티 DB 결과 그리드는 읽기 전용: 편집 관련 props 는 고정 값 (memo 가 깨지지 않도록 모듈 상수)
@@ -123,6 +126,9 @@ interface BottomPanelProps {
   onCloseResult?: (id: string) => void;
   /** 실행·더 불러오기·적용 중: 결과 그리드를 바꾸거나 닫지 않는다 */
   resultLocked?: boolean;
+  /** 마지막 실행을 취소했으면 어떻게 끝났는지 (결과 위에 표시) */
+  cancelReport?: CancelReport | null;
+  onDismissCancelReport?: () => void;
   /** 통합 터미널을 쓸 수 있는지 (원격 허용 모드 서버면 false: 터미널 탭을 숨긴다) */
   terminalEnabled?: boolean;
   /** 서버의 셸 목록 */
@@ -203,6 +209,8 @@ export const BottomPanel = React.memo(function BottomPanel({
   onSelectResult = noop,
   onCloseResult = noop,
   resultLocked = false,
+  cancelReport = null,
+  onDismissCancelReport = noop,
   terminalEnabled = false,
   shells = NO_SHELLS,
   defaultShellId = null,
@@ -673,6 +681,33 @@ export const BottomPanel = React.memo(function BottomPanel({
         </div>
       </FitRow>
 
+      {/* 취소한 실행이 어떻게 끝났는지: X 로 지우고, 다음 실행 때 지워진다 */}
+      {cancelReport && (activeTab === 'result' || activeTab === 'multi') && (
+        <div role="status" data-testid="cancel-report" className="shrink-0 flex items-start gap-1.5 px-2 py-1 bg-jb-panel border-b border-jb-border text-[11px]">
+          {cancelReport.warn ? (
+            <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0 text-jb-warn" />
+          ) : (
+            <Ban className="w-3.5 h-3.5 mt-0.5 shrink-0 text-jb-muted" />
+          )}
+          <div className="flex-1 min-w-0 max-h-24 overflow-auto select-text text-jb-text whitespace-pre-wrap break-words">
+            <div className="font-semibold">{cancelReport.title}</div>
+            {cancelReport.lines.map((line, i) => (
+              <div key={i}>{line}</div>
+            ))}
+            {(activeTab === 'multi' || data) && <div className="text-jb-muted">{t('run.cancel.previousBelow')}</div>}
+          </div>
+          <button
+            type="button"
+            onClick={onDismissCancelReport}
+            title={t('run.cancel.dismiss')}
+            aria-label={t('run.cancel.dismiss')}
+            className="p-0.5 shrink-0 text-jb-muted hover:text-jb-text hover:bg-jb-hover rounded focus-visible:outline focus-visible:outline-1 focus-visible:outline-jb-accent"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* 3. 테이블 그리드 또는 콘솔 본문 */}
       {activeTab === 'history' ? (
         <HistoryPanel
@@ -879,7 +914,7 @@ export const BottomPanel = React.memo(function BottomPanel({
           )}
           {consoleLog.map((e) => (
             <div key={e.id} className="mt-2">
-              <div className={e.kind === 'error' ? 'text-jb-error' : e.kind === 'apply' ? 'text-jb-warn' : 'text-jb-muted'}>
+              <div className={e.kind === 'error' ? 'text-jb-error' : e.kind === 'apply' || e.warn ? 'text-jb-warn' : e.kind === 'cancel' ? 'text-jb-text' : 'text-jb-muted'}>
                 [{e.time}]{' '}
                 {e.kind === 'query' &&
                   (isDml(e.sql)
@@ -887,6 +922,7 @@ export const BottomPanel = React.memo(function BottomPanel({
                     : t('console.query', { ms: e.ms ?? 0, rows: e.rows ?? 0 }))}
                 {e.kind === 'apply' && t(e.uncommitted ? 'console.applyUncommitted' : 'console.apply', { n: e.affected ?? 0 })}
                 {e.kind === 'error' && t('console.error', { error: e.error ?? '' })}
+                {e.kind === 'cancel' && <span className="whitespace-pre-wrap">{t('console.cancel', { text: e.error ?? '' })}</span>}
                 {e.kind === 'fetch' && t('console.fetch', { n: e.rows ?? 0, total: e.total ?? 0 })}
               </div>
               {e.sql && <pre className="whitespace-pre-wrap text-jb-text">{e.sql}</pre>}
