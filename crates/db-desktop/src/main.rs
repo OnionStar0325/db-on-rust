@@ -25,8 +25,11 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::{Icon, WindowBuilder};
 use wry::{NewWindowResponse, WebContext, WebViewBuilder};
 
+mod closing;
 #[cfg(target_os = "macos")]
 mod mac_menu;
+
+use closing::{close_step, CloseSource, CloseStep};
 
 /// 내장 함수 자료가 가리키는 공식 문서 주소인가 (이 주소만 시스템 브라우저로 넘긴다)
 fn is_doc_url(url: &str) -> bool {
@@ -244,9 +247,14 @@ fn main() {
         let _ = &app_menu;
         match event {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } | Event::UserEvent(UserEvent::Quit) => {
-                if closing {
-                    *control_flow = ControlFlow::Exit;
-                    return;
+                let source = if matches!(event, Event::UserEvent(_)) { CloseSource::Menu } else { CloseSource::Window };
+                match close_step(closing, source) {
+                    CloseStep::SaveThenExit => {}
+                    CloseStep::ExitNow => {
+                        *control_flow = ControlFlow::Exit;
+                        return;
+                    }
+                    CloseStep::KeepWaiting => return,
                 }
                 // 창은 바로 숨기고, 페이지에 화면 상태 저장을 요청한 뒤 끝나면(또는 시간 초과 시) 종료.
                 // 수십 MB 탭 본문도 저장할 수 있게 넉넉히 기다린다 (보통은 바로 끝난다)
