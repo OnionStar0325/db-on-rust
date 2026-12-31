@@ -265,11 +265,14 @@ fn solid(tokens: &[TokenWithSpan]) -> Vec<&TokenWithSpan> {
 
 /// 검사 전에 다듬은 SQL. 바꿀 것이 없으면 None. 길이와 줄바꿈은 그대로라 줄·칸이 어긋나지 않는다.
 /// - q 따옴표를 보통 문자열로
+/// - `0.1f`, `1e3d` 의 형식 글자를 공백으로
 /// - `/` 만 있는 줄(실행할 때의 문장 끝, frontend/src/utils/sqlStatements.ts)을 `;` 로
 /// - 드문 문법이 든 문장을 공백으로
 pub fn prepare(sql: &str) -> Option<String> {
     let plain = plain_q_quotes(sql);
     let text = plain.as_deref().unwrap_or(sql);
+    let numbers = blank_number_suffixes(text);
+    let text = numbers.as_deref().unwrap_or(text);
     let slashed = slash_lines(text);
     let text = slashed.as_deref().unwrap_or(text);
     let blanked = Tokenizer::new(&GenericDialect {}, text).tokenize_with_location().ok().and_then(|tokens| {
@@ -283,7 +286,26 @@ pub fn prepare(sql: &str) -> Option<String> {
             .collect();
         blank_ranges(text, &ranges)
     });
-    blanked.or(slashed).or(plain)
+    blanked.or(slashed).or(numbers).or(plain)
+}
+
+/// 숫자에 바로 붙은 형식 글자(`0.1f` BINARY_FLOAT, `1e3D` BINARY_DOUBLE)를 공백으로. 파서는 숫자와 이름으로 읽는다.
+/// 떨어져 있거나(`1 f`) 글자가 더 있으면(`1fx`) 형식 글자가 아니다
+fn blank_number_suffixes(sql: &str) -> Option<String> {
+    let bytes = sql.as_bytes();
+    if !bytes.windows(2).any(|w| matches!(w[0], b'0'..=b'9' | b'.') && matches!(w[1], b'f' | b'F' | b'd' | b'D')) {
+        return None;
+    }
+    let tokens = Tokenizer::new(&GenericDialect {}, sql).tokenize_with_location().ok()?;
+    let ranges: Vec<TextRange> = tokens
+        .windows(2)
+        .filter(|w| {
+            matches!(w[0].token, Token::Number(_, false))
+                && matches!(&w[1].token, Token::Word(x) if x.quote_style.is_none() && matches!(x.value.as_str(), "f" | "F" | "d" | "D"))
+        })
+        .map(|w| ((w[1].span.start.line, w[1].span.start.column), (w[1].span.end.line, w[1].span.end.column)))
+        .collect();
+    blank_ranges(sql, &ranges)
 }
 
 /// 문자열·주석 밖에서 `/` 만 있는 줄의 `/` 를 `;` 로. 실행할 때와 같이 줄 첫 칸의 `/` 만 본다
@@ -327,12 +349,103 @@ fn is_skipped_kind(s: &Stmt, h: usize) -> bool {
         "PURGE" => s.one_of(at, &["TABLE", "INDEX", "RECYCLEBIN", "DBA_RECYCLEBIN", "TABLESPACE"]),
         "FLASHBACK" => s.one_of(at, &["TABLE", "DATABASE", "PLUGGABLE", "STANDBY"]),
         "RENAME" => s.any_word(at) && s.is(at + 1, "TO") && s.any_word(at + 2) && s.len() == at + 3,
-        "GRANT" => is_role_grant(s, at, "TO"),
-        "REVOKE" => is_role_grant(s, at, "FROM"),
-        "DROP" => s.is(at, "TABLE") && (at..s.len()).any(|k| s.seq(k, &["CASCADE", "CONSTRAINTS"])),
+        "ALTER" => is_skipped_alter(s, at),
+        "GRANT" => is_role_grant(s, at, "TO") || is_directory_grant(s, at, "TO"),
+        "REVOKE" => {
+            is_role_grant(s, at, "FROM") || is_directory_grant(s, at, "FROM") || (s.len() > at + 5 && s.seq(s.len() - 2, &["CASCADE", "CONSTRAINTS"]))
+        }
+        "DROP" => (s.is(at, "TABLE") && (at..s.len()).any(|k| s.seq(k, &["CASCADE", "CONSTRAINTS"]))) || is_skipped_drop(s, at),
+        "TRUNCATE" => s.is(at, "TABLE") && s.name_end(at + 1).is_some_and(|k| is_truncate_tail(s, k)),
+        "SET" => s.one_of(at, &["CONSTRAINT", "CONSTRAINTS"]) && s.any_word(at + 1) && s.one_of(s.len() - 1, &["IMMEDIATE", "DEFERRED"]),
         "CREATE" => is_skipped_create(s, at),
         _ => false,
     }
+}
+
+/// 파서가 모르는 `DROP`: (오브젝트 종류, 이름 뒤에 올 수 있는 것). 이름만 있는 문장은 "" 로 적는다.
+/// 적힌 모양과 끝까지 같을 때만 건너뛰므로 이름이 빠지거나 뒤가 틀린 문장은 오류로 남는다
+const DROPS: &[(&str, &[&str])] = &[
+    ("USER", &["", "CASCADE"]),
+    ("PROFILE", &["", "CASCADE"]),
+    ("SYNONYM", &["", "FORCE"]),
+    ("PUBLIC SYNONYM", &["", "FORCE"]),
+    ("DIRECTORY", &[""]),
+    ("CONTEXT", &[""]),
+    ("LIBRARY", &[""]),
+    ("DATABASE LINK", &[""]),
+    ("PUBLIC DATABASE LINK", &[""]),
+    ("PACKAGE", &[""]),
+    ("PACKAGE BODY", &[""]),
+    ("TYPE BODY", &[""]),
+    ("TYPE", &["FORCE", "VALIDATE"]),
+    ("MATERIALIZED VIEW LOG ON", &[""]),
+    ("MATERIALIZED VIEW", &["", "PRESERVE TABLE"]),
+    ("VIEW", &["CASCADE CONSTRAINTS"]),
+    ("INDEX", &["ONLINE", "FORCE", "ONLINE FORCE"]),
+    (
+        "TABLESPACE",
+        &[
+            "",
+            "INCLUDING CONTENTS",
+            "INCLUDING CONTENTS CASCADE CONSTRAINTS",
+            "INCLUDING CONTENTS AND DATAFILES",
+            "INCLUDING CONTENTS AND DATAFILES CASCADE CONSTRAINTS",
+            "INCLUDING CONTENTS KEEP DATAFILES",
+            "INCLUDING CONTENTS KEEP DATAFILES CASCADE CONSTRAINTS",
+        ],
+    ),
+];
+
+/// i 부터 공백으로 나눈 단어들이 차례로 나오면 그 끝(exclusive)
+fn phrase_end(s: &Stmt, i: usize, phrase: &str) -> Option<usize> {
+    let mut k = i;
+    for w in phrase.split_whitespace() {
+        if !s.is(k, w) {
+            return None;
+        }
+        k += 1;
+    }
+    Some(k)
+}
+
+fn is_skipped_drop(s: &Stmt, at: usize) -> bool {
+    DROPS.iter().any(|(kind, tails)| {
+        let Some(mut k) = phrase_end(s, at, kind) else { return false };
+        // `IF EXISTS` (23ai)
+        k = phrase_end(s, k, "IF EXISTS").unwrap_or(k);
+        s.name_end(k).is_some_and(|name| tails.iter().any(|t| phrase_end(s, name, t) == Some(s.len())))
+    })
+}
+
+/// 파서가 모르는 `ALTER`: 관리 오브젝트와 다시 컴파일
+fn is_skipped_alter(s: &Stmt, at: usize) -> bool {
+    let named = |kind: &str| phrase_end(s, at, kind).and_then(|k| s.name_end(k));
+    let then = |kind: &str, words: &[&str]| named(kind).is_some_and(|k| s.one_of(k, words));
+    then("ROLE", &["IDENTIFIED", "NOT"])
+        || then("PROFILE", &["LIMIT"])
+        || then("DATABASE LINK", &["CONNECT"])
+        || then("PUBLIC DATABASE LINK", &["CONNECT"])
+        || then("TRIGGER", &["ENABLE", "DISABLE", "COMPILE", "RENAME"])
+        || ["VIEW", "PROCEDURE", "FUNCTION", "PACKAGE", "TYPE"].iter().any(|kind| then(kind, &["COMPILE"]))
+        || then("MATERIALIZED VIEW", &["REFRESH", "COMPILE", "ENABLE", "DISABLE", "CONSIDER", "PARALLEL", "NOPARALLEL", "CACHE", "NOCACHE"])
+        || then("TABLESPACE", &["ADD", "DROP", "RENAME", "ONLINE", "OFFLINE", "READ", "BEGIN", "END", "RESIZE", "AUTOEXTEND", "COALESCE", "LOGGING", "NOLOGGING", "DEFAULT", "SHRINK", "RETENTION"])
+        || (s.is(at, "DATABASE") && s.one_of(at + 1, &["OPEN", "MOUNT", "DATAFILE", "TEMPFILE", "DEFAULT", "ARCHIVELOG", "NOARCHIVELOG", "FLASHBACK", "BACKUP", "RECOVER", "ADD", "DROP", "RENAME", "CLOSE", "FORCE", "SET", "CHARACTER"]))
+}
+
+/// `{DROP [ALL] | REUSE} STORAGE [CASCADE]`, 앞에 `{PRESERVE | PURGE} MATERIALIZED VIEW LOG`. 문장 끝까지 맞아야 한다
+fn is_truncate_tail(s: &Stmt, from: usize) -> bool {
+    let log = ["PRESERVE MATERIALIZED VIEW LOG", "PURGE MATERIALIZED VIEW LOG"].iter().find_map(|p| phrase_end(s, from, p));
+    let k = log.unwrap_or(from);
+    let storage = ["DROP STORAGE", "DROP ALL STORAGE", "REUSE STORAGE"].iter().find_map(|p| phrase_end(s, k, p));
+    let k = storage.unwrap_or(k);
+    (log.is_some() || storage.is_some()) && (k == s.len() || phrase_end(s, k, "CASCADE") == Some(s.len()))
+}
+
+/// `GRANT READ, WRITE ON DIRECTORY d TO ...`
+fn is_directory_grant(s: &Stmt, from: usize, to: &str) -> bool {
+    let Some(on) = s.find(from, s.len(), NONE, &["ON"]).filter(|&on| s.is(on + 1, "DIRECTORY")) else { return false };
+    let privileges = on > from && (from..on).all(|k| if (k - from) % 2 == 0 { s.one_of(k, &["READ", "WRITE", "EXECUTE", "ALL"]) } else { s.sym(k, &Token::Comma) });
+    privileges && !s.sym(on - 1, &Token::Comma) && s.any_word(on + 2) && s.is(on + 3, to) && s.any_word(on + 4)
 }
 
 /// `GRANT 역할[, ...] TO ...`, `GRANT CREATE SESSION TO ...` (오브젝트 권한의 ON 이 없는 것)
@@ -372,6 +485,18 @@ fn is_skipped_create(s: &Stmt, at: usize) -> bool {
     }
     let has = |w: &str| (mods..k).any(|i| s.is(i, w));
     if s.is(k, "SYNONYM") || (k == at && s.is(k, "USER")) {
+        return true;
+    }
+    // 관리 오브젝트: 이름과 그 뒤의 첫 단어까지 맞는 것만
+    let then = |kind: &str, from: usize, words: &[&str]| phrase_end(s, from, kind).and_then(|e| s.name_end(e)).is_some_and(|e| s.one_of(e, words));
+    let space = k + usize::from(s.one_of(k, &["BIGFILE", "SMALLFILE", "UNDO"]));
+    if then("ROLE", k, &["IDENTIFIED", "NOT"])
+        || then("PROFILE", k, &["LIMIT"])
+        || then("DIRECTORY", k, &["AS", "SHARING"])
+        || then("CONTEXT", k, &["USING"])
+        || then("DATABASE LINK", k, &["CONNECT", "USING"])
+        || then("TABLESPACE", space, &["DATAFILE", "TEMPFILE", "EXTENT", "BLOCKSIZE", "LOGGING", "NOLOGGING"])
+    {
         return true;
     }
     if s.is(k, "VIEW") && has("MATERIALIZED") {

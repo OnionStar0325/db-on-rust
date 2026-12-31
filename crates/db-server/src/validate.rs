@@ -2113,6 +2113,9 @@ const ORACLE_HIERARCHY_IDENTS: &[&str] = &["level", "connect_by_isleaf", "connec
 /// Oracle 의사 컬럼: 테이블 별칭을 붙여도 된다 (`e.ORA_ROWSCN`)
 const ORACLE_PSEUDO_COLUMNS: &[&str] = &["ora_rowscn", "object_value"];
 
+/// Oracle 의 이름으로 쓴 숫자 (컬럼이 아니다)
+const ORACLE_NUMBER_NAMES: &[&str] = &["binary_float_nan", "binary_float_infinity", "binary_double_nan", "binary_double_infinity"];
+
 /// PostgreSQL: 모든 테이블에 있는 시스템 컬럼
 const PG_SYSTEM_COLUMNS: &[&str] = &["ctid", "xmin", "xmax", "cmin", "cmax", "tableoid"];
 
@@ -2340,6 +2343,7 @@ fn check_schema(
                     && (ORACLE_PSEUDO_COLUMNS.contains(&lname.as_str())
                         || (ids.len() == 1
                             && (ORACLE_HIERARCHY_IDENTS.contains(&lname.as_str())
+                                || (last.quote_style.is_none() && ORACLE_NUMBER_NAMES.contains(&lname.as_str()))
                                 || (c.row_idents.contains(&span_key(last)) && in_scope(&lname))))))
             {
                 continue;
@@ -3429,7 +3433,7 @@ GO
     #[test]
     fn oracle_values_without_parentheses_are_not_columns() {
         let check = |kind: DatabaseKind, sql: &str| validate(sql, kind, Some(&schema())).into_iter().map(|m| m.message).collect::<Vec<_>>();
-        for name in ["SYSTIMESTAMP", "sessiontimezone", "DBTIMEZONE", "UID", "ORA_INVOKING_USER", "ORA_INVOKING_USERID", "ORA_ROWSCN", "OBJECT_VALUE"] {
+        for name in ["SYSTIMESTAMP", "sessiontimezone", "DBTIMEZONE", "UID", "ORA_INVOKING_USER", "ORA_INVOKING_USERID", "ORA_ROWSCN", "OBJECT_VALUE", "BINARY_FLOAT_NAN", "binary_double_infinity"] {
             let sql = format!("SELECT id FROM users WHERE name = {name}");
             assert!(check(DatabaseKind::Oracle, &sql).is_empty(), "{name}");
             for kind in [DatabaseKind::Mssql, DatabaseKind::Mysql, DatabaseKind::Postgres, DatabaseKind::Sqlite] {
