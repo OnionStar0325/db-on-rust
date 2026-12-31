@@ -207,12 +207,22 @@ impl SecretStore for OsSecretStore {
     }
 }
 
-/// cargo 가 만든 시험 실행 파일(`target/…/deps/이름-16자리 해시`)인지. 통합 시험은 이 크레이트를 `cfg(test)` 없이 빌드하므로
-/// 실행 파일의 자리로 가린다. 앱은 `deps` 밖에 해시 없는 이름으로 있다
+/// cargo 가 만든 시험 실행 파일인지. 통합 시험은 이 크레이트를 `cfg(test)` 없이 빌드하므로 실행 파일의 자리로 가린다.
+/// 옛 구조는 `target/…/deps/이름-해시`, 새 구조는 `target/…/build/패키지/해시/out/이름-해시` 이고 해시는 16자리다.
+/// 앱을 시험으로 잘못 보면 시작하자마자 죽으므로, 새 구조는 폴더의 해시와 파일 이름의 해시가 같을 때만 인정한다
 fn is_cargo_test_exe(exe: &Path) -> bool {
-    let in_deps = exe.parent().and_then(Path::file_name).is_some_and(|d| d == "deps");
-    let hashed = exe.file_stem().and_then(|s| s.to_str()).and_then(|s| s.rsplit_once('-'));
-    in_deps && hashed.is_some_and(|(_, hash)| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+    let Some((_, hash)) = exe.file_stem().and_then(|s| s.to_str()).and_then(|s| s.rsplit_once('-')) else {
+        return false;
+    };
+    if hash.len() != 16 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    let mut dirs = exe.ancestors().skip(1).map(Path::file_name);
+    match dirs.next().flatten().and_then(|d| d.to_str()) {
+        Some("deps") => true,
+        Some("out") => dirs.next().flatten().is_some_and(|d| d == hash),
+        _ => false,
+    }
 }
 
 /// 테스트용 메모리 저장소
@@ -971,6 +981,14 @@ mod tests {
         for (path, refused) in [
             ("/w/target/debug/deps/http_api_test-0123456789abcdef.exe", true),
             ("/w/target/release/deps/db_server-0123456789abcdef", true),
+            ("/w/target/debug/build/db-server/ef52f10953c86e4b/out/db_server-ef52f10953c86e4b.exe", true),
+            ("/w/target/debug/build/db-server/cd3753d71ebfebc5/out/http_api_test-cd3753d71ebfebc5.exe", true),
+            ("/w/target/release/build/db-server/ef52f10953c86e4b/out/db_server-ef52f10953c86e4b", true),
+            ("/w/target/debug/build/db-server/ef52f10953c86e4b/out/db_server-cd3753d71ebfebc5.exe", false),
+            ("/opt/out/db-desktop-ef52f10953c86e4b", false),
+            ("/opt/ef52f10953c86e4b/out/db-desktop", false),
+            ("/w/target/debug/db-on-rust.exe", false),
+            ("/w/target/release/db-on-rust.exe", false),
             ("/w/target/debug/db-server.exe", false),
             ("/w/target/release/db-desktop.exe", false),
             ("/Applications/db-on-rust.app/Contents/MacOS/db-desktop", false),
