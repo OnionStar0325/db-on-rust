@@ -1,9 +1,9 @@
 import { ColumnMeta, DataValue, MultiDbRun, QueryResult, dbTimeOf } from '../types';
-import { caseSensitiveNames, columnIdsOf } from './multiDiff';
+import { caseSensitiveNames, columnNameOf, matchColumnIds } from './multiDiff';
 
 /**
  * 멀티 DB 결과를 한 그리드로 합친다: 맨 앞에 커넥션 이름 컬럼, 그 뒤로 대상들의 컬럼을 이름으로 맞춘다
- * (대소문자는 caseSensitiveNames 의 이름만 구분한다. 한 결과에 같은 이름이 여러 번 나오면 순서대로 따로 둔다).
+ * (matchColumnIds: 대소문자는 caseSensitiveNames 의 이름만 구분하고, 한 결과에 같은 이름이 여러 번 나오면 순서대로 따로 둔다).
  * 없는 컬럼은 NULL. 실패한 대상은 빠진다.
  */
 export const mergeMultiRun = (run: MultiDbRun, connColumn: string): QueryResult | null => {
@@ -11,13 +11,14 @@ export const mergeMultiRun = (run: MultiDbRun, connColumn: string): QueryResult 
   if (ok.length === 0) return null;
   const columns: ColumnMeta[] = [];
   const index = new Map<string, number>();
-  const caseSensitive = caseSensitiveNames(ok.map((r) => r.data!));
-  const perResult = ok.map((r) => {
-    const keys = columnIdsOf(r.data!.columns, caseSensitive);
+  const results = ok.map((r) => r.data!);
+  const ids = matchColumnIds(results, caseSensitiveNames(results));
+  const perResult = results.map((data, ri) => {
+    const keys = ids[ri];
     keys.forEach((key, i) => {
       if (!index.has(key)) {
         index.set(key, columns.length);
-        columns.push(r.data!.columns[i]);
+        columns.push({ ...data.columns[i], name: columnNameOf(key, data.columns[i].name) });
       }
     });
     return keys.map((key) => index.get(key)!);

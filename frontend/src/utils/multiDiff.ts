@@ -114,14 +114,46 @@ export const columnIdsOf = (columns: { name: string }[], caseSensitive?: Readonl
   });
 };
 
+/**
+ * 결과마다의 컬럼 ID. 보통은 columnIdsOf 그대로다.
+ * SELECT id, amt AS "ID" 를 Oracle 에 실행하면 두 컬럼이 모두 ID 로 온다. 이렇게 한 철자로만 되풀이된 이름이
+ * 다른 결과에는 id 와 ID 로 나뉘어 있으면 이름으로는 맞출 수 없으므로 나온 순서대로 짝짓는다.
+ * 나뉜 결과끼리 순서가 다르거나 개수가 맞지 않아 순서로도 정할 수 없으면 '순서#개수=이름' 으로 따로 둔다
+ */
+export const matchColumnIds = (results: { columns: { name: string }[] }[], caseSensitive: ReadonlySet<string>): string[][] => {
+  const ids = results.map((r) => columnIdsOf(r.columns, caseSensitive));
+  for (const lower of caseSensitive) {
+    const groups = results.map((r) => r.columns.flatMap((c, i) => (c.name.toLowerCase() === lower ? [i] : [])));
+    const isMixed = (r: number) => groups[r].some((i) => results[r].columns[i].name !== results[r].columns[groups[r][0]].name);
+    const mixed = groups.flatMap((_g, r) => (isMixed(r) ? [groups[r].map((i) => ids[r][i])] : []));
+    const order = mixed.every((m) => m.length === mixed[0].length && m.every((id, i) => id === mixed[0][i])) ? mixed[0] : null;
+    groups.forEach((group, r) => {
+      if (group.length < 2 || isMixed(r)) return;
+      group.forEach((col, n) => {
+        ids[r][col] = order?.length === group.length ? order[n] : `${n}#${group.length}=${results[r].columns[col].name}`;
+      });
+    });
+  }
+  return ids;
+};
+
 /** 컬럼 ID 의 이름 부분 */
-export const nameOfId = (id: string): string => id.replace(/^\d+[:=]/, '');
+export const nameOfId = (id: string): string => id.replace(/^\d+(#\d+)?[:=]/, '');
+
+/** 대소문자를 구분하는 이름은 ID 의 철자로 보여 준다: 순서로 짝지은 Oracle 의 ID, ID 도 id, ID 로 구분된다 */
+export const columnNameOf = (id: string, name: string): string => (/^\d+=/.test(id) ? nameOfId(id) : name);
 
 /**
  * PK 이름 목록을 컬럼 ID 로 바꾼다. 비교하는 모든 DB 의 결과에 있지 않으면 null (직접 골라야 한다).
- * 대소문자를 구분하는 이름은 철자가 정확히 같은 컬럼만 고른다 (대소문자를 무시하면 어느 것인지 정할 수 없다)
+ * 대소문자를 구분하는 이름은 철자가 정확히 같은 컬럼만 고른다 (대소문자를 무시하면 어느 것인지 정할 수 없다).
+ * 기준 DB 가 그 이름을 한 철자로 되풀이했으면 PK 가 그중 어느 것인지 알 수 없어 고르지 않는다
  */
 export const autoKeys = (input: DiffInput, primaryKeys: string[]): string[] | null => {
+  const repeatedInBase = (lower: string) => {
+    const names = input.sources[0].columns.flatMap((c) => (c.name.toLowerCase() === lower ? [c.name] : []));
+    return names.length > 1 && names.every((n) => n === names[0]);
+  };
+  if (primaryKeys.map((k) => k.toLowerCase()).some((k) => input.caseSensitive.has(k) && repeatedInBase(k))) return null;
   const ids = columnIdsOf(primaryKeys.map((name) => ({ name })), input.caseSensitive);
   return ids.length > 0 && usableKeys(input, ids) ? ids : null;
 };
@@ -133,7 +165,9 @@ export const usableKeys = (input: DiffInput, ids: string[]): boolean =>
 export const prepareDiff = (run: MultiDbRun, baseId: string | null, limit = DIFF_ROW_LIMIT): DiffInput => {
   const sources: DiffSource[] = [];
   const excluded: DiffExcludedSource[] = [];
-  const caseSensitive = caseSensitiveNames(run.results.flatMap((r) => (r.success && r.data ? [r.data] : [])));
+  const compared = run.results.flatMap((r) => (r.success && r.data && r.data.columns.length > 0 ? [r.data] : []));
+  const caseSensitive = caseSensitiveNames(compared);
+  const columnIds = matchColumnIds(compared, caseSensitive);
   for (const r of run.results) {
     if (!r.success || !r.data || r.data.columns.length === 0) {
       excluded.push({ id: r.connectionId, name: r.connectionName, color: r.color, error: r.error });
@@ -147,7 +181,7 @@ export const prepareDiff = (run: MultiDbRun, baseId: string | null, limit = DIFF
       color: r.color,
       columns,
       rows: over ? rows.slice(0, limit) : rows,
-      index: new Map(columnIdsOf(columns, caseSensitive).map((id, i) => [id, i])),
+      index: new Map(columnIds[sources.length].map((id, i) => [id, i])),
       received: rows.length,
       truncated: over || !!r.truncated,
     });
@@ -162,8 +196,10 @@ export const prepareDiff = (run: MultiDbRun, baseId: string | null, limit = DIFF
       if (known) known.inSources.push(si);
       else {
         const occurrence = parseInt(id, 10);
-        const name = s.columns[i].name;
-        columns.set(id, { id, name: occurrence > 0 ? `${name} (${occurrence + 1})` : name, inSources: [si] });
+        const name = columnNameOf(id, s.columns[i].name);
+        // 짝짓지 못한 컬럼은 첫 번째부터 번호를 붙여 다른 DB 의 같은 이름과 구분한다
+        const numbered = occurrence > 0 || /^\d+#/.test(id);
+        columns.set(id, { id, name: numbered ? `${name} (${occurrence + 1})` : name, inSources: [si] });
       }
     }
   });

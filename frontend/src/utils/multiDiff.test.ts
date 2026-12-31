@@ -293,6 +293,83 @@ describe('columns that differ only in case', () => {
   });
 });
 
+describe('a name one DB repeats in one spelling', () => {
+  // SELECT id, amt AS "ID", name: Oracle 은 앞의 두 컬럼이 모두 ID 다
+  const pg = db('PG', ['id', 'ID', 'name'], [['1', '10', 'a'], ['2', '20', 'b']]);
+  const ora = db('ORA', ['ID', 'ID', 'NAME'], [['1', '10', 'a'], ['2', '99', 'b']]);
+  const LABELS = {
+    status: 'Status', key: 'Key', column: 'Column',
+    statuses: { diff: 'D', missing: 'M', extra: 'E', unknown: 'U', same: 'S' },
+    states: { present: 'yes', absent: 'no', unknown: '?', noColumn: '-' },
+  };
+  const run2 = (run: MultiDbRun, baseId: string | null, keys: string[], excluded: string[] = [], columnId: string | null = null, text = '') => {
+    const input = prepareDiff(run, baseId);
+    const result = compareSources(input, keys, excluded, STRICT);
+    if (!result.ok) throw new Error('bad keys');
+    const column = columnId === null ? null : input.columns.findIndex((c) => c.id === columnId);
+    const { lines } = buildLines(input, result.rows, { statuses: new Set<DiffStatus>(['diff', 'missing', 'extra']), targets: [1], column, text });
+    return { input, rows: result.rows, tsv: linesToTsv(input, lines, [1], LABELS).split('\r\n').slice(1).filter(Boolean) };
+  };
+
+  it('pairs the columns in order for every DB order and baseline', () => {
+    for (const run of [runOf(pg, ora), runOf(ora, pg)]) {
+      for (const baseId of ['PG', 'ORA']) {
+        const { input, tsv } = run2(run, baseId, ['0=id']);
+        expect(input.columns.map((c) => [c.id, c.inSources.length])).toEqual([['0=id', 2], ['0=ID', 2], ['0:name', 2]]);
+        // 기준이 Oracle 이어도 두 컬럼의 이름이 구분된다
+        expect(input.columns.slice(0, 2).map((c) => c.name)).toEqual(['id', 'ID']);
+        expect(tsv).toEqual([baseId === 'PG' ? 'D\t2\tID\t20\t99' : 'D\t2\tID\t99\t20']);
+      }
+    }
+  });
+
+  it('follows the column order of the DB that has both spellings', () => {
+    const run = runOf(db('PG', ['name', 'ID', 'id'], [['a', '10', '1']]), db('ORA', ['NAME', 'ID', 'ID'], [['a', '11', '1']]));
+    expect(run2(run, null, ['0=id']).tsv).toEqual(['D\t1\tID\t10\t11']);
+    expect(run2(run, 'ORA', ['0=id']).tsv).toEqual(['D\t1\tID\t11\t10']);
+  });
+
+  it('picks the primary key only when the baseline tells which column it is', () => {
+    expect(autoKeys(prepareDiff(runOf(pg, ora), 'PG'), ['id'])).toEqual(['0=id']);
+    // Oracle 의 PK 이름 ID 는 두 컬럼 중 어느 것인지 알 수 없다: amt 를 키로 잡지 않는다
+    expect(autoKeys(prepareDiff(runOf(pg, ora), 'ORA'), ['ID'])).toBeNull();
+    expect(autoKeys(prepareDiff(runOf(pg, ora), 'ORA'), ['NAME'])).toEqual(['0:name']);
+  });
+
+  it('keys, exclusion, filters and the row detail use the paired column', () => {
+    const run = runOf(pg, ora);
+    expect(run2(run, null, ['0:name']).tsv).toEqual(['D\tb\tID\t20\t99']);
+    expect(run2(run, null, ['0=id'], ['0=ID']).tsv).toEqual([]);
+    expect(run2(run, null, ['0:name'], ['0=id']).tsv).toEqual(['D\tb\tID\t20\t99']);
+    expect(run2(run, null, ['0=id'], [], '0=ID').tsv).toHaveLength(1);
+    expect(run2(run, null, ['0:name'], [], '0=id').tsv).toEqual([]);
+    expect(run2(run, null, ['0=id'], [], null, '99').tsv).toHaveLength(1);
+    // 상세 화면은 컬럼 ID 로 DB 마다의 값을 찾는다
+    const { input, rows } = run2(run, null, ['0=id']);
+    const valueAt = (si: number, id: string) => textOf(input.sources[si].rows[rows[1].at[si]].values[input.sources[si].index.get(id)!]);
+    expect([valueAt(0, '0=id'), valueAt(1, '0=id'), valueAt(0, '0=ID'), valueAt(1, '0=ID')]).toEqual(['2', '2', '20', '99']);
+  });
+
+  it('leaves the columns out of the comparison when the order does not settle it', () => {
+    const three = db('ORA', ['ID', 'ID', 'ID', 'NAME'], [['1', '10', '5', 'a']]);
+    const input = prepareDiff(runOf(pg, three), null);
+    expect(input.columns.filter((c) => c.inSources.length < 2).map((c) => [c.name, c.inSources])).toEqual([
+      ['id', [0]], ['ID', [0]], ['ID (1)', [1]], ['ID (2)', [1]], ['ID (3)', [1]],
+    ]);
+    expect([usableKeys(input, ['0=id']), usableKeys(input, ['0=ID']), usableKeys(input, ['0:name'])]).toEqual([false, false, true]);
+    const swapped = prepareDiff(runOf(pg, db('MY', ['ID', 'id', 'name'], []), ora), null);
+    expect(swapped.columns.map((c) => [c.name, c.inSources])).toEqual([
+      ['id', [0, 1]], ['ID', [0, 1]], ['name', [0, 1, 2]], ['ID (1)', [2]], ['ID (2)', [2]],
+    ]);
+  });
+
+  it('gives the same columns as the merged grid', () => {
+    for (const run of [runOf(pg, ora), runOf(ora, pg)]) {
+      expect(mergeMultiRun(run, 'DB')!.columns.slice(1).map((c) => c.name.toLowerCase())).toEqual(prepareDiff(run, null).columns.map((c) => c.name.toLowerCase()));
+    }
+  });
+});
+
 describe('failed and truncated results', () => {
   it('a failed DB is not compared and its rows are not counted as missing', () => {
     const { input, counts } = compare(runOf(failed('DEV'), db('STG', ['id'], [['1']]), db('PRD', ['id'], [['1']])), ['id']);

@@ -74,6 +74,38 @@ describe('mergeMultiRun column names', () => {
     expect(rows).toEqual([['A', 'A.0', 'A.1', 'A.2', '-'], ['B', 'B.1', 'B.0', '-', 'B.2']]);
   });
 
+  it('pairs a name repeated in one spelling with id and ID of the other DBs in order', () => {
+    // SELECT id, amt AS "ID": Oracle 은 두 컬럼이 모두 ID 다
+    const pg = db('PG', ['id', 'ID']);
+    const lite = db('LITE', ['id', 'ID']);
+    const ora = db('ORA', ['ID', 'ID']);
+    const a = merge(pg, ora, lite);
+    expect(a.names).toEqual(['CONNECTION', 'id', 'ID']);
+    expect(a.rows).toEqual([['PG', 'PG.0', 'PG.1'], ['ORA', 'ORA.0', 'ORA.1'], ['LITE', 'LITE.0', 'LITE.1']]);
+    // Oracle 이 먼저여도 두 컬럼의 이름이 구분된다
+    const b = merge(ora, pg);
+    expect(b.names).toEqual(['CONNECTION', 'id', 'ID']);
+    expect(b.merged.columns[1].raw_type_name).toBe('ORA_TEXT');
+    expect(b.rows).toEqual([['ORA', 'ORA.0', 'ORA.1'], ['PG', 'PG.0', 'PG.1']]);
+    const c = merge(db('PG', ['ID', 'v', 'id', 'id']), db('ORA', ['ID', 'V', 'ID', 'ID']));
+    expect(c.names).toEqual(['CONNECTION', 'ID', 'v', 'id', 'id']);
+    expect(c.rows[1]).toEqual(['ORA', 'ORA.0', 'ORA.1', 'ORA.2', 'ORA.3']);
+  });
+
+  it('keeps the repeated name apart when the order does not settle it', () => {
+    // 개수가 다르다
+    const a = merge(db('PG', ['id', 'ID']), db('ORA', ['ID', 'ID', 'ID']), db('ORA2', ['ID', 'ID', 'ID']));
+    expect(a.names).toEqual(['CONNECTION', 'id', 'ID', 'ID', 'ID', 'ID']);
+    expect(a.rows).toEqual([
+      ['PG', 'PG.0', 'PG.1', '-', '-', '-'],
+      ['ORA', '-', '-', 'ORA.0', 'ORA.1', 'ORA.2'],
+      ['ORA2', '-', '-', 'ORA2.0', 'ORA2.1', 'ORA2.2'],
+    ]);
+    // 나뉜 결과끼리 순서가 다르다
+    const b = merge(db('PG', ['id', 'ID']), db('MY', ['ID', 'id']), db('ORA', ['ID', 'ID']));
+    expect(b.rows).toEqual([['PG', 'PG.0', 'PG.1', '-', '-'], ['MY', 'MY.1', 'MY.0', '-', '-'], ['ORA', '-', '-', 'ORA.0', 'ORA.1']]);
+  });
+
   it('matches by name when the column order differs', () => {
     const { names, rows } = merge(db('PG', ['id', 'name', 'qty']), db('ORA', ['QTY', 'EXTRA', 'ID', 'NAME']));
     expect(names).toEqual(['CONNECTION', 'id', 'name', 'qty', 'EXTRA']);
