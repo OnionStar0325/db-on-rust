@@ -74,6 +74,18 @@ fn go_elsewhere_is_not_a_separator() {
     assert_eq!(try_format("select 1\nGO\nselect 2", Postgres, &[Postgres, Mssql], FormatMode::Layout).as_deref(), Some("SELECT 1\nGO\n\nSELECT 2"));
 }
 
+/// 줄을 나누다 이름 `go` 가 혼자 한 줄이 되면 묶음이 나뉘므로 원문을 돌려준다
+#[test]
+fn a_name_never_becomes_a_separator() {
+    let sql = "insert into T (go, b) values (1, 2)";
+    for mode in [FormatMode::Layout, FormatMode::Ast] {
+        assert_eq!(try_format(sql, Mssql, &[Mssql], mode), None);
+        let f = SqlFormatter::new(FormatterConfig::default());
+        assert_eq!(f.format_for(sql, sql, &MsSqlDialect {}, mode, &[Mssql]), sql);
+        assert!(try_format(sql, Postgres, &[Postgres], mode).is_some());
+    }
+}
+
 #[test]
 fn oracle_slash_and_sqlplus_commands() {
     check(

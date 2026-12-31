@@ -4,7 +4,7 @@
 //! 포맷 전후를 비교한다. 공백과 따옴표 없는 단어의 대소문자만 다를 수 있다. 두 번 포맷한 결과도 같아야 한다.
 
 use db_core::DatabaseKind;
-use db_formatter::{FormatMode, FormatterConfig, SqlFormatter};
+use db_formatter::{scan, FormatMode, FormatterConfig, SqlFormatter};
 use sqlparser::dialect::{Dialect, GenericDialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -36,133 +36,30 @@ fn format(sql: &str, db: Db, mode: FormatMode) -> String {
 
 /// `targets` 에 MySQL 이나 SQL Server 가 있으면 이름을 그대로 둔다
 fn format_for(sql: &str, db: Db, mode: FormatMode, targets: &[DatabaseKind]) -> String {
-    let plain = if db == Oracle { db_core::plain_q_quotes(sql) } else { None };
-    SqlFormatter::new(FormatterConfig::default()).format_for(sql, plain.as_deref().unwrap_or(sql), dialect(db).as_ref(), mode, targets)
+    try_format(sql, db, mode, targets).unwrap_or_else(|| sql.to_string())
 }
 
-// ───────────── 비교용 토크나이저 ─────────────
+/// 토큰이 달라져 원문을 돌려줄 자리면 `None`. 안전장치가 포맷터의 잘못을 가리지 않게 한다
+fn try_format(sql: &str, db: Db, mode: FormatMode, targets: &[DatabaseKind]) -> Option<String> {
+    let plain = if db == Oracle { db_core::plain_q_quotes(sql) } else { None };
+    SqlFormatter::new(FormatterConfig::default()).try_format(sql, plain.as_deref().unwrap_or(sql), dialect(db).as_ref(), mode, targets)
+}
 
-const OPS: &[&str] = &[
-    "->>", "<=>", ":=", "<>", "<=", ">=", "!=", "||", "&&", "<<", ">>", "->", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "!<", "!>",
-    "==", "~=", "::", "=>", "**",
-];
+// ───────────── 비교 ─────────────
 
-fn lex(sql: &str, db: Db) -> Vec<String> {
-    let c: Vec<char> = sql.chars().collect();
-    let at = |i: usize| c.get(i).copied().unwrap_or('\0');
-    let name = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '$') || (ch == '#' && matches!(db, Oracle | Mssql)) || (ch == '@' && db == Mssql);
-    let find = |from: usize, pat: &str| {
-        let p: Vec<char> = pat.chars().collect();
-        (from..c.len()).find(|&k| c[k..].starts_with(&p)).unwrap_or_else(|| panic!("{pat} not found: {sql}")) + p.len()
-    };
-    let quoted = |open: usize, close: char, backslash: bool| {
-        let mut k = open + 1;
-        loop {
-            assert!(k < c.len(), "unterminated quote: {sql}");
-            if backslash && c[k] == '\\' {
-                k += 2;
-            } else if c[k] == close && at(k + 1) == close {
-                k += 2;
-            } else if c[k] == close {
-                return k + 1;
-            } else {
-                k += 1;
-            }
-        }
-    };
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < c.len() {
-        let start = i;
-        let ch = c[i];
-        let mut fold = false;
-        if ch.is_whitespace() {
-            i += 1;
-            continue;
-        }
-        if (ch == '-' && at(i + 1) == '-' && (db != Mysql || at(i + 2).is_whitespace() || i + 2 >= c.len()))
-            || (ch == '#' && db == Mysql)
-        {
-            while i < c.len() && c[i] != '\n' {
-                i += 1;
-            }
-            out.push(c[start..i].iter().collect::<String>().trim_end().to_string());
-            continue;
-        }
-        if ch == '/' && at(i + 1) == '*' {
-            i = find(i + 2, "*/");
-        } else if ch == '\'' {
-            i = quoted(i, '\'', db == Mysql);
-        } else if ch == '"' {
-            i = quoted(i, '"', db == Mysql);
-        } else if ch == '`' {
-            i = quoted(i, '`', false);
-        } else if ch == '[' && matches!(db, Mssql | Sqlite) {
-            i = quoted(i, ']', false);
-        } else if matches!(ch, '$' | '#') && at(i + 1) == '{' {
-            i = find(i, "}");
-        } else if db == Postgres && ch == '$' && !at(i + 1).is_ascii_digit() {
-            let tag_end = find(i + 1, "$");
-            let tag: String = c[i..tag_end].iter().collect();
-            i = find(tag_end, &tag);
-        } else if ch.is_ascii_digit() || (ch == '.' && at(i + 1).is_ascii_digit()) || (ch == '$' && at(i + 1).is_ascii_digit()) {
-            // 숫자에 붙은 글자는 모두 그 숫자의 일부로 본다 (0.1f, 0xFF, 1_000, 0b01). MySQL 의 1a 는 이름이다
-            while i < c.len() && (name(c[i]) || c[i] == '.' || (matches!(c[i], '+' | '-') && matches!(c[i - 1], 'e' | 'E') && !c[start..i].contains(&'x'))) {
-                i += 1;
-            }
-            fold = db == Mysql && c[i - 1] == 'a';
-        } else if (matches!(ch, ':' | '@') || (ch == '&' && db == Oracle)) && (name(at(i + 1)) || (ch == '@' && matches!(at(i + 1), '\'' | '"' | '`'))) {
-            i = match at(i + 1) {
-                q @ ('\'' | '"' | '`') => quoted(i + 1, q, false),
-                _ => (i + 1..).find(|&k| !name(at(k))).unwrap(),
-            };
-            fold = ch == '@' && db == Oracle; // DB 링크 이름
-        } else if name(ch) || ch == '@' && name(at(i + 1)) {
-            while name(at(i)) || (matches!(at(i), '$' | '#') && at(i + 1) == '{') {
-                i = if at(i + 1) == '{' && matches!(at(i), '$' | '#') { find(i, "}") } else { i + 1 };
-            }
-            let word: String = c[start..i].iter().collect::<String>().to_uppercase();
-            let prefix = match db {
-                Oracle => matches!(word.as_str(), "N" | "Q" | "NQ"),
-                Mssql => word == "N",
-                Mysql => matches!(word.as_str(), "N" | "X" | "B"),
-                Postgres => matches!(word.as_str(), "E" | "X" | "B" | "N"),
-                Sqlite => word == "X",
-            };
-            if at(i) == '\'' && prefix {
-                i = if word.ends_with('Q') {
-                    let close = match at(i + 1) {
-                        '[' => ']',
-                        '{' => '}',
-                        '(' => ')',
-                        '<' => '>',
-                        other => other,
-                    };
-                    find(i + 2, &format!("{close}'"))
-                } else {
-                    quoted(i, '\'', db == Mysql || word == "E")
-                };
-            } else if db == Postgres && word == "U" && at(i) == '&' && matches!(at(i + 1), '\'' | '"') {
-                i = quoted(i + 1, at(i + 1), false);
-            } else {
-                fold = !c[start..i].contains(&'{');
-            }
-        } else if db == Postgres && "+-*/<>=~!@#%^&|`?".contains(ch) {
-            while i < c.len() && "+-*/<>=~!@#%^&|`?".contains(c[i]) && !(i > start && (c[i..].starts_with(&['-', '-']) || c[i..].starts_with(&['/', '*']))) {
-                i += 1;
-            }
-            // 여러 글자 연산자는 ~!@#%^&|`? 가 있을 때만 + - 로 끝날 수 있다
-            while i - start > 1 && matches!(c[i - 1], '+' | '-') && !c[start..i].iter().any(|x| "~!@#%^&|`?".contains(*x)) {
-                i -= 1;
-            }
-        } else {
-            let op = OPS.iter().find(|op| c[i..].starts_with(&op.chars().collect::<Vec<_>>()));
-            i += op.map_or(1, |op| op.len());
-        }
-        let text: String = c[start..i].iter().collect();
-        out.push(if fold { text.to_uppercase() } else { text });
+fn scan_db(db: Db) -> scan::Db {
+    match db {
+        Oracle => scan::Db::Oracle,
+        Mssql => scan::Db::Mssql,
+        Mysql => scan::Db::Mysql,
+        Postgres => scan::Db::Postgres,
+        Sqlite => scan::Db::Sqlite,
     }
-    out
+}
+
+/// 포맷터의 토크나이저와 따로 만든 토크나이저([`scan`])로 나눈다
+fn lex(sql: &str, db: Db) -> Vec<String> {
+    scan::tokens(sql, scan_db(db)).unwrap_or_else(|| panic!("cannot tokenize: {sql}"))
 }
 
 /// AST 방식에서만 바뀌어도 되는 표기
@@ -413,4 +310,105 @@ fn line_comment_never_swallows_what_follows() {
         "SELECT F(\n           A,\n           -- c\n           B -- d\n       )\n  FROM T"
     );
     assert_eq!(format("select - -1, - - a from t", Oracle, FormatMode::Layout), "SELECT - -1\n     , - -A\n  FROM T");
+}
+
+// ───────────── 끝나지 않은 SQL ─────────────
+
+/// 절과 표기를 두루 쓴 문장. 아무 데서나 잘라 본다
+fn whole(db: Db) -> String {
+    let common = "with w (a, b) as (select a, b from t where a = 1), v as (select 2 from u) select distinct a, count(*) n, case when a = 1 then 'x' else (select max(b) from u) end c \
+        from w x join u as y on x.a = y.a and y.b in (1, 2) left join v using (a) /* c */ where (a between 1 and 2 or not b = -1) and exists (select 1 from u) -- d\n \
+        group by a, b having count(*) > 1 union all select a, b, c from t order by a desc, b;;\n \
+        insert into t (a, b) values (1, 'it''s'), (f(2), null); insert into t (a) select b from u; update t set a = 1, b = b || 'x' where c = 1; delete from t where a = 1;\n \
+        create table t (a int, b varchar(10)); ";
+    let own = match db {
+        Oracle => "select /*+ index(t) */ 0.1f x, q'[It's]' from a@link where a(+) = :b connect by prior a = b start with a = 1;\nselect 1 from t\n/\nset echo on\nprompt Hi there\nbegin\n x := 1;\nend;\n/\nselect a from t fetch first 1 rows only",
+        Mssql => "select top (10) percent with ties [a b], N'x', 0xFF from #t with (nolock) cross apply f(@p) z where a !< 1\nGO\nselect 1 a from t\nGO 5 -- c\nupdate t set a += 1 output inserted.a from t for json path",
+        Mysql => "select `a b`, @v := 1, 'it\\'s', 0b01, t.1a from t limit 5, 10; # c\ninsert into t (a) values (1) on duplicate key update a = values(a);\nDELIMITER $$\ncreate procedure p()\nbegin\n select 1;\nend$$\nDELIMITER ;\nselect a from t",
+        Postgres => "select distinct on (a) a::int, $$it's$$, $1, a->>'k', array[1,2], E'\\'' from t where a @> b and c ? 'x' \\gset\n\\d Tab\ninsert into t (a) values (1) on conflict (a) do update set b = 1 returning *; select a from t limit 1 offset 2",
+        Sqlite => "select [a b], `c`, x'1F' from t where a glob 'x*' and b = ?1 limit 1; update t as x set a = 1 returning a; delete from t as x where a is not b",
+    };
+    format!("{common}{own}")
+}
+
+/// 자른 자리마다 글이 그대로 남는지 본다. 따옴표나 주석 안에서 잘려 나눌 수 없으면 원문 그대로여야 한다
+fn check_cuts(db: Db) {
+    let sql = whole(db);
+    let kind = match db {
+        Oracle => DatabaseKind::Oracle,
+        Mssql => DatabaseKind::Mssql,
+        Mysql => DatabaseKind::Mysql,
+        Postgres => DatabaseKind::Postgres,
+        Sqlite => DatabaseKind::Sqlite,
+    };
+    let starts: Vec<usize> = std::iter::once(0).chain(sql.match_indices(';').map(|(i, _)| i + 1)).chain(sql.match_indices('(').map(|(i, _)| i)).collect();
+    let rules = |s: &str| scan::tokens(s, scan_db(db));
+    let no_as = |v: Vec<String>, mode| normalized(v, mode).into_iter().filter(|t| t != "AS").collect::<Vec<_>>();
+    let (mut bad, mut formatted) = (Vec::new(), 0);
+    for &from in &starts {
+        // 문장의 처음이나 괄호에서 시작해 셋 뒤의 자리까지
+        let limit = starts.iter().copied().filter(|&s| s > from).nth(3).unwrap_or(sql.len());
+        for to in (from + 1..=limit).filter(|&k| sql.is_char_boundary(k)) {
+            let cut = &sql[from..to];
+            for mode in [FormatMode::Layout, FormatMode::Ast] {
+                match try_format(cut, db, mode, &[kind]) {
+                    Some(out) => {
+                        formatted += 1;
+                        if rules(&out).map(|v| no_as(v, mode)) != rules(cut).map(|v| no_as(v, mode)) {
+                            bad.push(format!("{mode:?} {cut:?}\n    => {out:?}"));
+                        }
+                    }
+                    None if rules(cut).is_some() => bad.push(format!("{mode:?} fell back: {cut:?}")),
+                    None => {}
+                }
+            }
+        }
+    }
+    assert!(formatted > 1000, "{formatted}");
+    assert!(bad.is_empty(), "{} problems of {formatted}\n{}", bad.len(), bad.iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
+}
+
+#[test]
+fn cut_oracle_sql_keeps_its_text() {
+    check_cuts(Oracle);
+}
+
+#[test]
+fn cut_mssql_sql_keeps_its_text() {
+    check_cuts(Mssql);
+}
+
+#[test]
+fn cut_mysql_sql_keeps_its_text() {
+    check_cuts(Mysql);
+}
+
+#[test]
+fn cut_postgres_sql_keeps_its_text() {
+    check_cuts(Postgres);
+}
+
+#[test]
+fn cut_sqlite_sql_keeps_its_text() {
+    check_cuts(Sqlite);
+}
+
+#[test]
+fn unfinished_statements_are_not_erased() {
+    for (sql, want) in [
+        ("with", "WITH"),
+        ("with recursive ", "WITH RECURSIVE"),
+        (";", ";"),
+        ("select 1;;", "SELECT 1;;"),
+        ("/* c */;", "/* c */;"),
+        ("select 1; -- c\n;", "SELECT 1;\n\n-- c\n;"),
+        ("select 1 from", "SELECT 1\n  FROM"),
+        ("insert into t (a", "INSERT INTO T (\n    A"),
+        ("select 'open", "select 'open"),
+        ("select 1 /* open", "select 1 /* open"),
+    ] {
+        for mode in [FormatMode::Layout, FormatMode::Ast] {
+            assert_eq!(format(sql, Oracle, mode), want, "{mode:?} {sql:?}");
+        }
+    }
 }

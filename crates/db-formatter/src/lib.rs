@@ -12,7 +12,8 @@
 //! - 블록 주석(`/* … */`)은 이웃 토큰에 붙였다가 포맷팅 뒤 그 토큰 옆에 다시 쓴다.
 //! - SELECT/INSERT/UPDATE/DELETE/WITH 이외의 문장은 공백을 그대로 두고 대소문자만 정리.
 //!
-//! `GO` 처럼 문장이 아닌 줄은 그대로 두고 그 사이의 문장들만 정리한다 ([`scan::split`]).
+//! `GO` 처럼 문장이 아닌 줄은 그대로 두고 그 사이의 문장들만 정리한다 ([`scan::split`]). 결과의 토큰이 원문과 하나라도
+//! 다르면 원문을 돌려준다 ([`scan`]). 끝나지 않았거나 잘못된 SQL 에서도 글이 사라지지 않게 하는 안전장치다.
 //!
 //! 토큰화는 sqlparser 의 방언별 `Tokenizer`가 맡는다. [`FormatMode::Ast`]는 각 문장을
 //! sqlparser 로 구문 분석해 AST 로 다시 출력(정규화)한 뒤 같은 레이아웃 규칙으로 줄을 나눈다.
@@ -79,7 +80,7 @@ impl SqlFormatter {
         self.format_with(sql, &GenericDialect {}, self.config.mode)
     }
 
-    /// 지정한 방언·모드로 포맷팅한다. 토큰화할 수 없는 SQL(닫히지 않은 문자열 등)은 그대로 돌려준다.
+    /// 지정한 방언·모드로 포맷팅한다. 토큰화할 수 없거나(닫히지 않은 문자열 등) 토큰이 달라지는 SQL 은 그대로 돌려준다.
     pub fn format_with(&self, sql: &str, dialect: &dyn Dialect, mode: FormatMode) -> String {
         self.format_as(sql, sql, dialect, mode)
     }
@@ -94,10 +95,11 @@ impl SqlFormatter {
     /// `GO` 나 Oracle 의 `/` 처럼 문장이 아닌 줄도 `targets` 를 보고 정한다.
     pub fn format_for(&self, sql: &str, plain: &str, dialect: &dyn Dialect, mode: FormatMode, targets: &[DatabaseKind]) -> String {
         self.try_format(sql, plain, dialect, mode, targets)
+            .or_else(|| (mode == FormatMode::Ast).then(|| self.try_format(sql, plain, dialect, FormatMode::Layout, targets)).flatten())
             .unwrap_or_else(|| sql.to_string())
     }
 
-    /// 포맷팅한 결과. 토큰으로 나눌 수 없으면 `None`
+    /// 포맷팅한 결과. 토큰으로 나눌 수 없거나 결과의 토큰이 원문과 다르면 `None` (포맷터의 잘못이 원문 뒤에 가려지지 않게 시험에서도 쓴다)
     #[doc(hidden)]
     pub fn try_format(&self, sql: &str, plain: &str, dialect: &dyn Dialect, mode: FormatMode, targets: &[DatabaseKind]) -> Option<String> {
         let rules = Rules::new(dialect, targets);
@@ -134,7 +136,7 @@ impl SqlFormatter {
                 }
             }
         }
-        Some(out)
+        scan::same_script(&chars, &parts, &out, rules, mode).then_some(out)
     }
 
     /// 문장이 아닌 줄이 없는 SQL 을 포맷팅한다. 토큰으로 나눌 수 없으면 `None`
@@ -173,6 +175,14 @@ impl SqlFormatter {
                     }
                 }
                 lines.extend(b);
+            } else if semi {
+                // 빈 문장의 `;`
+                let comment = stmt.last().map(|n| ends_in_comment(std::slice::from_ref(n)));
+                match (comment, lines.last_mut(), parts.last_mut()) {
+                    (Some(false), Some(last), _) => last.push(';'),
+                    (None, _, Some(last)) => last.push(';'),
+                    _ => lines.push(";".into()),
+                }
             }
             if lines.is_empty() {
                 continue;
@@ -182,7 +192,8 @@ impl SqlFormatter {
 "));
         }
 
-        Some(parts.join(&"\n".repeat(self.config.lines_between_queries.max(1))))
+        // 닫히지 않은 괄호는 닫는 줄이 비어 있다
+        Some(parts.join(&"\n".repeat(self.config.lines_between_queries.max(1))).trim_end().to_string())
     }
 }
 
@@ -1105,6 +1116,9 @@ impl Fmt<'_> {
                 }
                 _ => lines.push(format!("{lead}{}", self.inline(cte))),
             }
+        }
+        if lines.is_empty() {
+            lines.push(head);
         }
         lines
     }

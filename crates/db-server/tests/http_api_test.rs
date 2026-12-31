@@ -687,10 +687,11 @@ async fn format_keeps_names_for_mysql_and_mssql_targets() {
         // Oracle 의 q 따옴표는 대상이 섞여도 하나의 문자열이다
         let (_, v) = call(&app, "POST", "/api/query/format", Some(json!({ "sql": sql, "kind": "oracle", "targets": ["oracle", "mysql"], "mode": mode }))).await;
         assert_eq!(v["formatted"], "SELECT Id\n  FROM Users\n WHERE Kind = q'[It's]'");
-        // `GO`, Oracle 의 `/` 는 자기 줄에 남는다
+        // `GO`, Oracle 의 `/` 는 자기 줄에 남고, 끝나지 않은 문장도 지워지지 않는다
         for (kind, sql, want) in [
             ("mssql", "select Id from T\nGO\nselect 1", "SELECT Id\n  FROM T\nGO\n\nSELECT 1"),
             ("oracle", "select id from t\n/\nselect 1 from t", "SELECT ID\n  FROM T\n/\n\nSELECT 1\n  FROM T"),
+            ("sqlite", "with", "WITH"),
         ] {
             let (_, v) = call(&app, "POST", "/api/query/format", Some(json!({ "sql": sql, "kind": kind, "mode": mode }))).await;
             assert_eq!(v["formatted"], want, "{mode} {kind}");

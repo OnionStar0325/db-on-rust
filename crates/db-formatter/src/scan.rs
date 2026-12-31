@@ -1,8 +1,10 @@
-//! DB 의 표기 규칙대로 만든 작은 토크나이저. 포맷터의 토크나이저(sqlparser)와 따로 둔다.
+//! DB 의 표기 규칙대로 만든 작은 토크나이저. 포맷터의 토크나이저(sqlparser)와 따로 두고 두 가지에 쓴다.
 //!
 //! - [`split`]: 문장이 아닌 줄(`GO`, Oracle 의 `/` 와 SQL*Plus 명령, MySQL 의 `DELIMITER`, psql 의 `\` 명령)에서 스크립트를
 //!   나눈다. 나눈 조각만 따로 포맷팅하고 이 줄들은 제자리에 그대로 둔다.
+//! - [`same_script`]: 포맷 전후를 비교한다. 포맷터가 토큰을 잘못 나누거나 빠뜨린 것도 찾아야 하므로 다른 토크나이저로 본다.
 
+use crate::FormatMode;
 use db_core::DatabaseKind;
 use sqlparser::dialect::{Dialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect};
 
@@ -51,8 +53,7 @@ struct Tok {
     start: usize,
     end: usize,
     kind: Kind,
-    /// 대소문자를 가리지 않는 단어
-    #[allow(dead_code)]
+    /// 대소문자를 가리지 않고 비교하는 단어
     fold: bool,
 }
 
@@ -253,6 +254,53 @@ impl Iterator for Toks<'_> {
             }
         }
         None
+    }
+}
+
+/// 공백을 뺀 토큰. 따옴표 없는 단어는 대문자로 바꾸고 줄 주석은 끝 공백을 뗀다. 나눌 수 없으면 `None` (시험용)
+#[doc(hidden)]
+pub fn tokens(sql: &str, db: Db) -> Option<Vec<String>> {
+    let c: Vec<char> = sql.chars().collect();
+    let mut toks = Toks::new(&c, db);
+    let out = toks
+        .by_ref()
+        .map(|t| {
+            let s: String = c[t.start..t.end].iter().collect();
+            match t.kind {
+                Kind::LineComment => s.trim_end().to_string(),
+                _ if t.fold => s.to_uppercase(),
+                _ => s,
+            }
+        })
+        .collect();
+    (!toks.failed).then_some(out)
+}
+
+/// 두 문장의 토큰이 같은지. 공백, 따옴표 없는 단어의 대소문자, 포맷터가 넣고 빼는 `AS` 만 다를 수 있고,
+/// `Ast` 방식에서는 정규화하는 표기(`INNER`, `OUTER`, `!=`)도 다를 수 있다. 나눌 수 없으면 다른 것으로 본다
+fn same_tokens(a: &[char], b: &[char], db: Db, mode: FormatMode) -> bool {
+    let is = |c: &[char], t: &Tok, w: &str| t.fold && t.end - t.start == w.len() && c[t.start..t.end].iter().zip(w.chars()).all(|(x, y)| x.eq_ignore_ascii_case(&y));
+    let ast = mode == FormatMode::Ast;
+    let skip = |c: &[char], t: &Tok| is(c, t, "AS") || (ast && (is(c, t, "INNER") || is(c, t, "OUTER")));
+    let same = |x: &Tok, y: &Tok| {
+        let (mut s, mut t) = (&a[x.start..x.end], &b[y.start..y.end]);
+        if x.kind != y.kind {
+            return false;
+        }
+        if x.kind == Kind::LineComment {
+            (s, t) = (trim_end(s), trim_end(t));
+        }
+        s == t
+            || (x.fold && y.fold && s.iter().flat_map(|ch| ch.to_uppercase()).eq(t.iter().flat_map(|ch| ch.to_uppercase())))
+            || (ast && x.kind == Kind::Code && [s, t].iter().all(|o| matches!(o, ['!', '='] | ['<', '>'])))
+    };
+    let (mut ta, mut tb) = (Toks::new(a, db), Toks::new(b, db));
+    loop {
+        match (ta.find(|t| !skip(a, t)), tb.find(|t| !skip(b, t))) {
+            (Some(x), Some(y)) if same(&x, &y) => {}
+            (None, None) => return !ta.failed && !tb.failed,
+            _ => return false,
+        }
     }
 }
 
@@ -501,6 +549,23 @@ pub(crate) fn split(c: &[char], rules: Rules) -> Option<Vec<Part>> {
     }
     push(&mut parts, from, c.len(), None);
     Some(parts)
+}
+
+/// 포맷 전후가 같은 스크립트인지: 문장이 아닌 줄이 같은 자리에 그대로 있고, 그 사이 문장들의 토큰이 같다
+pub(crate) fn same_script(before: &[char], parts: &[Part], after: &str, rules: Rules, mode: FormatMode) -> bool {
+    let after: Vec<char> = after.chars().collect();
+    let Some(out) = split(&after, rules) else { return false };
+    out.len() == parts.len()
+        && parts.iter().zip(&out).all(|(p, o)| {
+            let ((a, b), (x, y)) = (p.range(), o.range());
+            match (p, o) {
+                (Part::Code { delimiter: d, .. }, Part::Code { delimiter: e, .. }) => {
+                    d.as_ref().map(|d| &d.1) == e.as_ref().map(|e| &e.1) && same_tokens(&before[a..b], &after[x..y], rules.db, mode)
+                }
+                (Part::Line { kind, .. }, Part::Line { kind: k, .. }) => kind == k && before[a..b] == after[x..y],
+                _ => false,
+            }
+        })
 }
 
 /// `part` 바로 앞에 빈 줄이 있는지
