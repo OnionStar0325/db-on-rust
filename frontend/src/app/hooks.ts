@@ -286,14 +286,14 @@ export function useLeaveGuard(hasWork: () => boolean) {
 export const NARROW_RIGHT = 900;
 export const NARROW_SIDEBAR = 640;
 
-/** 창 너비 (크기가 바뀌면 다시 그린다) */
-export function useViewportWidth(): number {
-  const [w, setW] = useState(() => window.innerWidth);
+/** 창 크기 (바뀌면 다시 그린다) */
+export function useViewport(): { w: number; h: number } {
+  const [size, setSize] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }));
   useEffect(() => {
-    const onResize = () => setW(window.innerWidth);
+    const onResize = () => setSize({ w: window.innerWidth, h: window.innerHeight });
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
-  return w;
+  return size;
 }
 

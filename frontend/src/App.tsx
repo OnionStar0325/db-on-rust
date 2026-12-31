@@ -41,7 +41,8 @@ import { dbKindFromUrl } from './utils/dbKind';
 import type { MultiDiffOptions } from './utils/multiDiff';
 import { DEFAULT_SQL, NO_KEYS, RunMode, firstLine, txModeOf } from './app/helpers';
 import type { AppState, FetchChunk } from './app/state';
-import { NARROW_RIGHT, NARROW_SIDEBAR, useCurrentSchema, useEditorSql, useGlobalShortcuts, useInitialConnections, useLeaveGuard, useTxHeartbeat, useViewportWidth } from './app/hooks';
+import { clamp, maxBottom, MIN_BOTTOM } from './app/panelSizes';
+import { NARROW_RIGHT, NARROW_SIDEBAR, useCurrentSchema, useEditorSql, useGlobalShortcuts, useInitialConnections, useLeaveGuard, useTxHeartbeat, useViewport } from './app/hooks';
 import { ChevronRight } from 'lucide-react';
 import { ShellList, createSession, fetchShells, getSnapshot as terminalSnapshot, setAppKeys, subscribe as subscribeTerminals } from './terminal/terminalStore';
 import { createCursorActions } from './app/cursorActions';
@@ -195,11 +196,10 @@ export default function App() {
   /** 멀티 DB 탭의 대상 DB 선택 창 */
   const [targetPickerOpen, setTargetPickerOpen] = useState<boolean>(false);
 
-  // 패널 크기 (px)
-  const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
+  // 사용자가 정한 패널 크기 (px). 그릴 때는 지금 창에 맞춘 크기(bottomShown)를 쓴다 (app/panelSizes.ts)
   const [sidebarW, setSidebarW] = useState<number>(256);
   // 좁은 화면: 오른쪽 패널은 열면 위에 겹쳐 띄우고, 사이드바는 버튼으로 여는 서랍이 된다 (DESIGN.md 320px / 200% 확대)
-  const viewportW = useViewportWidth();
+  const { w: viewportW, h: viewportH } = useViewport();
   const narrowRight = viewportW < NARROW_RIGHT;
   const narrowSidebar = viewportW < NARROW_SIDEBAR;
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -214,7 +214,10 @@ export default function App() {
   }, [narrowSidebar]);
   const [rightW, setRightW] = useState<number>(320);
   const [bottomH, setBottomH] = useState<number>(256);
+  const bottomShown = Math.min(bottomH, maxBottom(viewportH));
+  // 끌기를 시작할 때 화면에 보이던 크기
   const dragStart = useRef({ sidebarW: 256, rightW: 320, bottomH: 256 });
+  const startDrag = () => (dragStart.current = { sidebarW, rightW, bottomH: bottomShown });
 
   // Data Source 생성/수정 모달
   const [dsModal, setDsModal] = useState<{ isOpen: boolean; editing: ConnectionProfile | null }>({
@@ -715,7 +718,7 @@ export default function App() {
     );
     return (
       <div
-        className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
+        className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden overflow-clip"
         onMouseDownCapture={focused ? undefined : () => focusPane(pane.id)}
         onFocusCapture={focused ? undefined : () => focusPane(pane.id)}
       >
@@ -771,9 +774,11 @@ export default function App() {
   const dirtyCount = pendingCount;
 
   return (
-    <div className="flex flex-col h-screen w-screen bg-jb-bg text-jb-text overflow-hidden font-sans select-none">
+    // 바깥 틀은 overflow-clip: hidden 이면 안쪽 입력에 포커스가 갈 때 브라우저가 틀을 스크롤해 편집기가 화면 밖으로 밀린다.
+    // clip 을 모르는 브라우저(Safari 16 이전)는 hidden 을 쓴다
+    <div className="flex flex-col h-screen w-screen bg-jb-bg text-jb-text overflow-hidden overflow-clip font-sans select-none">
       {/* 메인 3단 DataGrip 레이아웃: 좌측 사이드바 + 중앙 (에디터 & 결과 그리드) + 우측 인스펙터 패널 */}
-      <div className="flex-1 flex overflow-hidden">
+      <div className="flex-1 min-h-0 flex overflow-hidden overflow-clip">
         {/* [1] 좌측 커넥션 & 스키마 트리 (Database Explorer). 좁은 화면에서는 버튼으로 여는 서랍 */}
         {narrowSidebar && !drawerOpen && (
           <button
@@ -817,25 +822,25 @@ export default function App() {
         {!narrowSidebar && (
         <ResizeHandle
           direction="horizontal"
-          onDragStart={() => (dragStart.current.sidebarW = sidebarW)}
+          onDragStart={startDrag}
           onDrag={(d) => setSidebarW(clamp(dragStart.current.sidebarW + d, 160, 600))}
         />
         )}
 
         {/* [2] 중앙 에디터 및 하단 결과 영역 */}
-        <main className="flex-1 flex flex-col min-w-0 overflow-hidden">
+        <main className="flex-1 flex flex-col min-w-0 overflow-hidden overflow-clip">
           {/* 중앙 상단: 쿼리 에디터 영역 */}
-          <div className="flex-1 min-h-[160px] overflow-hidden flex flex-col">
+          <div className="flex-1 min-h-0 overflow-hidden overflow-clip flex flex-col">
             <EditorPanes node={layout.root} renderPane={renderPane} onResize={(id, sizes) => setLayout(resizeSplit(layout, id, sizes))} />
           </div>
 
           {/* 중앙 하단: 추가 정보 및 데이터 그리드 (Services / Result 1) */}
           <ResizeHandle
             direction="vertical"
-            onDragStart={() => (dragStart.current.bottomH = bottomH)}
-            onDrag={(d) => setBottomH(clamp(dragStart.current.bottomH - d, 100, window.innerHeight - 200))}
+            onDragStart={startDrag}
+            onDrag={(d) => setBottomH(clamp(dragStart.current.bottomH - d, MIN_BOTTOM, maxBottom(window.innerHeight)))}
           />
-          <div style={{ height: bottomH }} className="shrink-0">
+          <div style={{ height: bottomShown }} className="shrink-0">
             <BottomPanel
               data={queryResult}
               onCellChange={handleCellChange}
@@ -903,7 +908,7 @@ export default function App() {
         {isRightPanelOpen && !narrowRight && (
           <ResizeHandle
             direction="horizontal"
-            onDragStart={() => (dragStart.current.rightW = rightW)}
+            onDragStart={startDrag}
             onDrag={(d) => setRightW(clamp(dragStart.current.rightW - d, 220, 800))}
           />
         )}

@@ -19,7 +19,7 @@ export const EditorPanes: React.FC<EditorPanesProps> = ({ node, renderPane, onRe
   const dragStart = useRef<number[]>([]);
 
   if (node.kind === 'pane') {
-    return <div className="flex-1 min-w-0 min-h-0 h-full flex flex-col overflow-hidden">{renderPane(node)}</div>;
+    return <div className="flex-1 min-w-0 min-h-0 h-full flex flex-col overflow-hidden overflow-clip">{renderPane(node)}</div>;
   }
 
   const row = node.dir === 'row';
@@ -40,7 +40,7 @@ export const EditorPanes: React.FC<EditorPanesProps> = ({ node, renderPane, onRe
   };
 
   return (
-    <div ref={boxRef} className={`flex-1 min-w-0 min-h-0 h-full flex ${row ? 'flex-row' : 'flex-col'} overflow-hidden`}>
+    <div ref={boxRef} className={`flex-1 min-w-0 min-h-0 h-full flex ${row ? 'flex-row' : 'flex-col'} overflow-hidden overflow-clip`}>
       {node.children.map((child, i) => (
         <React.Fragment key={child.id}>
           {i > 0 && (
@@ -50,7 +50,7 @@ export const EditorPanes: React.FC<EditorPanesProps> = ({ node, renderPane, onRe
               onDrag={(d) => drag(i - 1, d)}
             />
           )}
-          <div style={{ flexGrow: node.sizes[i], flexBasis: 0 }} className="min-w-0 min-h-0 flex overflow-hidden">
+          <div style={{ flexGrow: node.sizes[i], flexBasis: 0 }} className="min-w-0 min-h-0 flex overflow-hidden overflow-clip">
             <EditorPanes node={child} renderPane={renderPane} onResize={onResize} />
           </div>
         </React.Fragment>
