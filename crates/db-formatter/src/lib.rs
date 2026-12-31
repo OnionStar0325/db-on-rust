@@ -324,8 +324,9 @@ fn split_on_op(nodes: &[Node], op: &str) -> Vec<Vec<Node>> {
     out
 }
 
+/// `split_on_op` 이 둘 이상으로 나누는지. CASE 안에만 있는 연산자는 세지 않는다 (나눠도 그대로여서 끝없이 되풀이된다)
 fn has_top_op(nodes: &[Node], op: &str) -> bool {
-    nodes.iter().any(|n| matches!(n, Node::Tok(t) if t.kind == Kind::Op && t.text == op))
+    split_on_op(nodes, op).len() > 1
 }
 
 /// nodes[i]의 CASE와 짝이 맞는 END 위치.
@@ -1354,6 +1355,17 @@ SELECT U.FIRST_NAME
            || '>' AS FULL_LABEL
   FROM USERS U";
         assert_eq!(fmt(sql), expected);
+    }
+
+    /// CASE 안에만 `||` 가 있는 긴 식에서 끝없이 되풀이되어 스택이 넘쳤다
+    #[test]
+    fn long_case_with_concat_inside_terminates() {
+        let long = "a_long_column_name || '-' || another_long_column_name";
+        let out = fmt(&format!("select case when a = 1 then {long} else {long} end from t"));
+        assert_eq!(
+            out,
+            "SELECT CASE\n           WHEN A = 1 THEN A_LONG_COLUMN_NAME || '-' || ANOTHER_LONG_COLUMN_NAME\n           ELSE A_LONG_COLUMN_NAME || '-' || ANOTHER_LONG_COLUMN_NAME\n       END\n  FROM T"
+        );
     }
 
     #[test]
