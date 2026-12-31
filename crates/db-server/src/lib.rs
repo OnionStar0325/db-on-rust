@@ -1428,8 +1428,8 @@ async fn execute_in_session(state: &AppState, sid: &str, target: QueryTarget, fe
         drop(s);
         state.tx.remove(sid);
         let msg = match run {
-            Ok(_) => SESSION_CLOSED.to_string(),
-            Err(e) => format!("{e}. {SESSION_CLOSED}"),
+            Ok(_) => db_drivers::SESSION_CLOSED.to_string(),
+            Err(e) => format!("{e}. {}", db_drivers::SESSION_CLOSED),
         };
         let mut out = fail(msg, Some(false));
         out.tx_reset = true;
@@ -1446,9 +1446,6 @@ async fn execute_in_session(state: &AppState, sid: &str, target: QueryTarget, fe
     out.tx_reset = reset;
     out
 }
-
-/// 수동 커밋 세션을 닫았을 때 오류 메시지에 붙이는 안내
-const SESSION_CLOSED: &str = "The session connection was closed because its state was unknown; uncommitted changes in this console were rolled back.";
 
 #[derive(Deserialize)]
 struct TxRequest {

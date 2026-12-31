@@ -41,6 +41,7 @@ import { postJson } from '../utils/api';
 import { useSettings } from '../settings';
 import { useMessage } from './MessageDialog';
 import { CursorObject, cursorObjectKey } from '../utils/cursorObject';
+import { localizeServerNote } from '../utils/serverNotes';
 
 interface SidebarProps {
   connections: ConnectionProfile[];
@@ -1296,7 +1297,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <div className="px-1.5 py-1 space-y-1">
                     <div className="flex items-center space-x-1.5 min-w-0 text-jb-error">
                       <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                      <TruncatedError text={t('tree.error', { error: tree.error })} className="flex-1" />
+                      <TruncatedError text={t('tree.error', { error: localizeServerNote(tree.error, t) })} className="flex-1" />
                     </div>
                     <button onClick={refresh} className="px-2 py-0.5 rounded border border-jb-border text-jb-muted hover:text-jb-text hover:bg-jb-hover">
                       {t('tree.retry')}

@@ -4,6 +4,7 @@ import { FolderOpen, Download, Upload, Trash2, AlertCircle, CheckCircle2, Shield
 import { useI18n, TFunction } from '../i18n';
 import { postJson } from '../utils/api';
 import { deniedText, readDenied } from '../utils/passwordAccess';
+import { localizeServerNote } from '../utils/serverNotes';
 
 interface CacheFileView {
   connection_id: string;
@@ -72,7 +73,7 @@ export const StorageTab: React.FC<Props> = ({ onConnectionsChanged, onCacheChang
     try {
       setInfo(await api<StorageInfo>('/api/storage/info'));
     } catch (e) {
-      setMessage({ ok: false, text: String(e) });
+      setMessage({ ok: false, text: localizeServerNote(String(e), t) });
     }
   }, []);
 
@@ -85,7 +86,7 @@ export const StorageTab: React.FC<Props> = ({ onConnectionsChanged, onCacheChang
     try {
       await fn();
     } catch (e) {
-      setMessage({ ok: false, text: e instanceof Error ? e.message : String(e) });
+      setMessage({ ok: false, text: localizeServerNote(e instanceof Error ? e.message : String(e), t) });
     }
   };
 
@@ -120,7 +121,7 @@ export const StorageTab: React.FC<Props> = ({ onConnectionsChanged, onCacheChang
       const r = await api<{ created: number; skipped: number; errors: string[] }>('/api/connections/import', { data });
       setMessage({
         ok: r.errors.length === 0,
-        text: t('storage.imported', { created: r.created, skipped: r.skipped }) + (r.errors.length ? ` — ${r.errors.join('; ')}` : ''),
+        text: t('storage.imported', { created: r.created, skipped: r.skipped }) + (r.errors.length ? ` — ${r.errors.map((e) => localizeServerNote(e, t)).join('; ')}` : ''),
       });
       onConnectionsChanged();
       load();
@@ -179,7 +180,7 @@ export const StorageTab: React.FC<Props> = ({ onConnectionsChanged, onCacheChang
         {info.warnings.map((w) => (
           <div key={w} className="mt-2 flex items-start space-x-1.5 text-jb-error break-words">
             <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-            <span>{w}</span>
+            <span>{localizeServerNote(w, t)}</span>
           </div>
         ))}
       </div>

@@ -1050,7 +1050,7 @@ impl SchemaProvider for MssqlSchemaProvider {
         let row = rows
             .iter()
             .find(|r| r.get::<&str, _>(1).is_some_and(|t| is_function_type(t) == is_function))
-            .ok_or_else(|| DbError::SchemaError(format!("{kind} {schema}.{name} does not exist")))?;
+            .ok_or_else(|| DbError::SchemaError(format!("object not found: {kind} {schema}.{name}")))?;
         match row.get::<&str, _>(0).filter(|d| !d.trim().is_empty()) {
             Some(def) => Ok(to_create_or_alter(def)),
             None => Err(DbError::SchemaError(format!(

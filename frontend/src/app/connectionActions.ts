@@ -8,6 +8,7 @@ import type { LayoutItem } from '../utils/groups';
 import type { AppState } from './state';
 import type { TabActions } from './tabActions';
 import type { TxActions } from './txActions';
+import { localizeServerNote } from '../utils/serverNotes';
 
 /** 접속(Data Source) 관리: 저장/삭제/테스트/순서 변경, 접속 끊기 */
 export function createConnectionActions(
@@ -25,7 +26,7 @@ export function createConnectionActions(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(input),
       });
-      if (!res.ok) return (await res.text()) || t('ds.errSave', { status: res.status });
+      if (!res.ok) return localizeServerNote(await res.text(), t) || t('ds.errSave', { status: res.status });
       const saved: ConnectionProfile = await res.json();
       setConnections((prev) => (id ? prev.map((c) => (c.id === saved.id ? saved : c)) : [...prev, saved]));
       if (!id) selectConnection(saved);
@@ -128,7 +129,7 @@ export function createConnectionActions(
       if (!res.ok) return t('ds.errServer', { status: res.status });
       const data = await res.json();
       const o = data.outcomes?.[0];
-      return o?.success ? null : o?.error ?? t('ds.errUnknown');
+      return o?.success ? null : o?.error ? localizeServerNote(o.error, t) : t('ds.errUnknown');
     } catch (err) {
       return String(err);
     }

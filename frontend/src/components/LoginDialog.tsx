@@ -3,6 +3,7 @@ import { AlertCircle, Eye, EyeOff, KeyRound, Loader2, X } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { ConnectionProfile } from '../types';
 import { postJson } from '../utils/api';
+import { localizeServerNote } from '../utils/serverNotes';
 
 interface LoginDialogProps {
   /** 비밀번호를 물을 접속 (null 이면 닫힘) */
@@ -90,7 +91,7 @@ export const LoginDialog: React.FC<LoginDialogProps> = ({ connection, onConnecte
         password,
       });
       if (!res.ok) {
-        setError((await res.text()) || `HTTP ${res.status}`);
+        setError(localizeServerNote(await res.text(), t) || `HTTP ${res.status}`);
         return;
       }
       onConnected((await res.json()) as ConnectionProfile);

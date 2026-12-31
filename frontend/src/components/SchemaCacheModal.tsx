@@ -5,6 +5,7 @@ import { ConnectionProfile } from '../types';
 import { useI18n } from '../i18n';
 import { dbKindFromUrl } from '../utils/dbKind';
 import { postJson } from '../utils/api';
+import { localizeServerNote } from '../utils/serverNotes';
 
 interface StatusItem {
   name: string;
@@ -320,7 +321,7 @@ export const SchemaCacheModal: React.FC<Props> = ({ isOpen, connection, onClose,
                               <span>{t('cache.statusLoading')}</span>
                             </span>
                           ) : s.error ? (
-                            <span className="flex items-center space-x-1 text-jb-error" title={s.error}>
+                            <span className="flex items-center space-x-1 text-jb-error" title={localizeServerNote(s.error, t)}>
                               <AlertCircle className="w-3 h-3 shrink-0" />
                               <span className="truncate max-w-[140px]">{t('cache.statusError')}</span>
                             </span>
@@ -362,7 +363,7 @@ export const SchemaCacheModal: React.FC<Props> = ({ isOpen, connection, onClose,
             <p className="text-[11px] text-jb-muted leading-relaxed">{t('cache.hint')}</p>
           </div>
 
-          {error && <div className="text-jb-error bg-jb-error/10 border border-jb-error/30 rounded px-2 py-1.5 break-words">{error}</div>}
+          {error && <div className="text-jb-error bg-jb-error/10 border border-jb-error/30 rounded px-2 py-1.5 break-words">{localizeServerNote(error, t)}</div>}
         </div>
       </div>
     </div>

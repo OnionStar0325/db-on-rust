@@ -1,6 +1,7 @@
 import { postJson } from '../utils/api';
 import { restoreTextCells, parseResultResponse } from '../utils/losslessJson';
 import type { AppState, FetchChunk } from './state';
+import { localizeServerNote } from '../utils/serverNotes';
 
 // ---- 결과 커서 읽기와 미리 읽기 버퍼
 // 화면에 다음 청크가 필요해지기 전에 한 청크를 미리 읽어 둔다(prefetch). 스크롤/키로 끝에 닿으면
@@ -59,8 +60,9 @@ export function createCursorActions(s: AppState) {
       restoreTextCells(queryResult.columns, newRows);
 
       if (data.error) {
-        log({ kind: 'error', sql: '', error: data.error });
-        message.error(t('app.fetchFailedTitle'), data.error);
+        const error = localizeServerNote(data.error, t);
+        log({ kind: 'error', sql: '', error });
+        message.error(t('app.fetchFailedTitle'), error);
       }
       const hasMore = !data.done;
       const cursorId = hasMore ? info.cursorId : null;

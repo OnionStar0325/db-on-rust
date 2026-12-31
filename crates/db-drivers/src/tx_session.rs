@@ -448,7 +448,7 @@ impl TxSession {
             self.pending = false;
             return ApplyOutcome {
                 statements: done,
-                error: Some(format!("{msg} The session connection was closed; all uncommitted changes in this console were rolled back.")),
+                error: Some(format!("{msg} {SESSION_CLOSED}")),
             };
         }
         // DB 가 트랜잭션 전체를 롤백했으면 되돌릴 세이브포인트도 없다
@@ -479,7 +479,10 @@ const STILL_WAITING: &str = "The server has not stopped the cancelled statement 
 /// 트랜잭션 상태를 물을 때 답을 기다리는 시간
 const STATE_WAIT: Duration = Duration::from_secs(10);
 
-// 아래 세 문장은 화면이 그대로 찾아 번역한다 (frontend/src/utils/serverNotes.ts)
+/// 연결 상태를 알 수 없어 세션을 닫았을 때 오류 메시지에 붙이는 안내
+pub const SESSION_CLOSED: &str = "The session connection was closed; all uncommitted changes in this console were rolled back.";
+
+// 위 문장과 아래 세 문장은 화면이 그대로 찾아 번역한다 (frontend/src/utils/serverNotes.ts)
 const ALL_ROLLED_BACK: &str = "The database rolled back the whole transaction: all uncommitted changes, including earlier ones, were discarded";
 const TRANSACTION_ENDED: &str = "The database ended the transaction while running this statement: changes it had not committed by then were discarded. Check the data";
 const LOST_BEFORE: &str = "the database had already rolled back the transaction when an earlier statement failed or was cancelled";

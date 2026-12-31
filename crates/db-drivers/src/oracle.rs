@@ -384,8 +384,8 @@ pub fn normalize_oracle_sql(sql: &str) -> String {
 #[cfg(not(feature = "oracle"))]
 fn disabled() -> DbError {
     DbError::UnsupportedDriver(
-        "이 빌드에는 Oracle 지원이 포함되어 있지 않습니다. `cargo build --features oracle` 로 빌드하고 \
-         Oracle Instant Client(oci.dll / libclntsh.so)를 PATH 에 추가하세요."
+        "this build does not include Oracle support. Build with `cargo build --features oracle` and \
+         add Oracle Instant Client (oci.dll / libclntsh.so) to PATH."
             .to_string(),
     )
 }

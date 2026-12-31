@@ -5,6 +5,7 @@ import type { MessageKey } from '../i18n/locales/ko';
 import type { ConnectionProfile } from '../types';
 import type { TableRef } from '../tabs/tabs';
 import { fetchTableDefinition, getTableDef, onTableDef, putTableDef, TableDefinition } from '../tabs/tableDef';
+import { localizeServerNote } from '../utils/serverNotes';
 
 /** 하위 탭. 순서대로 보인다 */
 const SECTIONS = ['columns', 'constraints', 'indexes', 'triggers', 'referenced_by', 'info', 'ddl'] as const;
@@ -337,13 +338,13 @@ export const TableDefinitionView: React.FC<Props> = ({ tabId, tableRef, connecti
       {loadError && (
         <div role="alert" className="shrink-0 flex items-start gap-2 px-3 py-1.5 text-[11px] border-b border-jb-border">
           <AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0 text-jb-error" />
-          <span className="select-text text-jb-error whitespace-pre-wrap">{loadError}</span>
+          <span className="select-text text-jb-error whitespace-pre-wrap">{localizeServerNote(loadError, t)}</span>
         </div>
       )}
       {sectionError && (
         <div role="alert" className="shrink-0 flex items-start gap-2 px-3 py-1.5 text-[11px] border-b border-jb-border">
           <AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0 text-jb-error" />
-          <span className="select-text text-jb-error whitespace-pre-wrap">{t('tabledef.sectionFailed', { error: sectionError })}</span>
+          <span className="select-text text-jb-error whitespace-pre-wrap">{t('tabledef.sectionFailed', { error: localizeServerNote(sectionError, t) })}</span>
         </div>
       )}
       <div className={`flex-1 min-h-0 ${section === 'triggers' || section === 'ddl' ? 'overflow-hidden' : 'overflow-auto'}`}>

@@ -220,7 +220,7 @@ export function createMultiDbActions(s: AppState & Pick<TxActions, 'setMultiPend
           color: c.environment.primary_color,
           success: !!r?.data,
           data: r?.data ?? null,
-          error: r?.data ? null : r?.error ?? t('ds.errUnknown'),
+          error: r?.data ? null : r?.error ? localizeServerNote(r.error, t) : t('ds.errUnknown'),
           sql: r?.sql,
           truncated: r?.truncated ?? false,
         };

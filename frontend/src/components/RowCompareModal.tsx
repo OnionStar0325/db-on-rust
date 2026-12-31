@@ -8,6 +8,7 @@ import { JsonTokenKind, tokenizeJsonLine } from '../utils/jsonTokens';
 import { saveTextFile } from '../utils/exportResult';
 import { useStableCallback } from '../utils/useStableCallback';
 import { CompareColumn, CompareRecord, compareRecords, toCompareJson, toCompareMarkdown, toRecordJsonViews } from '../utils/rowCompare';
+import { localizeServerNote } from '../utils/serverNotes';
 
 type View = 'table' | 'json';
 
@@ -177,7 +178,7 @@ export const RowCompareModal: React.FC<RowCompareModalProps> = ({ columns, recor
       const path = await saveTextFile('row-compare', 'md', markdown());
       if (path) message.success(t('compare.saved', { path }));
     } catch (err) {
-      message.error(t('compare.saveFailed'), err instanceof Error ? err.message : String(err));
+      message.error(t('compare.saveFailed'), localizeServerNote(err instanceof Error ? err.message : String(err), t));
     }
   };
 

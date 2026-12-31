@@ -54,6 +54,7 @@ import { GridEdits, useGridUndo } from './app/gridUndo';
 import { createTabActions } from './app/tabActions';
 import { createConnectionActions } from './app/connectionActions';
 import { PaneLayout, PaneLeaf, reconcileLayout, resizeSplit, singlePaneLayout } from './app/paneLayout';
+import { localizeServerNote } from './utils/serverNotes';
 
 /**
  * 화면 전체를 묶는 컴포넌트. 상태(useState/useRef)와 이펙트는 여기에 두고,
@@ -406,7 +407,7 @@ export default function App() {
       kind: 'error',
       title: t(p.kind === 'load' ? 'tab.loadFailedTitle' : 'tab.saveFailedTitle'),
       message: t(p.kind === 'load' ? 'tab.loadFailed' : 'tab.saveFailed'),
-      detail: p.detail,
+      detail: localizeServerNote(p.detail, t),
     }),
   );
   useEffect(() => onSaveProblem(showSaveProblem), [showSaveProblem]);

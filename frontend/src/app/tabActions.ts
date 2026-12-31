@@ -12,6 +12,7 @@ import type { AppState } from './state';
 import type { TxActions } from './txActions';
 import { cancelRun, isCancelHeld, stopAfterStatement } from '../utils/runCancel';
 import { SplitSide, closePane, focusedPane, paneOfTab, samePane, splitWithTab } from './paneLayout';
+import { localizeServerNote } from '../utils/serverNotes';
 
 // ---------------------------------------------------------------- 콘솔 탭
 export function createTabActions(
@@ -344,12 +345,12 @@ export function createTabActions(
       const data: SourceResponse = res.ok ? await res.json() : { source: null, error: `HTTP ${res.status}` };
       if (!data.source) {
         latest()?.dropRoutineTab(tabId);
-        message.error(t('app.routineSourceFailed', { name: `${r.schema}.${r.name}` }), data.error ?? '');
+        message.error(t('app.routineSourceFailed', { name: `${r.schema}.${r.name}` }), localizeServerNote(data.error ?? '', t));
         return;
       }
       if (data.from_cache) {
         // DB 를 읽지 못해 캐시된 정의를 보여 준다
-        message.warning(t('app.routineFromCache', { name: `${r.schema}.${r.name}`, error: data.error ?? '' }));
+        message.warning(t('app.routineFromCache', { name: `${r.schema}.${r.name}`, error: localizeServerNote(data.error ?? '', t) }));
       } else if (data.differs) {
         // 캐시된 정의가 DB 와 다름: 캐시를 DB 기준으로 갱신할지 묻는다 (탭에는 DB 정의를 연다).
         // 묻는 동안에도 탭에서 정의를 볼 수 있도록 먼저 넣는다
@@ -359,7 +360,7 @@ export function createTabActions(
             .then((x) => x.json() as Promise<{ ok: boolean; error: string | null }>)
             .catch((err) => ({ ok: false, error: String(err) }));
           if (up.ok) setCacheVersion((v) => v + 1);
-          else message.error(t('app.routineCacheUpdateFailed', { name: `${r.schema}.${r.name}` }), up.error ?? '');
+          else message.error(t('app.routineCacheUpdateFailed', { name: `${r.schema}.${r.name}` }), localizeServerNote(up.error ?? '', t));
         }
         return;
       }

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, Loader2, RefreshCw, Search, X } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { postJson } from '../utils/api';
+import { localizeServerNote } from '../utils/serverNotes';
 
 interface SchemaPickerProps {
   /** 접속 URL (저장된 접속은 비밀번호 없는 URL 이어도 서버가 저장된 비밀번호를 붙인다). null 이면 닫힘 */
@@ -174,7 +175,7 @@ ${connectionUrl}` : null;
               {error && (
                 <div role="alert" className="flex items-start space-x-1.5 mx-2 my-2 text-jb-error">
                   <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-px" />
-                  <div className="break-words select-text text-jb-text">{error}</div>
+                  <div className="break-words select-text text-jb-text">{localizeServerNote(error, t)}</div>
                 </div>
               )}
               {!error && all.length === 0 && <div className="py-8 text-center text-jb-muted">{t('cache.browseNone')}</div>}

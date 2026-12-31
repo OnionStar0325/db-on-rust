@@ -3,6 +3,7 @@ import { Database, ShieldCheck, Clock, Layers, Plug, Unplug, Loader2, BoxSelect,
 import { ConnState, ConnectionProfile, PoolStatus, QueryResult, dbTimeOf, openConnectionsOf } from '../types';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { useI18n } from '../i18n';
+import { localizeServerNote } from '../utils/serverNotes';
 
 interface StatusBarProps {
   currentConnection: ConnectionProfile | null;
@@ -67,7 +68,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
             data-testid="conn-state"
             title={
               connState === 'error'
-                ? `${t('conn.state.error')}: ${connError ?? ''}`
+                ? `${t('conn.state.error')}: ${localizeServerNote(connError ?? '', t)}`
                 : t('conn.stateTitle', {
                     state: t(`conn.state.${connState}`),
                     open: pool ? openConnectionsOf(pool) : 0,

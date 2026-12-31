@@ -26,6 +26,7 @@ import { installSuggestKeyIcons, KeyInfo, registerKeyInfo } from '../utils/sugge
 import { AliasDef, findAliases, nameAt, resolveAlias, routineRefAt, tableRefAt } from '../utils/sqlAliases';
 import { isMac } from '../utils/keyLabel';
 import { QuickAnchor, QuickViewContent, QuickViewWindow } from './QuickView';
+import { localizeCheck, localizeServerNote } from '../utils/serverNotes';
 
 /** 에디터마다 다른 자동 완성 선택 명령 id 를 만들기 위한 번호 */
 let acceptCommandSeq = 0;
@@ -250,7 +251,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
           data.markers.map((m) => ({
             // 붉은 구불선 (경고는 노란 구불선: SQL Server NOLOCK 검사)
             severity: m.severity === 'warning' ? monaco.MarkerSeverity.Warning : monaco.MarkerSeverity.Error,
-            message: m.message,
+            message: localizeCheck(m.message, tRef.current),
             startLineNumber: m.line,
             startColumn: m.start_col,
             endLineNumber: m.line,
@@ -878,7 +879,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
         details_pending?: { schema: string; name: string };
       } = res.ok ? await res.json() : {};
       if (!d.kind || !d.text) {
-        return { message: tRef.current('editor.defNotFound', { name: parts.join('.') }) + (d.error ? `\n\n${d.error}` : '') };
+        return { message: tRef.current('editor.defNotFound', { name: parts.join('.') }) + (d.error ? `\n\n${localizeServerNote(d.error, tRef.current)}` : '') };
       }
       const pending = d.details_pending;
       return {

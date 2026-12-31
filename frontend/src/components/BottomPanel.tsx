@@ -40,6 +40,7 @@ import { PlanTreeView } from './PlanTreeView';
 import { buildPlanTree } from '../utils/planTree';
 import type { CancelReport } from '../utils/cancelReport';
 import type { ShellInfo } from '../terminal/terminalStore';
+import { localizeServerNote } from '../utils/serverNotes';
 
 // 멀티 DB 결과 그리드는 읽기 전용: 편집 관련 props 는 고정 값 (memo 가 깨지지 않도록 모듈 상수)
 const NO_DIRTY: Record<string, { original: DataValue; current: DataValue }> = {};
@@ -363,7 +364,7 @@ export const BottomPanel = React.memo(function BottomPanel({
       const path = await saveTextFile(name, 'sql', sql + '\n');
       if (path) message.success(t('export.saved', { n: table.rows.length, path }));
     } catch (err) {
-      message.error(t('export.failed'), err instanceof Error ? err.message : String(err));
+      message.error(t('export.failed'), localizeServerNote(err instanceof Error ? err.message : String(err), t));
     }
   };
 
@@ -378,7 +379,7 @@ export const BottomPanel = React.memo(function BottomPanel({
       const path = await saveExport(name, format, table);
       if (path) message.success(t('export.saved', { n: table.rows.length, path }));
     } catch (err) {
-      message.error(t('export.failed'), err instanceof Error ? err.message : String(err));
+      message.error(t('export.failed'), localizeServerNote(err instanceof Error ? err.message : String(err), t));
     }
   };
 

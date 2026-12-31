@@ -1096,7 +1096,7 @@ impl SchemaProvider for PostgresSchemaProvider {
             .map_err(serr)?;
         if rows.is_empty() {
             return Err(DbError::SchemaError(format!(
-                "{} {schema}.{name} does not exist",
+                "object not found: {} {schema}.{name}",
                 if is_function { "FUNCTION" } else { "PROCEDURE" }
             )));
         }
