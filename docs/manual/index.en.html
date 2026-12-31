@@ -1285,6 +1285,8 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
       <li id="settings-format-case">Both styles put keywords, data types and built-in functions in upper case. Unquoted names, such as tables, columns and aliases, become upper case on Oracle, PostgreSQL and SQLite. On MySQL (including MariaDB) and SQL Server, which can treat names as case-sensitive, they stay as you typed them. <a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
       <li>On MySQL and SQL Server, a word that could be either a keyword or a name also stays as typed. For example, <code>COUNT(*)</code> becomes upper case, but a column named <code>count</code> does not change.</li>
       <li>In a multi-DB tab, names stay as typed if any target is MySQL or SQL Server. In a tab with no data source selected, they stay as typed if any registered data source is one of these.</li>
+      <li id="settings-format-lines">SQL Server's <code>GO</code> (including <code>GO 5</code> and a comment after it), Oracle's <code>/</code> and SQL*Plus commands such as <code>PROMPT</code> and <code>SET ECHO</code>, MySQL's <code>DELIMITER</code>, and psql's <code>\</code> commands stay as written. Only the statements between them are formatted.</li>
+      <li id="settings-format-safe">SQL whose content could change, such as SQL with an unclosed quote, is left as it is.</li>
     </ul>
   </li>
   <li><b>Editor font</b> (default: JetBrains Mono, 13px): font, size (8–40px), line height (auto, 1.2–2×), weight and ligatures. The preview below updates as you change them, and <b>Reset</b> restores the defaults.</li>
@@ -1455,6 +1457,8 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
   <li><a href="#settings-format">SQL formatting</a> no longer changes what a statement means. Oracle's <code>0.1f</code> became <code>0.1 F</code>, which turned <code>F</code> into an alias, and <code>0b01</code>, <code>!&lt;</code>, <code>double precision</code> and a parenthesis after a line comment broke too.</li>
   <li><a href="#settings-format">Formatting</a> a long statement with <code>||</code> inside <code>CASE</code> could close the app. This is fixed.</li>
   <li>MySQL, SQL Server: formatting no longer changes unquoted <a href="#settings-format-case">names such as tables and columns</a> to upper case. On servers that treat names as case-sensitive, the formatted statement could not find its tables.</li>
+  <li>SQL Server: fixed formatting joining a <a href="#settings-format-lines"><code>GO</code> line</a> to the statement before it, where it became an alias. Oracle's <code>/</code> line and psql's <code>\</code> commands were joined too, and MySQL's <code>DELIMITER ;</code> became <code>DELIMITER;</code>, which broke procedure scripts.</li>
+  <li>Fixed formatting erasing unfinished SQL, such as <code>WITH</code> on its own. If the content of the result differs from the original, the <a href="#settings-format-safe">original is now kept</a>.</li>
   <li>The notice that a manual-commit session was closed, read-only connection notices, editor check messages and other app messages no longer appear in English on the Korean screen. Errors from the database are still shown as sent.</li>
   <li>macOS: fixed <a href="#desktop-mac-menu"><kbd>⌘Q</kbd> not quitting the app</a>. Hide <kbd>⌘H</kbd>, Minimize <kbd>⌘M</kbd> and Full Screen <kbd>⌃⌘F</kbd>, which failed for the same reason, work too.</li>
 </ul>
