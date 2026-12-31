@@ -82,7 +82,7 @@ Run one query on several databases at once and see all the results in a single g
    - The environment color is always shown on the editor tab, as a glow along the top edge of the editor, and in the status bar.
    - On production connections, statements that change or delete data (DML and DDL such as `UPDATE`, `DELETE`, `DROP`) need confirmation before they run.
 8. **Built-in SQL formatter**
-   - Normalizes keyword case and puts the main clauses (SELECT, FROM, WHERE, JOIN and so on) on separate, indented lines.
+   - Normalizes keyword case (table and column names stay as typed on MySQL and SQL Server) and puts the main clauses (SELECT, FROM, WHERE, JOIN and so on) on separate, indented lines.
 9. **Cross-platform**
    - Native builds for Windows, macOS (Intel and Apple Silicon) and Linux.
 

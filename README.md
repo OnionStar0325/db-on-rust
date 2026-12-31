@@ -82,7 +82,7 @@ JSON View는 선택한 행을 JSON으로 펼쳐 보여 주고, 키워드나 정�
    - 상단 탭, 에디터 상단 안쪽 강조 빛(글로우), 상태 표시줄에 환경 색상을 항상 표시.
    - 운영 환경에서 데이터를 바꾸거나 지우는 DML/DDL(`UPDATE`, `DELETE`, `DROP` 등)은 실행 전에 확인 창을 표시.
 8. **내장 SQL 포맷터 (SQL Formatter)**
-   - 대/소문자 통일, 주요 절(SELECT, FROM, WHERE, JOIN 등) 줄바꿈 및 들여쓰기 자동 정렬.
+   - 키워드 대문자 통일(MySQL·SQL Server의 테이블·컬럼 이름은 쓴 그대로 유지), 주요 절(SELECT, FROM, WHERE, JOIN 등) 줄바꿈 및 들여쓰기 자동 정렬.
 9. **멀티 OS 지원 (Cross-Platform)**
    - Windows, macOS (Intel & Apple Silicon), Linux 네이티브 빌드.
 

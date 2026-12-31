@@ -1280,7 +1280,13 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 </figure>
 <ul>
   <li><b>Tab layout</b> (default: tab set per connection): <b>Tab set per connection</b> keeps a separate group of tabs for each data source; <b>Connection per tab</b> keeps every tab on one row and gives each tab its own data source (<a href="#tabs">5. Tabs</a>).</li>
-  <li id="settings-format"><b>SQL formatting</b> (default: keep source tokens): <b>Keep source tokens</b> leaves the existing tokens and comments as they are and only rearranges lines and letter case; <b>Parse and normalize</b> parses the SQL and rewrites it. A statement in which this would change how a value such as <code>0xFF</code> is written is formatted with <b>Keep source tokens</b> instead.</li>
+  <li id="settings-format"><b>SQL formatting</b> (default: keep source tokens): <b>Keep source tokens</b> leaves the existing tokens and comments as they are and only rearranges lines and letter case; <b>Parse and normalize</b> parses the SQL and rewrites it. A statement in which this would change how a value such as <code>0xFF</code> is written is formatted with <b>Keep source tokens</b> instead.
+    <ul>
+      <li id="settings-format-case">Both styles put keywords, data types and built-in functions in upper case. Unquoted names, such as tables, columns and aliases, become upper case on Oracle, PostgreSQL and SQLite. On MySQL (including MariaDB) and SQL Server, which can treat names as case-sensitive, they stay as you typed them. <a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
+      <li>On MySQL and SQL Server, a word that could be either a keyword or a name also stays as typed. For example, <code>COUNT(*)</code> becomes upper case, but a column named <code>count</code> does not change.</li>
+      <li>In a multi-DB tab, names stay as typed if any target is MySQL or SQL Server. In a tab with no data source selected, they stay as typed if any registered data source is one of these.</li>
+    </ul>
+  </li>
   <li><b>Editor font</b> (default: JetBrains Mono, 13px): font, size (8–40px), line height (auto, 1.2–2×), weight and ligatures. The preview below updates as you change them, and <b>Reset</b> restores the defaults.</li>
   <li><b>Ctrl+mouse wheel changes the font size</b> (default: on): with the editor focused, <kbd>Ctrl</kbd>+wheel changes the font size.</li>
   <li><b>Single tab mode</b> (default: off): only the active tab is shown on the tab bar; switch to the others with <kbd>Ctrl+E</kbd>.</li>
@@ -1448,6 +1454,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
   <li>Fixed Oracle values going to the wrong column in <a href="#multi-columns">One grid</a> and <a href="#multi-diff-columns">Differences</a> when <code>SELECT id, amt AS "ID"</code> runs on several DBs.</li>
   <li><a href="#settings-format">SQL formatting</a> no longer changes what a statement means. Oracle's <code>0.1f</code> became <code>0.1 F</code>, which turned <code>F</code> into an alias, and <code>0b01</code>, <code>!&lt;</code>, <code>double precision</code> and a parenthesis after a line comment broke too.</li>
   <li><a href="#settings-format">Formatting</a> a long statement with <code>||</code> inside <code>CASE</code> could close the app. This is fixed.</li>
+  <li>MySQL, SQL Server: formatting no longer changes unquoted <a href="#settings-format-case">names such as tables and columns</a> to upper case. On servers that treat names as case-sensitive, the formatted statement could not find its tables.</li>
   <li>The notice that a manual-commit session was closed, read-only connection notices, editor check messages and other app messages no longer appear in English on the Korean screen. Errors from the database are still shown as sent.</li>
 </ul>
 <h3 id="v0.2.0-rc.32" class="ver-entry">v0.2.0-rc.32<span class="meta">2026-12-31</span></h3>
