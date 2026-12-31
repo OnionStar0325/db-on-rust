@@ -655,3 +655,38 @@ async fn builtin_function_data_is_served() {
     assert!(s == StatusCode::OK && v["functions"].as_array().unwrap().len() > 1000);
     assert_eq!(call(&app, "GET", "/api/builtins/nope", None).await.0, StatusCode::BAD_REQUEST);
 }
+
+/// 포맷팅은 문장을 실행할 DB 에 MySQL 이나 SQL Server 가 있을 때만 이름의 대소문자를 그대로 둔다
+#[tokio::test]
+async fn format_keeps_names_for_mysql_and_mssql_targets() {
+    let (app, dir) = app("format").await;
+    let sql = "select Id from Users where Kind = q'[It's]'";
+    let kept = "SELECT Id\n  FROM Users\n WHERE Kind = 1";
+    let upper = "SELECT ID\n  FROM USERS\n WHERE KIND = 1";
+    for mode in ["layout", "ast"] {
+        for (request, want) in [
+            (json!({ "kind": "mysql" }), kept),
+            (json!({ "kind": "mssql" }), kept),
+            (json!({ "kind": "oracle" }), upper),
+            (json!({ "kind": "postgres", "targets": ["postgres"] }), upper),
+            (json!({ "kind": "sqlite" }), upper),
+            (json!({}), upper),
+            (json!({ "targets": [] }), upper),
+            // 멀티 DB 탭
+            (json!({ "kind": "oracle", "targets": ["oracle", "mysql"] }), kept),
+            // 접속이 없는 탭: 등록된 접속
+            (json!({ "targets": ["postgres", "mssql"] }), kept),
+        ] {
+            let mut body = request.clone();
+            body["mode"] = json!(mode);
+            body["sql"] = json!("select Id from Users where Kind = 1");
+            let (status, v) = call(&app, "POST", "/api/query/format", Some(body)).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(v["formatted"], want, "{mode} {request}");
+        }
+        // Oracle 의 q 따옴표는 대상이 섞여도 하나의 문자열이다
+        let (_, v) = call(&app, "POST", "/api/query/format", Some(json!({ "sql": sql, "kind": "oracle", "targets": ["oracle", "mysql"], "mode": mode }))).await;
+        assert_eq!(v["formatted"], "SELECT Id\n  FROM Users\n WHERE Kind = q'[It's]'");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

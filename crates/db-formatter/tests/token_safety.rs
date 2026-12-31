@@ -3,6 +3,7 @@
 //! 포맷터의 토크나이저가 잘못 나눈 것도 찾아야 하므로, 여기서는 DB 의 표기 규칙대로 따로 만든 작은 토크나이저로
 //! 포맷 전후를 비교한다. 공백과 따옴표 없는 단어의 대소문자만 다를 수 있다. 두 번 포맷한 결과도 같아야 한다.
 
+use db_core::DatabaseKind;
 use db_formatter::{FormatMode, FormatterConfig, SqlFormatter};
 use sqlparser::dialect::{Dialect, GenericDialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect};
 
@@ -30,8 +31,13 @@ fn dialect(db: Db) -> Box<dyn Dialect> {
 }
 
 fn format(sql: &str, db: Db, mode: FormatMode) -> String {
+    format_for(sql, db, mode, &[])
+}
+
+/// `targets` 에 MySQL 이나 SQL Server 가 있으면 이름을 그대로 둔다
+fn format_for(sql: &str, db: Db, mode: FormatMode, targets: &[DatabaseKind]) -> String {
     let plain = if db == Oracle { db_core::plain_q_quotes(sql) } else { None };
-    SqlFormatter::new(FormatterConfig::default()).format_as(sql, plain.as_deref().unwrap_or(sql), dialect(db).as_ref(), mode)
+    SqlFormatter::new(FormatterConfig::default()).format_for(sql, plain.as_deref().unwrap_or(sql), dialect(db).as_ref(), mode, targets)
 }
 
 // ───────────── 비교용 토크나이저 ─────────────
@@ -174,17 +180,18 @@ fn normalized(tokens: Vec<String>, mode: FormatMode) -> Vec<String> {
 /// 포맷 전후의 토큰이 같고 두 번 포맷해도 같은지. 다르면 무엇이 다른지 돌려준다
 fn check(sql: &str, db: Db) -> Vec<String> {
     let mut bad = Vec::new();
-    for mode in [FormatMode::Layout, FormatMode::Ast] {
-        let once = format(sql, db, mode);
+    let both: &[DatabaseKind] = &[DatabaseKind::Mysql, DatabaseKind::Mssql];
+    for (mode, targets) in [FormatMode::Layout, FormatMode::Ast].into_iter().flat_map(|m| [(m, &[][..]), (m, &both[..1]), (m, &both[1..])]) {
+        let once = format_for(sql, db, mode, targets);
         let (before, after) = (normalized(lex(sql, db), mode), normalized(lex(&once, db), mode));
         if before != after {
             let k = before.iter().zip(&after).take_while(|(a, b)| a == b).count();
-            bad.push(format!("{db:?} {mode:?}: {:?} -> {:?}\n    {sql}\n    => {once}", before.get(k), after.get(k..(k + 2).min(after.len()))));
+            bad.push(format!("{db:?} {mode:?} {targets:?}: {:?} -> {:?}\n    {sql}\n    => {once}", before.get(k), after.get(k..(k + 2).min(after.len()))));
             continue;
         }
-        let twice = format(&once, db, mode);
+        let twice = format_for(&once, db, mode, targets);
         if twice != once {
-            bad.push(format!("{db:?} {mode:?} is not idempotent\n    {sql}\n    => {once}\n    => {twice}"));
+            bad.push(format!("{db:?} {mode:?} {targets:?} is not idempotent\n    {sql}\n    => {once}\n    => {twice}"));
         }
     }
     bad

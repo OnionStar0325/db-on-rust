@@ -939,6 +939,9 @@ struct FormatRequest {
     /// 토큰화·구문 분석 방언. 없으면 범용 방언.
     #[serde(default)]
     kind: Option<DatabaseKind>,
+    /// 문장을 실행할 수 있는 DB 들 (멀티 DB 탭의 대상). `kind` 까지 하나라도 MySQL 이나 SQL Server 면 이름의 대소문자를 그대로 둔다
+    #[serde(default)]
+    targets: Vec<DatabaseKind>,
     /// "layout"(기본) | "ast"
     #[serde(default)]
     mode: Option<String>,
@@ -957,14 +960,13 @@ async fn format_sql(
         Some("ast") => FormatMode::Ast,
         _ => FormatMode::Layout,
     };
-    let formatted = match payload.kind {
-        Some(kind) => {
-            // sqlparser 는 Oracle 의 q 따옴표를 모른다
-            let plain = if kind == DatabaseKind::Oracle { db_core::plain_q_quotes(&payload.sql) } else { None };
-            state.formatter.format_as(&payload.sql, plain.as_deref().unwrap_or(&payload.sql), validate::dialect_for(kind).as_ref(), mode)
-        }
-        None => state.formatter.format_with(&payload.sql, &sqlparser::dialect::GenericDialect {}, mode),
-    };
+    let kind = payload.kind.unwrap_or(DatabaseKind::Custom);
+    let mut targets = payload.targets;
+    targets.push(kind);
+    // sqlparser 는 Oracle 의 q 따옴표를 모른다
+    let plain = if kind == DatabaseKind::Oracle { db_core::plain_q_quotes(&payload.sql) } else { None };
+    let plain = plain.as_deref().unwrap_or(&payload.sql);
+    let formatted = state.formatter.format_for(&payload.sql, plain, validate::dialect_for(kind).as_ref(), mode, &targets);
     Json(FormatResponse { formatted })
 }
 

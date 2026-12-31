@@ -2,6 +2,7 @@
 //!
 //! 규칙 요약:
 //! - 키워드·테이블·컬럼·함수명은 대문자. 문자열·인용 식별자·바인드 변수·주석은 원문 유지.
+//!   이름의 대소문자를 구분하는 DB(MySQL, SQL Server)의 이름은 원문 유지 ([`names`]).
 //! - 절(SELECT, FROM, JOIN, WHERE, GROUP BY, ORDER BY …)은 새 줄에서 시작.
 //! - SELECT 목록 등은 한 줄에 한 항목, 둘째 항목부터 앞에 `, `를 두고 첫 항목 시작 열에 맞춤.
 //! - 테이블 별칭의 AS는 생략, 결과 컬럼 별칭에는 AS를 붙임.
@@ -16,7 +17,11 @@
 
 mod comments;
 mod lexer;
+mod names;
 
+pub use names::keeps_name_case;
+
+use db_core::DatabaseKind;
 use lexer::{Kind, Token};
 use sqlparser::dialect::{Dialect, GenericDialect, SQLiteDialect};
 use sqlparser::parser::Parser;
@@ -77,10 +82,16 @@ impl SqlFormatter {
     /// `plain` 으로 토큰을 나눠 `sql` 을 포맷팅한다. `plain` 은 `sql` 과 글자 수와 줄이 같고, sqlparser 가 모르는
     /// 리터럴(Oracle 의 `q'[It's]'`)만 보통 문자열로 바꾼 것이다. 결과에는 `sql` 의 글자가 그대로 나온다.
     pub fn format_as(&self, sql: &str, plain: &str, dialect: &dyn Dialect, mode: FormatMode) -> String {
+        self.format_for(sql, plain, dialect, mode, &[])
+    }
+
+    /// [`Self::format_as`] 와 같고, 문장을 실행할 DB(`targets`) 가운데 MySQL 이나 SQL Server 가 있으면 이름을 쓴 그대로 둔다.
+    pub fn format_for(&self, sql: &str, plain: &str, dialect: &dyn Dialect, mode: FormatMode, targets: &[DatabaseKind]) -> String {
         let f = Fmt { cfg: &self.config, dml_alias_as: dialect.is::<SQLiteDialect>() };
-        let Some(tokens) = lexer::tokenize_as(sql, plain, dialect) else {
+        let Some(mut tokens) = lexer::tokenize_as(sql, plain, dialect) else {
             return sql.to_string();
         };
+        names::mark(&mut tokens, targets);
         let nodes = build_tree(comments::attach(tokens));
         let mut parts: Vec<String> = Vec::new();
 
@@ -157,8 +168,24 @@ fn canonical_body(body: &[Node], dialect: &dyn Dialect) -> Option<Vec<Node>> {
     if !same_tokens(&orig, &tokens) {
         return None;
     }
+    copy_names(&orig, &mut tokens);
     comments::transfer(&orig, &mut tokens)?;
     Some(build_tree(tokens))
+}
+
+/// 생략할 수 있어서 AST 출력에서 생기거나 없어질 수 있는 키워드
+fn optional(t: &Token) -> bool {
+    t.kind == Kind::Word && ["AS", "INNER", "OUTER"].iter().any(|w| t.text.eq_ignore_ascii_case(w))
+}
+
+/// 이름으로 정한 단어를 원문 글자로 되돌린다. [`same_tokens`] 로 확인한 두 토큰열은 [`optional`] 을 빼면 차례가 같다.
+fn copy_names(orig: &[&Token], printed: &mut [Token]) {
+    for (o, p) in orig.iter().filter(|t| !optional(t)).zip(printed.iter_mut().filter(|t| !optional(t))) {
+        if o.keep {
+            p.text = o.text.clone();
+            p.keep = true;
+        }
+    }
 }
 
 /// AST 출력이 원문과 같은 토큰인지. sqlparser 는 `0xFF` 를 `X'FF'` 로, `'it\'s'` 를 `'it''s'` 로 쓰는 등 그 DB 에서 뜻이 다르거나
@@ -167,7 +194,7 @@ fn same_tokens(orig: &[&Token], printed: &[Token]) -> bool {
     fn key(t: &Token) -> Option<String> {
         let upper = t.text.to_uppercase();
         match t.kind {
-            Kind::Word => (!matches!(upper.as_str(), "AS" | "INNER" | "OUTER")).then_some(upper),
+            Kind::Word => (!optional(t)).then_some(upper),
             Kind::Op if t.text == "!=" => Some("<>".into()),
             _ => Some(t.text.clone()),
         }
@@ -708,7 +735,7 @@ impl Fmt<'_> {
 
     /// 토큰 본문 (붙은 주석 제외).
     fn core(&self, t: &Token) -> String {
-        if t.kind == Kind::Word && self.cfg.uppercase_keywords {
+        if t.kind == Kind::Word && self.cfg.uppercase_keywords && !t.keep {
             t.text.to_uppercase()
         } else {
             t.text.clone()

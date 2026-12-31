@@ -44,6 +44,8 @@ pub(crate) struct Token {
     pub glue: bool,
     /// sqlparser 가 나눠 읽은 것을 합친 리터럴·이름 (`0.1f`, `U&"x"`). 구문 분석에는 자리표시자로 바꿔 넣는다.
     pub merged: bool,
+    /// 이름이라서 대소문자를 쓴 그대로 둔다 (MySQL, SQL Server). [`crate::names`] 가 정한다.
+    pub keep: bool,
 }
 
 fn is_name_start(c: char) -> bool {

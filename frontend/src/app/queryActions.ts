@@ -10,6 +10,7 @@ import { postJson } from '../utils/api';
 import { dbKindFromUrl } from '../utils/dbKind';
 import { parseResultResponse } from '../utils/losslessJson';
 import { fitSelection } from '../utils/formatSelection';
+import { formatKindsOf } from '../utils/formatKinds';
 import { classifyWrites, isUnboundedWrite, runsToCompletion, splitOptionsFor, splitStatements, statementAtOffset } from '../utils/sqlStatements';
 import type { CursorActions } from './cursorActions';
 import { envBadgeOf, explainPlan, preview, txModeOf } from './helpers';
@@ -34,6 +35,7 @@ export function createQueryActions(
     pendingRun, lastRun, isRunning, startRun, endRun, holdRun, abortOf, setResultSeq, log, setVariableModal, setCacheVersion, resetGridUndo,
     fetchInfo, setFetchInfo, setQueryResult, setGridContext, setSelectedCellData, setDirtyCells, setNewRows, setDeletedRows,
     setApplySql, setApplyError, closeCursor, setTabTx, handleRunMultiDb, tabActionsRef, gridActiveRef, dropSessionCursor, requestLogin,
+    connections, multiTargetsOf,
   } = s;
 
   // SQL 포맷팅. 선택 영역이 있으면 그 영역만 포맷팅한다
@@ -42,10 +44,11 @@ export function createQueryActions(
     const { selectedText, start, end } = selectionRef.current;
     const ranged =
       !!selectedText.trim() && start !== undefined && end !== undefined && full.slice(start, end) === selectedText;
+    const tab = tabs.find((x) => x.id === activeTabId);
     try {
       const res = await postJson('/api/query/format', {
         sql: ranged ? selectedText : full,
-        kind: currentConnection ? dbKindFromUrl(currentConnection.connection_url) : undefined,
+        ...formatKindsOf(tab?.kind === 'multi' ? multiTargetsOf(tab) : currentConnection ? [currentConnection] : [], connections),
         mode: settings.editor.formatMode,
       });
       if (!res.ok) return;
