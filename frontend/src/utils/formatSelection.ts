@@ -4,6 +4,7 @@
  * - 선택 영역 앞뒤의 공백(줄바꿈 포함)은 그대로 둔다.
  * - 포맷 결과의 둘째 줄부터는 선택이 시작된 줄의 들여쓰기만큼 들여 쓴다.
  *   (들여쓴 서브쿼리나 스크립트 중간의 문장을 선택해 포맷해도 주변 들여쓰기가 유지되도록)
+ * - Oracle 의 문장 끝 `/` 줄은 첫 칸에 있어야 하므로 들여 쓰지 않는다.
  * - 여러 줄에 걸친 문자열·인용 식별자 안의 줄은 값이 바뀌지 않도록 들여 쓰지 않는다.
  *
  * @param full      에디터 전체 내용
@@ -23,7 +24,7 @@ export const fitSelection = (full: string, start: number, selected: string, form
   const quoted = linesStartingInQuote(body);
   const out = body
     .split('\n')
-    .map((line, i) => (i === 0 || line === '' || quoted.has(i) ? line : indent + line))
+    .map((line, i) => (i === 0 || line === '' || line === '/' || quoted.has(i) ? line : indent + line))
     .join('\n');
   return lead + out + trail;
 };

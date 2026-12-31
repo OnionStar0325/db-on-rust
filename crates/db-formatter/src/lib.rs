@@ -12,18 +12,23 @@
 //! - 블록 주석(`/* … */`)은 이웃 토큰에 붙였다가 포맷팅 뒤 그 토큰 옆에 다시 쓴다.
 //! - SELECT/INSERT/UPDATE/DELETE/WITH 이외의 문장은 공백을 그대로 두고 대소문자만 정리.
 //!
+//! `GO` 처럼 문장이 아닌 줄은 그대로 두고 그 사이의 문장들만 정리한다 ([`scan::split`]).
+//!
 //! 토큰화는 sqlparser 의 방언별 `Tokenizer`가 맡는다. [`FormatMode::Ast`]는 각 문장을
 //! sqlparser 로 구문 분석해 AST 로 다시 출력(정규화)한 뒤 같은 레이아웃 규칙으로 줄을 나눈다.
 
 mod comments;
 mod lexer;
 mod names;
+#[doc(hidden)]
+pub mod scan;
 
 pub use names::keeps_name_case;
 
 use db_core::DatabaseKind;
 use lexer::{Kind, Token};
 use sqlparser::dialect::{Dialect, GenericDialect, SQLiteDialect};
+use scan::{LineKind, Part, Rules};
 use sqlparser::parser::Parser;
 
 /// 포맷팅 방식.
@@ -86,11 +91,56 @@ impl SqlFormatter {
     }
 
     /// [`Self::format_as`] 와 같고, 문장을 실행할 DB(`targets`) 가운데 MySQL 이나 SQL Server 가 있으면 이름을 쓴 그대로 둔다.
+    /// `GO` 나 Oracle 의 `/` 처럼 문장이 아닌 줄도 `targets` 를 보고 정한다.
     pub fn format_for(&self, sql: &str, plain: &str, dialect: &dyn Dialect, mode: FormatMode, targets: &[DatabaseKind]) -> String {
+        self.try_format(sql, plain, dialect, mode, targets)
+            .unwrap_or_else(|| sql.to_string())
+    }
+
+    /// 포맷팅한 결과. 토큰으로 나눌 수 없으면 `None`
+    #[doc(hidden)]
+    pub fn try_format(&self, sql: &str, plain: &str, dialect: &dyn Dialect, mode: FormatMode, targets: &[DatabaseKind]) -> Option<String> {
+        let rules = Rules::new(dialect, targets);
+        let chars: Vec<char> = sql.chars().collect();
+        let plain: Vec<char> = plain.chars().collect();
+        if plain.len() != chars.len() {
+            return None;
+        }
+        let parts = scan::split(&chars, rules)?;
+        let gap = "\n".repeat(self.config.lines_between_queries.max(1));
+        let mut out = String::new();
+        for (k, part) in parts.iter().enumerate() {
+            let (from, to) = part.range();
+            let text: String = chars[from..to].iter().collect();
+            if k > 0 {
+                let prev = &parts[k - 1];
+                out.push_str(match (prev, part) {
+                    (_, Part::Line { kind: LineKind::Inline, .. }) => " ",
+                    (_, Part::Line { kind: LineKind::End, .. }) => "\n",
+                    (Part::Code { .. } | Part::Line { kind: LineKind::End, .. }, Part::Code { .. }) => &gap,
+                    _ if scan::blank_line_before(&chars, part) => "\n\n",
+                    _ => "\n",
+                });
+            }
+            match part {
+                Part::Line { .. } => out.push_str(&text),
+                Part::Code { delimiter, .. } => {
+                    let plain: String = plain[from..to].iter().collect();
+                    out.push_str(&self.format_code(&text, &plain, dialect, mode, targets)?);
+                    if let Some((space, d)) = delimiter {
+                        out.push_str(space);
+                        out.push_str(d);
+                    }
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// 문장이 아닌 줄이 없는 SQL 을 포맷팅한다. 토큰으로 나눌 수 없으면 `None`
+    fn format_code(&self, sql: &str, plain: &str, dialect: &dyn Dialect, mode: FormatMode, targets: &[DatabaseKind]) -> Option<String> {
         let f = Fmt { cfg: &self.config, dml_alias_as: dialect.is::<SQLiteDialect>() };
-        let Some(mut tokens) = lexer::tokenize_as(sql, plain, dialect) else {
-            return sql.to_string();
-        };
+        let mut tokens = lexer::tokenize_as(sql, plain, dialect)?;
         names::mark(&mut tokens, targets);
         let nodes = build_tree(comments::attach(tokens));
         let mut parts: Vec<String> = Vec::new();
@@ -132,8 +182,7 @@ impl SqlFormatter {
 "));
         }
 
-        parts.join(&"
-".repeat(self.config.lines_between_queries.max(1)))
+        Some(parts.join(&"\n".repeat(self.config.lines_between_queries.max(1))))
     }
 }
 
@@ -606,6 +655,11 @@ fn classify(t: &Token, prev: &P) -> P {
     }
 }
 
+/// 토큰 사이의 원문 공백을 쓴다
+fn push_ws(ws: &str, out: &mut String) {
+    out.extend(ws.chars().filter(|c| *c != '\r'));
+}
+
 fn width(s: &str) -> usize {
     s.rsplit('\n').next().unwrap_or("").chars().count()
 }
@@ -783,31 +837,31 @@ impl Fmt<'_> {
         }
     }
 
-    /// 원문 공백을 유지한 채 대소문자만 정리.
+    /// 원문 공백을 유지한 채 대소문자만 정리. 줄바꿈은 다른 문장처럼 `\n` 으로 맞춘다.
     fn raw(&self, nodes: &[Node], out: &mut String) {
         for n in nodes {
             match n {
                 Node::Tok(t) => {
                     for (ws, c) in &t.lead {
-                        out.push_str(ws);
+                        push_ws(ws, out);
                         out.push_str(c);
                     }
-                    out.push_str(&t.ws);
+                    push_ws(&t.ws, out);
                     out.push_str(&self.core(t));
                     for (ws, c) in &t.trail {
-                        out.push_str(ws);
+                        push_ws(ws, out);
                         out.push_str(c);
                     }
                 }
                 Node::Group(g) => {
-                    out.push_str(&g.open.ws);
+                    push_ws(&g.open.ws, out);
                     out.push('(');
                     self.raw(&g.children, out);
                     if let Some(c) = &g.close {
-                        out.push_str(&c.ws);
+                        push_ws(&c.ws, out);
                         out.push(')');
                         for (ws, cm) in &c.trail {
-                            out.push_str(ws);
+                            push_ws(ws, out);
                             out.push_str(cm);
                         }
                     }
