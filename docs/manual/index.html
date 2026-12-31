@@ -643,6 +643,7 @@ Remote access requires the token. Open: http://0.0.0.0:8080/?token=&lt;토큰&gt
   </tbody>
 </table></div>
 <p>실행한 문장의 줄 번호 옆에 진행 표시(실행 중 회전 → 완료 녹색)가 나오고, 실패하면 에디터 아래에 오류와 해당 문장 표시가 남습니다. 실행 시간 제한(기본 300초)을 넘으면 DB에서 문장을 멈추고 오류로 알립니다.</p>
+<p id="run-cancelled">취소하면 결과 영역 위쪽과 <b>Console Output</b>에 어떻게 끝났는지 표시합니다. 취소했는지, 취소하기 전에 이미 끝났거나 오류가 났는지, 취소 요청이 전달되지 않아 확인하지 못했는지를 구분합니다. 멀티 DB 탭은 DB마다, 스크립트는 실행한 문장과 실행하지 않은 문장의 수를 함께 적습니다. 결과 영역의 표시는 <b>×</b>를 누르거나 다시 실행하면 사라집니다. <a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></p>
 <p id="run-oracle-q">Oracle에서는 <code>q'[It's; ok]'</code> 같은 q 따옴표 문자열 안의 <code>;</code>과 <code>/</code> 줄에서 문장을 나누지 않습니다. <code>WITH FUNCTION … END;</code> 뒤의 조회도 함수와 한 문장으로 실행합니다. SQL 포맷팅은 q 따옴표 문자열을 그대로 둡니다. <a class="since" href="#v0.2.0-rc.28" title="v0.2.0-rc.28에서 바뀐 내용 (버전 기록)">v0.2.0-rc.28</a></p>
 <p id="run-oracle-cancel">Oracle에서 취소하거나 실행 시간 제한을 넘긴 <code>INSERT</code>·<code>UPDATE</code>·<code>DELETE</code>·<code>MERGE</code>는 커밋하지 않습니다. 취소보다 커밋이 먼저 끝났으면 취소됨이 아니라 완료로 알립니다. 다른 세션의 잠금을 기다리던 문장은 그 잠금이 풀린 뒤에야 서버에서 끝나고, 그때 되돌립니다. 그동안 이미 잠근 행은 풀리지 않습니다. DDL과 PL/SQL(익명 블록, <code>CALL</code> 등)을 실행하는 동안에는 취소 버튼과 단축키가 동작하지 않고, 문장이 끝나면 다시 켜집니다. 수동 커밋 탭의 동작은 <a href="#tx-oracle-cancel">트랜잭션</a>을 보세요. <a class="since" href="#v0.2.0-rc.28" title="v0.2.0-rc.28에서 바뀐 내용 (버전 기록)">v0.2.0-rc.28</a></p>
 <figure id="fig-27-run-error">
@@ -743,7 +744,7 @@ ORDER BY o.amount DESC;</code></pre>
       <li>에디터의 함수 색과 오류 검사도 같은 자료를 씁니다. 탭의 데이터 소스를 바꾸면 그 DB에 맞게 색이 바뀝니다.</li>
       <li id="complete-sqlite-math">SQLite의 수학 함수(<code>SQRT</code>, <code>POWER</code>, <code>MOD</code> 등)와 <code>MEDIAN</code>, <code>PERCENTILE</code>, <code>PERCENTILE_CONT</code>, <code>PERCENTILE_DISC</code>를 실행할 수 있습니다. SQL은 앱에 들어 있는 SQLite가 실행하므로 다른 프로그램에서 만든 파일에서도 됩니다. <code>SQRT(-1)</code>이나 <code>MOD(7, 0)</code>처럼 계산할 수 없는 값은 <code>NULL</code>입니다. 이 함수를 쓴 뷰나 인덱스를 파일에 만들면, 함수가 꺼진 다른 SQLite 프로그램에서는 오류가 날 수 있습니다. <code>SQLITE_OFFSET</code>은 앱의 SQLite에 없습니다.</li>
     </ul></li>
-  <li id="complete-signature"><b>인자 도움말</b>: 내장 함수의 <code>(</code>나 <code>,</code>를 입력하면 인자 모양이 뜨고 지금 입력할 인자를 강조합니다. <kbd>Ctrl+Shift+Space</kbd>로 다시 띄우고 <kbd>Esc</kbd>로 닫습니다. 인자 모양이 여러 개면 <kbd>↑</kbd>/<kbd>↓</kbd>로 바꿉니다. 함수 안에 함수를 쓰면 커서가 있는 안쪽 함수를 보여 주고, 문자열과 주석 안의 쉼표는 세지 않습니다. <code>CAST(… AS …)</code>, <code>EXTRACT(… FROM …)</code>처럼 단어로 나뉘는 인자도 구분합니다. <a class="since" href="#v0.2.0-rc.32" title="v0.2.0-rc.32에서 바뀐 내용 (버전 기록)">v0.2.0-rc.32</a></li>
+  <li id="complete-signature"><b>인자 도움말</b>: 내장 함수의 <code>(</code>나 <code>,</code>를 입력하면 인자 모양이 뜨고 지금 입력할 인자를 강조합니다. <kbd>Ctrl+Shift+Space</kbd>로 다시 띄우고 <kbd>Esc</kbd>로 닫습니다. 인자 모양이 여러 개면 <kbd>↑</kbd>/<kbd>↓</kbd>로 바꿉니다. 함수 안에 함수를 쓰면 커서가 있는 안쪽 함수를 보여 주고, 문자열과 주석 안의 쉼표는 세지 않습니다. <code>CAST(… AS …)</code>, <code>EXTRACT(… FROM …)</code>처럼 단어로 나뉘는 인자도 구분합니다. 추천 목록과 함께 뜨면 서로 겹치지 않게 위아래로 놓습니다. <a class="since" href="#v0.2.0-rc.32" title="v0.2.0-rc.32에서 바뀐 내용 (버전 기록)">v0.2.0-rc.32</a> <a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></li>
   <li id="complete-hover"><b>함수 설명</b>: 내장 함수 이름에 마우스를 올리면 추천 창과 같은 설명이 뜹니다. 같은 이름의 컬럼과 별칭에는 뜨지 않습니다. <a class="since" href="#v0.2.0-rc.32" title="v0.2.0-rc.32에서 바뀐 내용 (버전 기록)">v0.2.0-rc.32</a></li>
   <li id="complete-cte"><b>CTE(<code>WITH</code>)</b>: <code>FROM</code>에 쓴 CTE 이름이나 그 별칭으로 CTE의 컬럼을 추천합니다. 컬럼은 <code>WITH u (a, b) AS</code>처럼 적은 컬럼 목록, 없으면 첫 <code>SELECT</code>의 컬럼 이름(별칭)입니다. <code>UNION</code>으로 묶은 CTE도 첫 <code>SELECT</code>의 이름을 씁니다. CTE 본문 안의 테이블은 바깥 쿼리에서 추천하지 않고, <code>FROM</code> 뒤에서는 CTE 이름도 추천합니다. 같은 이름의 테이블이 있어도 스키마 없이 쓴 이름은 CTE로 봅니다.<a class="since" href="#v0.2.0-rc.9" title="v0.2.0-rc.9에서 바뀐 내용 (버전 기록)">v0.2.0-rc.9</a></li>
   <li><b>시퀀스</b>: 컬럼 자리(SELECT 목록, VALUES 등)에서 시퀀스 이름을 추천하고 증가값을 함께 보여 줍니다. <code>FROM</code> 뒤에서는 추천하지 않습니다. Oracle은 <code>시퀀스.</code> 뒤에 <code>NEXTVAL</code> / <code>CURRVAL</code>을 추천합니다.</li>
@@ -770,6 +771,8 @@ ORDER BY o.amount DESC;</code></pre>
       <li>조회: <code>AS OF TIMESTAMP</code>·<code>AS OF SCN</code>, <code>SAMPLE</code>, <code>FOR UPDATE OF … WAIT n</code>, <code>FETCH FIRST</code>의 계산식, 재귀 <code>WITH</code>의 <code>SEARCH</code>·<code>CYCLE</code>. DB 링크의 테이블(<code>emp@link</code>)은 있는지 확인하지 않습니다.</li>
       <li>변경: <code>MERGE</code>의 <code>WHERE</code>·<code>DELETE WHERE</code>, <code>INSERT ALL</code>·<code>INSERT FIRST</code>, <code>RETURNING … INTO</code>, <code>LOG ERRORS</code>, <code>SET x = DEFAULT</code>. <code>MERGE</code> 안의 없는 테이블과 컬럼도 표시합니다.</li>
       <li><code>EXPLAIN PLAN FOR</code> 뒤의 문장을 검사합니다. <code>/</code>만 있는 줄은 실행할 때처럼 문장의 끝입니다.</li>
+      <li id="check-oracle-number">숫자 뒤의 <code>f</code>와 <code>d</code>(<code>0.1f</code>, <code>.5d</code>, <code>1e3f</code>), <code>BINARY_FLOAT_NAN</code> 같은 상수를 받습니다. <a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></li>
+      <li id="check-oracle-admin"><code>CREATE</code>·<code>ALTER</code>·<code>DROP USER</code>와 롤, 프로필, 테이블스페이스, DB 링크 등을 다루는 관리 문장은 모양이 맞으면 검사하지 않습니다. 모양이 틀리면 구문 오류로 표시합니다. <a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></li>
     </ul> <a class="since" href="#v0.2.0-rc.28" title="v0.2.0-rc.28에서 바뀐 내용 (버전 기록)">v0.2.0-rc.28</a></li>
   <li id="check-oracle-skip">다음 Oracle 문장은 <b>검사하지 않습니다</b>. 안에 오류가 있어도 표시가 없습니다. 같은 탭의 다른 문장은 그대로 검사합니다.
     <ul>
@@ -1179,7 +1182,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
   <li>실행하면 모든 대상에서 동시에 실행합니다. 결과는 <b>한 그리드</b>(합치기), <b>DB별 탭</b>, <a href="#multi-diff"><b>차이</b></a>로 봅니다. 실패한 대상은 위에 표시됩니다.</li>
 </ol>
 <p>대상 중 확인이 필요한 환경(운영)이 있으면 실행 전에 묻습니다. 수동 커밋 모드에서는 대상마다 세션을 따로 열고 함께 커밋/롤백합니다.</p>
-<p id="multi-columns"><b>한 그리드</b>는 대상들의 컬럼을 이름으로 맞춥니다. 대소문자는 구분하지 않으므로 PostgreSQL의 <code>id</code>와 Oracle의 <code>ID</code>는 한 컬럼이 되고, 컬럼 이름은 먼저 나온 대상의 것을 씁니다. 한 대상의 결과에 <code>id</code>와 <code>ID</code>가 함께 있으면 그 이름만 모든 대상에서 대소문자를 구분합니다. 어떤 대상에 없는 컬럼은 그 대상의 행에서 NULL로 표시합니다. <a class="since" href="#v0.2.0-rc.26" title="v0.2.0-rc.26에서 바뀐 내용 (버전 기록)">v0.2.0-rc.26</a></p>
+<p id="multi-columns"><b>한 그리드</b>는 대상들의 컬럼을 이름으로 맞춥니다. 대소문자는 구분하지 않으므로 PostgreSQL의 <code>id</code>와 Oracle의 <code>ID</code>는 한 컬럼이 되고, 컬럼 이름은 먼저 나온 대상의 것을 씁니다. 한 대상의 결과에 <code>id</code>와 <code>ID</code>가 함께 있으면 그 이름만 모든 대상에서 대소문자를 구분합니다. 어떤 대상에 없는 컬럼은 그 대상의 행에서 NULL로 표시합니다. Oracle은 <code>SELECT id, amt AS "ID"</code>의 두 컬럼 이름을 모두 <code>ID</code>로 돌려줍니다. 이렇게 한 대상에서만 이름이 같아진 컬럼은 다른 대상의 <code>id</code>, <code>ID</code>와 나온 순서대로 맞춥니다. 컬럼 수가 다르거나 대상마다 순서가 달라 짝을 정할 수 없으면 합치지 않고 따로 둡니다. <a class="since" href="#v0.2.0-rc.26" title="v0.2.0-rc.26에서 바뀐 내용 (버전 기록)">v0.2.0-rc.26</a> <a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></p>
 
 <h3 id="multi-diff">결과의 차이만 보기<a class="since" href="#v0.2.0-rc.25" title="v0.2.0-rc.25에서 바뀐 내용 (버전 기록)">v0.2.0-rc.25</a></h3>
 <p>멀티 탭에서 SELECT를 실행한 뒤 결과 도구 모음의 <b>차이</b>를 누르면 기준 DB 하나와 나머지 DB를 키가 같은 행끼리 맞춰 다른 곳만 보여 줍니다. 이미 받은 결과를 비교하며 쿼리를 다시 실행하지 않습니다.</p>
@@ -1202,7 +1205,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <ul>
   <li id="multi-diff-rules"><b>비교 규칙</b>: 숫자는 값으로 비교합니다 (1과 1.0은 같음). 큰 정수와 긴 소수도 반올림하지 않습니다. NULL과 빈 문자열, 문자열 끝 공백, 날짜의 초 아래 자릿수는 다르면 다른 값입니다. <b>비교 옵션</b>에서 각각 무시할 수 있습니다. DB 종류가 다르면 같은 시각도 초 아래 자릿수 표기가 달라 값 다름으로 나올 수 있습니다.</li>
   <li><b>제외 컬럼</b>에서 수정 시각처럼 비교하지 않을 컬럼을 고릅니다. 일부 DB에만 있는 컬럼은 비교하지 않고 목록 위에 따로 표시합니다.</li>
-  <li id="multi-diff-columns">컬럼 이름의 대소문자는 구분하지 않습니다. 한 DB의 결과에 <code>id</code>와 <code>ID</code>가 함께 있으면 그 이름만 모든 DB에서 대소문자를 구분해 따로 비교합니다. 이때 기본 키는 철자가 정확히 같은 컬럼만 자동 선택합니다. 그 컬럼이 없는 DB가 있으면 <b>키 선택</b>에서 직접 고릅니다. <a class="since" href="#v0.2.0-rc.26" title="v0.2.0-rc.26에서 바뀐 내용 (버전 기록)">v0.2.0-rc.26</a></li>
+  <li id="multi-diff-columns">컬럼 이름의 대소문자는 구분하지 않습니다. 한 DB의 결과에 <code>id</code>와 <code>ID</code>가 함께 있으면 그 이름만 모든 DB에서 대소문자를 구분해 따로 비교합니다. 이때 기본 키는 철자가 정확히 같은 컬럼만 자동 선택합니다. 그 컬럼이 없는 DB가 있으면 <b>키 선택</b>에서 직접 고릅니다. 한 DB가 같은 이름을 되풀이하면 <a href="#multi-columns">한 그리드</a>처럼 나온 순서대로 맞춰 비교하고, 짝을 정할 수 없으면 비교하지 않은 컬럼으로 알립니다. 기준 DB가 키의 이름을 되풀이하면 기본 키를 자동 선택하지 않습니다. <a class="since" href="#v0.2.0-rc.26" title="v0.2.0-rc.26에서 바뀐 내용 (버전 기록)">v0.2.0-rc.26</a> <a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></li>
   <li>키가 중복되거나 NULL이면 비교를 멈추고 그 키를 DB별로 보여 줍니다.</li>
   <li>실행에 실패한 DB는 <b>비교 못 함</b>으로 표시하고 누락으로 세지 않습니다.</li>
   <li id="multi-diff-limit">DB마다 50,000행까지 비교합니다. 넘으면 불완전한 비교라고 알립니다. WHERE로 범위를 줄여 다시 실행하세요.</li>
@@ -1409,6 +1412,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
   <figcaption>그림 13-1. 너비 420px. 사이드바와 오른쪽 패널은 접힌 막대가 됩니다.</figcaption>
 </figure>
 <p>창 너비가 900px보다 좁으면 오른쪽 패널이 접히고 열면 에디터 위에 겹쳐 뜹니다. 640px보다 좁으면 사이드바가 왼쪽 막대를 눌러 여는 서랍이 됩니다. 패널 경계선은 끌어서 크기를 바꿀 수 있습니다.</p>
+<p id="layout-min">사이드바와 오른쪽 패널을 넓혀도 가운데에는 에디터와 결과를 쓸 수 있는 너비가 남습니다. 창을 줄이면 양쪽 패널과 하단 패널도 함께 줄고, 창을 다시 키우면 정해 둔 크기로 돌아옵니다. <a class="since" href="#next" title="다음 버전에서 바뀐 내용 (버전 기록)">다음 버전</a></p>
 <p id="layout-result-bar">하단 패널이 좁으면 머리줄과 도구 모음을 글자가 겹치지 않게 줄입니다. 창 너비가 아니라 패널 너비로 정하므로 사이드바나 오른쪽 패널을 넓혔을 때도 줄어듭니다. 머리줄은 DB 시간, 전체 시간, 테이블 이름, 탭 글자 순서로 줄입니다. 숨긴 시간은 <b>Rows</b>에, 숨긴 탭 이름은 탭 아이콘에 마우스를 올리면 나옵니다. 더 좁아지면 머리줄은 가로로 스크롤되고 도구 모음은 두 줄이 됩니다. <a class="since" href="#v0.2.0-rc.26" title="v0.2.0-rc.26에서 바뀐 내용 (버전 기록)">v0.2.0-rc.26</a></p>
 
 <!-- ============================================================ 14 -->
@@ -1434,6 +1438,15 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <!-- ============================================================ 15 -->
 <h2 id="versions">15. 버전 기록</h2>
 <p>버전마다 바뀐 내용입니다. 항목의 링크를 누르면 그 기능을 설명한 문단으로 가고, 그 문단이 표시됩니다. 거꾸로 본문에서 기능 옆의 버전 표시(예: <a class="since" href="#v0.2.0-rc.3" title="v0.2.0-rc.3에서 바뀐 내용 (버전 기록)">v0.2.0-rc.3</a>)를 누르면 여기로 옵니다. 버전 이름에 <code>-rc</code>가 붙은 것은 시험판입니다.</p>
+<h3 id="next" class="ver-entry">다음 버전<span class="meta">개발 중</span></h3>
+<ul>
+  <li>쿼리를 취소하면 결과 영역과 Console Output에 <a href="#run-cancelled">어떻게 끝났는지</a> 표시합니다. 전에는 아무 표시도 남지 않았습니다.</li>
+  <li>하단 패널을 크게 둔 채 창을 줄이면 <a href="#layout-min">에디터가 화면 위로 밀려나</a> 돌아오지 않던 오류를 고쳤습니다.</li>
+  <li>작은 창에서 사이드바나 오른쪽 패널을 넓히면 <a href="#layout-min">가운데가 거의 남지 않던</a> 문제를 고쳤습니다.</li>
+  <li>에디터의 첫 몇 줄에서 추천 목록이 <a href="#complete-signature">인자 도움말</a>을 가리던 문제를 고쳤습니다.</li>
+  <li>Oracle에서 <a href="#check-oracle-number"><code>0.1f</code> 같은 숫자</a>와 <a href="#check-oracle-admin"><code>DROP USER</code> 등의 관리 문장</a>을 구문 오류로 표시하던 오류를 고쳤습니다.</li>
+  <li><code>SELECT id, amt AS "ID"</code>를 여러 DB에 실행하면 Oracle의 값이 <a href="#multi-columns">한 그리드</a>와 <a href="#multi-diff-columns">차이</a>에서 다른 컬럼에 들어가던 오류를 고쳤습니다.</li>
+</ul>
 <h3 id="v0.2.0-rc.32" class="ver-entry">v0.2.0-rc.32<span class="meta">2026-12-31</span></h3>
 <ul>
   <li>DB마다 <a href="#complete-builtin">내장 함수</a>를 공식 문서에 맞춰 새로 정리하고, 자동 완성에 인자 모양, 설명, 필요한 버전을 표시합니다. 접속한 DB에 없는 함수는 추천하거나 함수 색으로 칠하지 않습니다.</li>
