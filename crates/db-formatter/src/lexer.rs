@@ -5,7 +5,7 @@
 //! sqlparser 가 하나의 토큰으로 보지 않는 바인드 변수(`#{x}`, `${x}`, `:name`, `&var`, `@p`)와
 //! 식별자(`#temp`, `v$version`)는 붙어 있는 토큰을 합쳐 한 토큰으로 만든다.
 
-use sqlparser::dialect::Dialect;
+use sqlparser::dialect::{Dialect, PostgreSqlDialect};
 use sqlparser::tokenizer::{Token as SqlToken, Tokenizer, Whitespace};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -40,6 +40,10 @@ pub(crate) struct Token {
     pub own_line: bool,
     /// 이 토큰 뒤(같은 줄)에 붙은 블록 주석 (원문 앞 공백, 주석).
     pub trail: Vec<(String, String)>,
+    /// 원문에서 앞 토큰에 붙어 있었고, 띄어 쓰면 뜻이 달라질 수 있다 (`emp@link`, `t_${x}`, `!<`).
+    pub glue: bool,
+    /// sqlparser 가 나눠 읽은 것을 합친 리터럴·이름 (`0.1f`, `U&"x"`). 구문 분석에는 자리표시자로 바꿔 넣는다.
+    pub merged: bool,
 }
 
 fn is_name_start(c: char) -> bool {
@@ -117,7 +121,8 @@ pub(crate) fn tokenize(src: &str, dialect: &dyn Dialect) -> Option<Vec<Token>> {
 /// `plain` 으로 토큰 자리를 정하고 글자는 `src` 에서 자른다. `plain` 은 `src` 와 글자 수와 줄이 같고,
 /// sqlparser 가 모르는 리터럴(Oracle 의 q 따옴표)만 보통 문자열로 바꾼 것이다
 pub(crate) fn tokenize_as(src: &str, plain: &str, dialect: &dyn Dialect) -> Option<Vec<Token>> {
-    let spans = Tokenizer::new(dialect, plain).tokenize_with_location().ok()?;
+    let masked = if dialect.is::<PostgreSqlDialect>() { mask_question(plain) } else { None };
+    let spans = Tokenizer::new(dialect, masked.as_deref().unwrap_or(plain)).tokenize_with_location().ok()?;
     let chars: Vec<char> = src.chars().collect();
     let offsets = Offsets::new(&chars);
     let mut out: Vec<Token> = Vec::new();
@@ -135,15 +140,73 @@ pub(crate) fn tokenize_as(src: &str, plain: &str, dialect: &dyn Dialect) -> Opti
             // sqlparser 는 줄 주석에 줄바꿈을 포함하므로 떼어 내 다음 토큰의 공백으로 돌린다
             text.truncate(text.trim_end_matches(['\r', '\n']).len());
         }
+        // `0xFF` 는 문자열이 아니라 숫자다 (`0x1F_FF` 처럼 뒤가 더 붙을 수 있다). MySQL 방언은 `0b01` 을 이름으로 읽는다
+        let digits = text.strip_prefix("0b").is_some_and(|r| !r.is_empty() && r.chars().all(|c| matches!(c, '0' | '1')));
+        let kind = if (kind == Kind::Str && text.starts_with("0x")) || (kind == Kind::Word && digits) { Kind::Num } else { kind };
         let ws: String = chars[prev_end..start].iter().collect();
         prev_end = start + text.chars().count();
         out.push(Token { kind, text, ws, ..Default::default() });
     }
-    Some(merge(out))
+    let mut out = merge(out)?;
+    for i in 1..out.len() {
+        out[i].glue = out[i].ws.is_empty() && must_glue(&out[i - 1], &out[i]);
+    }
+    Some(out)
 }
 
-/// sqlparser 가 여러 토큰으로 나누는 바인드 변수·식별자·대괄호 인용을 합친다.
-fn merge(tokens: Vec<Token>) -> Vec<Token> {
+/// sqlparser 는 PostgreSQL 의 `?` 를 읽으면서 다음 글자까지 삼킨다 (`(?)` 의 괄호, `?'x'` 의 따옴표).
+/// 그런 자리의 `?` 를 한 글자 토큰이 되는 다른 글자로 바꾼다. 글자는 원문에서 자르므로 결과에는 나오지 않는다.
+fn mask_question(sql: &str) -> Option<String> {
+    if !sql.contains('?') {
+        return None;
+    }
+    let c: Vec<char> = sql.chars().collect();
+    let part_of_op = |i: usize| {
+        (i > 0 && "+-*/<>~!@#%^&|`?".contains(c[i - 1])) || c.get(i + 1).is_some_and(|n| "|&-#".contains(*n))
+    };
+    Some(c.iter().enumerate().map(|(i, &ch)| if ch == '?' && !part_of_op(i) { '\u{1}' } else { ch }).collect())
+}
+
+fn is_atom(t: &Token) -> bool {
+    matches!(t.kind, Kind::Word | Kind::Quoted | Kind::Str | Kind::Num | Kind::Bind)
+}
+
+fn is_reserved(t: &Token) -> bool {
+    t.kind == Kind::Word && crate::RESERVED.contains(&t.text.to_uppercase().as_str())
+}
+
+/// 원문에서 붙어 있는 두 토큰을 띄어 쓰면 뜻이 달라질 수 있는지.
+fn must_glue(prev: &Token, t: &Token) -> bool {
+    // 배열 첨자와 자료형 `a[1]`, `int[]`, `f(x)[1][2]`
+    if t.text == "[" {
+        return (is_atom(prev) && !is_reserved(prev)) || matches!(prev.text.as_str(), ")" | "]");
+    }
+    // MySQL 의 `t.1a` 는 `t` 와 `.1a` 로 나뉜다
+    if t.text.starts_with('.') && t.kind != Kind::Dot {
+        return is_atom(prev);
+    }
+    if prev.kind == Kind::Op && t.kind == Kind::Op {
+        // `a=-1`, `a&~b`, `a=?` 는 연산자 둘이다. 나머지(`!<`, `+=`, `^=`)는 한 연산자일 수 있다
+        let two = matches!(t.text.as_str(), "-" | "+" | "?")
+            || prev.text == "?"
+            || (t.text == "~" && matches!(prev.text.as_str(), "&" | "|" | "^"));
+        return !two;
+    }
+    if !is_atom(prev) || !is_atom(t) || is_reserved(prev) || is_reserved(t) {
+        return false;
+    }
+    match (prev.kind, t.kind) {
+        // `emp@link`, `emp&suffix`, `$5.00`, `1.2.3`
+        (_, Kind::Bind | Kind::Num) | (Kind::Num, _) => true,
+        (Kind::Bind, Kind::Word) => true,
+        // `_utf8'x'` 처럼 방언이 모르는 문자열 머리글자
+        (Kind::Word, Kind::Str) => true,
+        _ => false,
+    }
+}
+
+/// sqlparser 가 여러 토큰으로 나누는 숫자·바인드 변수·식별자·대괄호 인용을 합친다. 안전하게 나눌 수 없으면 `None`.
+fn merge(tokens: Vec<Token>) -> Option<Vec<Token>> {
     let mut out: Vec<Token> = Vec::with_capacity(tokens.len());
     let mut i = 0;
     let glued = |k: usize| tokens.get(k).is_some_and(|t| t.ws.is_empty());
@@ -169,17 +232,75 @@ fn merge(tokens: Vec<Token>) -> Vec<Token> {
             }
             (i + 2..tokens.len()).find(|&k| tokens[k].text == close)
         };
+        // `${x}_bak`: 뒤에 붙은 이름까지 한 덩어리
+        let with_tail = |mut end: usize| {
+            while glued(end + 1) && tokens[end + 1].kind == Kind::Word && !is_reserved(&tokens[end + 1]) {
+                end += 1;
+            }
+            end
+        };
 
+        // `t_${suffix}`: 방언이 `$`·`#` 를 이름의 일부로 읽어 `t_$` `{` `suffix` `}` 로 나뉜다
+        if t.kind == Kind::Word && t.text.ends_with(['$', '#']) {
+            if let Some(end) = closing("{", "}").map(with_tail) {
+                out.push(take(Kind::Bind, i, end));
+                i = end + 1;
+                continue;
+            }
+        }
+        // MySQL 의 `--` 는 뒤에 공백 문자가 와야 주석이다. sqlparser 는 빈칸만 공백으로 본다
+        if t.text == "-" && glued(i + 1) && tokens[i + 1].text == "-" {
+            let ws = tokens.get(i + 2).map_or("\n", |n| n.ws.as_str());
+            if ws.starts_with(|c: char| c.is_whitespace() && c != ' ') {
+                if !ws.contains('\n') {
+                    return None;
+                }
+                out.push(take(Kind::LineComment, i, i + 1));
+                i += 2;
+                continue;
+            }
+        }
+        // 숫자에 붙은 글자: Oracle `0.1f`·`1e3d`, `0b01`, `0x1F_FF`, `1_000`. `1from` 의 키워드는 떼어 둔다
+        if t.kind == Kind::Num {
+            let end = with_tail(i);
+            if end > i {
+                out.push(Token { merged: true, ..take(Kind::Num, i, end) });
+                i = end + 1;
+                continue;
+            }
+        }
+        // PostgreSQL `U&"d\0061t"`
+        if t.text.eq_ignore_ascii_case("u") && glued(i + 1) && glued(i + 2) && tokens[i + 1].text == "&" && tokens[i + 2].kind == Kind::Quoted {
+            out.push(Token { merged: true, ..take(Kind::Quoted, i, i + 2) });
+            i += 3;
+            continue;
+        }
+        // MySQL 사용자 변수 `` @`v w` ``, `@'v w'`
+        if t.text == "@" && glued(i + 1) && matches!(tokens[i + 1].kind, Kind::Quoted | Kind::Str) {
+            out.push(take(Kind::Bind, i, i + 1));
+            i += 2;
+            continue;
+        }
+        // SQL*Plus 치환 변수 `&1`. 앞에 값이 붙어 있으면(`a&1`) 비트 연산이다
+        if matches!(t.text.as_str(), "&" | "&&")
+            && glued(i + 1)
+            && tokens[i + 1].kind == Kind::Num
+            && !(t.ws.is_empty() && out.last().is_some_and(|p| is_atom(p) || p.kind == Kind::RParen))
+        {
+            out.push(take(Kind::Bind, i, i + 1));
+            i += 2;
+            continue;
+        }
         // MyBatis `#{x}`, `${x}` — 방언에 따라 `#` `{` … 또는 `#{x` `}` 로 나뉜다
         if matches!(t.text.as_str(), "#" | "$") {
-            if let Some(end) = closing("{", "}") {
+            if let Some(end) = closing("{", "}").map(with_tail) {
                 out.push(take(Kind::Bind, i, end));
                 i = end + 1;
                 continue;
             }
         }
         if (t.text.starts_with("#{") || t.text.starts_with("${")) && !t.text.contains('}') {
-            if let Some(end) = (i + 1..tokens.len()).find(|&k| tokens[k].text == "}") {
+            if let Some(end) = (i + 1..tokens.len()).find(|&k| tokens[k].text == "}").map(with_tail) {
                 out.push(take(Kind::Bind, i, end));
                 i = end + 1;
                 continue;
@@ -207,8 +328,17 @@ fn merge(tokens: Vec<Token>) -> Vec<Token> {
             i += 2;
             continue;
         }
-        // MSSQL 임시 테이블 `#temp`
-        if t.text == "#" && word_next {
+        // PostgreSQL 의 `?` 는 jsonb 연산자지만 뒤에 값이 없으면 자리표시자다
+        if t.kind == Kind::Op
+            && t.text == "?"
+            && tokens.get(i + 1).is_none_or(|n| matches!(n.kind, Kind::RParen | Kind::Comma | Kind::Semi) || is_reserved(n))
+        {
+            out.push(Token { kind: Kind::Bind, ..t.clone() });
+            i += 1;
+            continue;
+        }
+        // MSSQL 임시 테이블 `#temp`. 값 뒤의 `a #b` 는 PostgreSQL 의 XOR 이다
+        if t.text == "#" && word_next && !out.last().is_some_and(|p| p.kind == Kind::RParen || (is_atom(p) && !is_reserved(p))) {
             out.push(take(Kind::Word, i, i + 1));
             i += 2;
             continue;
@@ -222,13 +352,13 @@ fn merge(tokens: Vec<Token>) -> Vec<Token> {
         out.push(t.clone());
         i += 1;
     }
-    out
+    Some(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sqlparser::dialect::{GenericDialect, MsSqlDialect, PostgreSqlDialect};
+    use sqlparser::dialect::{GenericDialect, MsSqlDialect};
 
     fn kinds_with(sql: &str, d: &dyn Dialect) -> Vec<(Kind, String)> {
         tokenize(sql, d).expect("tokenize").into_iter().map(|t| (t.kind, t.text)).collect()

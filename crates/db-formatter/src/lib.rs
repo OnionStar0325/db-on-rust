@@ -18,7 +18,7 @@ mod comments;
 mod lexer;
 
 use lexer::{Kind, Token};
-use sqlparser::dialect::{Dialect, GenericDialect};
+use sqlparser::dialect::{Dialect, GenericDialect, SQLiteDialect};
 use sqlparser::parser::Parser;
 
 /// 포맷팅 방식.
@@ -77,7 +77,7 @@ impl SqlFormatter {
     /// `plain` 으로 토큰을 나눠 `sql` 을 포맷팅한다. `plain` 은 `sql` 과 글자 수와 줄이 같고, sqlparser 가 모르는
     /// 리터럴(Oracle 의 `q'[It's]'`)만 보통 문자열로 바꾼 것이다. 결과에는 `sql` 의 글자가 그대로 나온다.
     pub fn format_as(&self, sql: &str, plain: &str, dialect: &dyn Dialect, mode: FormatMode) -> String {
-        let f = Fmt { cfg: &self.config };
+        let f = Fmt { cfg: &self.config, dml_alias_as: dialect.is::<SQLiteDialect>() };
         let Some(tokens) = lexer::tokenize_as(sql, plain, dialect) else {
             return sql.to_string();
         };
@@ -154,8 +154,25 @@ fn canonical_body(body: &[Node], dialect: &dyn Dialect) -> Option<Vec<Node>> {
     // 원문 토큰에 붙어 있던 블록 주석을 다시 출력한 토큰으로 옮긴다
     let mut orig: Vec<&Token> = Vec::new();
     flatten(body, &mut orig);
+    if !same_tokens(&orig, &tokens) {
+        return None;
+    }
     comments::transfer(&orig, &mut tokens)?;
     Some(build_tree(tokens))
+}
+
+/// AST 출력이 원문과 같은 토큰인지. sqlparser 는 `0xFF` 를 `X'FF'` 로, `'it\'s'` 를 `'it''s'` 로 쓰는 등 그 DB 에서 뜻이 다르거나
+/// 없는 표기로 바꾸기도 하므로, 정규화로 인정하는 것(대소문자, `!=`, 생략할 수 있는 키워드) 말고 다른 것이 있으면 쓰지 않는다.
+fn same_tokens(orig: &[&Token], printed: &[Token]) -> bool {
+    fn key(t: &Token) -> Option<String> {
+        let upper = t.text.to_uppercase();
+        match t.kind {
+            Kind::Word => (!matches!(upper.as_str(), "AS" | "INNER" | "OUTER")).then_some(upper),
+            Kind::Op if t.text == "!=" => Some("<>".into()),
+            _ => Some(t.text.clone()),
+        }
+    }
+    orig.iter().filter_map(|t| key(t)).eq(printed.iter().filter_map(key))
 }
 
 fn flatten<'a>(nodes: &'a [Node], out: &mut Vec<&'a Token>) {
@@ -204,8 +221,9 @@ fn write_tok(t: &Token, out: &mut String, binds: &mut Vec<String>) {
         || t.text.strip_prefix('$').is_some_and(|r| r.chars().all(|c| c.is_ascii_digit()))
         || t.text.strip_prefix(':').is_some_and(|r| r.chars().all(|c| c.is_alphanumeric() || c == '_'));
     // q 따옴표(`q'[...]'`)는 sqlparser 가 `q` 와 문자열로 나눠 읽는다
+    // `0.1f` 도 `0.1` 과 별칭 `f` 로 나눠 읽는다
     let q_quote = t.kind == Kind::Str && t.text.trim_start_matches(['n', 'N']).starts_with(['q', 'Q']);
-    if (t.kind == Kind::Bind && !plain) || q_quote {
+    if (t.kind == Kind::Bind && !plain) || q_quote || t.merged {
         out.push_str(&format!("{BIND_MARK}{}", binds.len()));
         binds.push(t.text.clone());
     } else {
@@ -283,6 +301,11 @@ fn is_comment(n: &Node) -> bool {
     matches!(n, Node::Tok(t) if matches!(t.kind, Kind::LineComment | Kind::BlockComment))
 }
 
+/// 줄 주석으로 끝나는지. 뒤에 이어 쓰면 주석에 먹히므로 줄을 바꿔야 한다.
+fn ends_in_comment(nodes: &[Node]) -> bool {
+    matches!(nodes.last(), Some(Node::Tok(t)) if t.kind == Kind::LineComment)
+}
+
 fn is_query(nodes: &[Node]) -> bool {
     nodes
         .iter()
@@ -290,14 +313,22 @@ fn is_query(nodes: &[Node]) -> bool {
         .is_some_and(|n| is_word(n, "SELECT") || is_word(n, "WITH"))
 }
 
-/// 최상위 쉼표로 나눈다.
+/// 최상위 쉼표로 나눈다. 대괄호 안(`array[1, 2]`)은 나누지 않는다.
 fn split_commas(nodes: &[Node]) -> Vec<Vec<Node>> {
     if nodes.is_empty() {
         return Vec::new();
     }
     let mut out = vec![Vec::new()];
+    let mut depth = 0usize;
     for n in nodes {
-        if matches!(n, Node::Tok(t) if t.kind == Kind::Comma) {
+        if let Node::Tok(t) = n {
+            match (t.kind, t.text.as_str()) {
+                (Kind::Op, "[") => depth += 1,
+                (Kind::Op, "]") => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+        if depth == 0 && matches!(n, Node::Tok(t) if t.kind == Kind::Comma) {
             out.push(Vec::new());
         } else {
             out.last_mut().unwrap().push(n.clone());
@@ -401,17 +432,18 @@ fn add_as(item: &[Node]) -> Vec<Node> {
     };
     let last_ok = !last.ws.is_empty()
         && match last.kind {
-            Kind::Word => !RESERVED.contains(&last.text.to_uppercase().as_str()),
+            Kind::Word => !RESERVED.contains(&last.text.to_uppercase().as_str()) && !continues_expr(item),
             Kind::Quoted => true,
             _ => false,
         };
     let prev_ok = match &item[n - 2] {
-        Node::Group(_) => true,
+        // PostgreSQL `a operator(pg_catalog.+) b`
+        Node::Group(_) => !(n >= 3 && is_word(&item[n - 3], "OPERATOR")),
         Node::Tok(p) => match p.kind {
             Kind::Quoted | Kind::Str | Kind::Num | Kind::Bind => true,
             Kind::Word => {
                 let u = p.text.to_uppercase();
-                matches!(u.as_str(), "END" | "NULL" | "TRUE" | "FALSE") || !RESERVED.contains(&u.as_str())
+                matches!(u.as_str(), "END" | "NULL" | "TRUE" | "FALSE") || !(RESERVED.contains(&u.as_str()) || WORD_OPS.contains(&u.as_str()))
             }
             _ => false,
         },
@@ -422,6 +454,34 @@ fn add_as(item: &[Node]) -> Vec<Node> {
     }
     v
 }
+
+/// 마지막 단어가 별칭이 아니라 식의 일부인지: `a ISNULL`, `x::double precision`, `interval 1 week`.
+fn continues_expr(item: &[Node]) -> bool {
+    let n = item.len();
+    let Some(last) = word_upper(&item[n - 1]) else { return false };
+    let cast = n >= 3 && matches!(&item[n - 3], Node::Tok(t) if t.text == "::");
+    match last.as_str() {
+        "ISNULL" | "NOTNULL" => true,
+        "PRECISION" | "VARYING" => cast,
+        _ => {
+            (last.contains('_') || matches!(last.as_str(), "WEEK" | "QUARTER" | "MICROSECOND"))
+                && INTERVAL_UNITS.contains(&last.as_str())
+                && item.iter().any(|x| is_word(x, "INTERVAL"))
+        }
+    }
+}
+
+/// MySQL `INTERVAL 식 단위` 의 단위 가운데 [`RESERVED`] 에 없는 것.
+const INTERVAL_UNITS: &[&str] = &[
+    "WEEK", "QUARTER", "MICROSECOND", "SECOND_MICROSECOND", "MINUTE_MICROSECOND", "MINUTE_SECOND", "HOUR_MICROSECOND", "HOUR_SECOND",
+    "HOUR_MINUTE", "DAY_MICROSECOND", "DAY_SECOND", "DAY_MINUTE", "DAY_HOUR", "YEAR_MONTH",
+];
+
+/// 뒤에 피연산자가 오는 단어. 이 뒤의 단어는 별칭이 아니다.
+const WORD_OPS: &[&str] = &[
+    "DIV", "MOD", "XOR", "REGEXP", "RLIKE", "GLOB", "MATCH", "BINARY", "CONNECT_BY_ROOT", "TO", "OF", "OVERLAPS", "MULTISET", "BULK",
+    "DISTINCTROW", "HIGH_PRIORITY", "SQL_SMALL_RESULT", "SQL_BIG_RESULT", "SQL_BUFFER_RESULT",
+];
 
 /// 별칭이나 단항 연산자 판단에 쓰는 예약어.
 const RESERVED: &[&str] = &[
@@ -457,6 +517,7 @@ enum P {
     Unary,
     Op,
     Val,
+    Str,
     Quoted,
     Word(String),
     Comment,
@@ -464,12 +525,17 @@ enum P {
 }
 
 fn space_tok(prev: &P, t: &Token) -> bool {
-    if matches!(prev, P::None | P::Open | P::Dot | P::Cast | P::Unary) {
+    if matches!(prev, P::None | P::Open | P::Dot | P::Cast) || t.glue {
         return false;
+    }
+    if *prev == P::Unary {
+        // `- -1` 을 붙이면 주석이, `- @a` 를 붙이면 다른 연산자가 된다
+        let symbol = t.text.starts_with(|c| "+-*/<>=~!@#%^&|`?".contains(c));
+        return t.text.starts_with('-') || (symbol && !t.ws.is_empty() && t.kind != Kind::Quoted) || t.kind == Kind::BlockComment;
     }
     !match t.kind {
         Kind::Comma | Kind::RParen | Kind::Dot | Kind::Semi => true,
-        Kind::Op => t.text == "::",
+        Kind::Op => matches!(t.text.as_str(), "::" | "]" | "}"),
         Kind::Quoted => t.text.starts_with('[') && t.ws.is_empty(),
         _ => false,
     }
@@ -487,7 +553,8 @@ fn classify(t: &Token, prev: &P) -> P {
     match t.kind {
         Kind::Word => P::Word(t.text.to_uppercase()),
         Kind::Quoted => P::Quoted,
-        Kind::Str | Kind::Num | Kind::Bind => P::Val,
+        Kind::Str => P::Str,
+        Kind::Num | Kind::Bind => P::Val,
         Kind::Comma => P::Comma,
         Kind::Dot => P::Dot,
         Kind::Semi => P::Semi,
@@ -499,6 +566,10 @@ fn classify(t: &Token, prev: &P) -> P {
                 || matches!(prev, P::Word(w) if RESERVED.contains(&w.as_str()));
             if t.text == "::" {
                 P::Cast
+            } else if matches!(t.text.as_str(), "[" | "{") {
+                P::Open
+            } else if matches!(t.text.as_str(), "]" | "}") {
+                P::Close
             } else if matches!(t.text.as_str(), "-" | "+" | "~") && unary_ctx {
                 P::Unary
             } else {
@@ -590,6 +661,13 @@ impl Out {
         last.push_str(s);
     }
 
+    /// 방금 쓴 `nodes` 가 줄 주석으로 끝났으면 다음 출력 전에 줄을 바꾼다.
+    fn break_after_comment(&mut self, nodes: &[Node]) {
+        if ends_in_comment(nodes) {
+            self.nl = Some(self.line_indent());
+        }
+    }
+
     fn block(&mut self, b: Vec<String>, space: bool) {
         let mut it = b.into_iter();
         let first = it.next().unwrap_or_default();
@@ -615,6 +693,8 @@ struct Clause {
 
 struct Fmt<'a> {
     cfg: &'a FormatterConfig,
+    /// UPDATE·DELETE 의 테이블 별칭에 AS 를 꼭 써야 한다 (SQLite).
+    dml_alias_as: bool,
 }
 
 impl Fmt<'_> {
@@ -788,7 +868,7 @@ impl Fmt<'_> {
                 }
                 "INSERT" | "INSERT INTO" => self.insert_clause(h, body, base),
                 "VALUES" => self.values_clause(h, body, base),
-                "UPDATE" | "DELETE" | "DELETE FROM" => self.simple(h, &strip_as(body), base),
+                "UPDATE" | "DELETE" | "DELETE FROM" if !self.dml_alias_as => self.simple(h, &strip_as(body), base),
                 _ => self.simple(h, body, base),
             };
             lines.extend(new);
@@ -882,7 +962,7 @@ impl Fmt<'_> {
                 }
                 head = format!("{head} {}", self.inline(&body[i..j]));
                 i = j;
-            } else if u == "TOP" {
+            } else if u == "TOP" && !matches!(body.get(i + 1), Some(x) if is_comment(x)) {
                 let mut j = (i + 2).min(body.len());
                 if body.get(j).is_some_and(|x| is_word(x, "PERCENT")) {
                     j += 1;
@@ -934,7 +1014,7 @@ impl Fmt<'_> {
             let gi = cte.iter().rposition(|n| matches!(n, Node::Group(_)));
             match gi.map(|g| (g, &cte[g])) {
                 Some((g, Node::Group(grp))) if is_query(&grp.children) => {
-                    lines.push(format!("{lead}{} (", self.inline(&cte[..g])));
+                    lines.push(self.open_paren(&format!("{lead}{}", self.inline(&cte[..g])), &cte[..g]));
                     for l in self.query(&grp.children, base + ind) {
                         lines.push(format!("{}{l}", pad(ind)));
                     }
@@ -948,10 +1028,16 @@ impl Fmt<'_> {
         lines
     }
 
+    /// `head (`. `head` 가 줄 주석으로 끝나면 괄호를 다음 줄에 쓴다.
+    fn open_paren(&self, head: &str, nodes: &[Node]) -> String {
+        format!("{head}{}(", if ends_in_comment(nodes) { "\n" } else { " " })
+    }
+
     fn insert_clause(&self, header: &str, body: &[Node], base: usize) -> Vec<String> {
         if let Some(Node::Group(g)) = body.last() {
             if body.len() >= 2 && !is_query(&g.children) {
-                let head = format!("{header} {}", self.inline(&body[..body.len() - 1]));
+                let table = &body[..body.len() - 1];
+                let head = self.open_paren(&format!("{header} {}", self.inline(table)), table);
                 return self.paren_list(&head, &split_commas(&g.children), &self.close_text(g), base);
             }
         }
@@ -963,7 +1049,7 @@ impl Fmt<'_> {
         for (k, row) in split_commas(body).iter().enumerate() {
             let lead = if k == 0 { header.to_string() } else { ",".to_string() };
             match row.as_slice() {
-                [Node::Group(g)] => lines.extend(self.paren_list(&lead, &split_commas(&g.children), &self.close_text(g), base)),
+                [Node::Group(g)] => lines.extend(self.paren_list(&format!("{lead} ("), &split_commas(&g.children), &self.close_text(g), base)),
                 _ => lines.extend(self.simple(&lead, row, base)),
             }
         }
@@ -973,13 +1059,13 @@ impl Fmt<'_> {
         lines
     }
 
-    /// `head (` / 한 줄에 한 항목 / `)` — INSERT 컬럼과 VALUES 값을 줄 단위로 대응시킨다.
+    /// `head`(여는 괄호까지) / 한 줄에 한 항목 / `)` — INSERT 컬럼과 VALUES 값을 줄 단위로 대응시킨다.
     fn paren_list(&self, head: &str, items: &[Vec<Node>], close: &str, base: usize) -> Vec<String> {
         if items.is_empty() {
-            return vec![format!("{head} ({close}")];
+            return vec![format!("{head}{close}")];
         }
         let ind = self.ind();
-        let mut lines = vec![format!("{head} (")];
+        let mut lines = vec![head.to_string()];
         for (k, item) in items.iter().enumerate() {
             let prefix = if k == 0 { pad(ind) } else { format!("{}, ", pad(ind - 2)) };
             push_block(&mut lines, &prefix, self.expr(item, base + ind));
@@ -1028,6 +1114,10 @@ impl Fmt<'_> {
 
     fn tok(&self, out: &mut Out, t: &Token) {
         let sp = space_tok(&out.prev, t);
+        // PostgreSQL 은 줄이 바뀐 문자열만 이어 붙인다 (`'a'` 줄바꿈 `'b'`)
+        if t.kind == Kind::Str && out.prev == P::Str && t.ws.contains('\n') {
+            out.nl = Some(out.line_indent());
+        }
         out.put(&self.text(t), sp);
         out.prev = classify(t, &out.prev);
         if t.kind == Kind::LineComment {
@@ -1081,6 +1171,7 @@ impl Fmt<'_> {
             out.put("(", sp);
             let b = self.query(&g.children, out.abs());
             out.block(b, false);
+            out.break_after_comment(&g.children);
             out.put(close, false);
             out.prev = P::Close;
             return;
@@ -1112,6 +1203,7 @@ impl Fmt<'_> {
                 out.newline(base + self.ind());
                 let b = self.expr(arg, out.abs());
                 out.block(b, false);
+                out.break_after_comment(arg);
                 if k + 1 < n {
                     out.put(",", false);
                 }
@@ -1129,6 +1221,7 @@ impl Fmt<'_> {
                 let b = self.expr(&seg, out.start_col(sp2));
                 out.block(b, sp2);
             }
+            out.break_after_comment(&g.children);
         }
         out.put(close, false);
         out.prev = P::Close;
@@ -1215,7 +1308,7 @@ fn match_clause(nodes: &[Node], i: usize, prev_key: Option<&str>, stmt: &str) ->
     // 쉼표·점·연산자 옆의 단어는 컬럼명으로 본다.
     if i > 0
         && matches!(&nodes[i - 1], Node::Tok(t)
-            if matches!(t.kind, Kind::Comma | Kind::Dot) || (t.kind == Kind::Op && t.text != "*"))
+            if matches!(t.kind, Kind::Comma | Kind::Dot) || (t.kind == Kind::Op && !matches!(t.text.as_str(), "*" | "]" | "}")))
     {
         return None;
     }
@@ -1239,7 +1332,7 @@ fn match_clause(nodes: &[Node], i: usize, prev_key: Option<&str>, stmt: &str) ->
         "VALUES" if prev_key.is_some_and(|k| k.starts_with("INSERT")) => one("VALUES"),
         "GROUP" | "ORDER" | "CONNECT" if is(1, "BY") => Some((2, format!("{w0} BY"))),
         "START" if is(1, "WITH") => Some((2, "START WITH".into())),
-        "UNION" | "INTERSECT" | "EXCEPT" | "MINUS" => {
+        "UNION" | "INTERSECT" | "EXCEPT" | "MINUS" if prev_word.as_deref() != Some("MULTISET") => {
             let len = if is(1, "ALL") || is(1, "DISTINCT") { 2 } else { 1 };
             Some((len, "SETOP".into()))
         }
