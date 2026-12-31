@@ -41,7 +41,7 @@ import { dbKindFromUrl } from './utils/dbKind';
 import type { MultiDiffOptions } from './utils/multiDiff';
 import { DEFAULT_SQL, NO_KEYS, RunMode, firstLine, txModeOf } from './app/helpers';
 import type { AppState, FetchChunk } from './app/state';
-import { clamp, maxBottom, MIN_BOTTOM } from './app/panelSizes';
+import { clamp, fitSides, maxBottom, maxRight, maxSidebar, MIN_BOTTOM, MIN_RIGHT, MIN_SIDEBAR } from './app/panelSizes';
 import { NARROW_RIGHT, NARROW_SIDEBAR, useCurrentSchema, useEditorSql, useGlobalShortcuts, useInitialConnections, useLeaveGuard, useTxHeartbeat, useViewport } from './app/hooks';
 import { ChevronRight } from 'lucide-react';
 import { ShellList, createSession, fetchShells, getSnapshot as terminalSnapshot, setAppKeys, subscribe as subscribeTerminals } from './terminal/terminalStore';
@@ -196,7 +196,7 @@ export default function App() {
   /** 멀티 DB 탭의 대상 DB 선택 창 */
   const [targetPickerOpen, setTargetPickerOpen] = useState<boolean>(false);
 
-  // 사용자가 정한 패널 크기 (px). 그릴 때는 지금 창에 맞춘 크기(bottomShown)를 쓴다 (app/panelSizes.ts)
+  // 사용자가 정한 패널 크기 (px). 그릴 때는 지금 창에 맞춘 크기(sides, bottomShown)를 쓴다 (app/panelSizes.ts)
   const [sidebarW, setSidebarW] = useState<number>(256);
   // 좁은 화면: 오른쪽 패널은 열면 위에 겹쳐 띄우고, 사이드바는 버튼으로 여는 서랍이 된다 (DESIGN.md 320px / 200% 확대)
   const { w: viewportW, h: viewportH } = useViewport();
@@ -214,10 +214,12 @@ export default function App() {
   }, [narrowSidebar]);
   const [rightW, setRightW] = useState<number>(320);
   const [bottomH, setBottomH] = useState<number>(256);
+  const rightMode = !isRightPanelOpen ? 'closed' : narrowRight ? 'overlay' : 'open';
+  const sides = fitSides(viewportW, sidebarW, rightW, rightMode);
   const bottomShown = Math.min(bottomH, maxBottom(viewportH));
   // 끌기를 시작할 때 화면에 보이던 크기
   const dragStart = useRef({ sidebarW: 256, rightW: 320, bottomH: 256 });
-  const startDrag = () => (dragStart.current = { sidebarW, rightW, bottomH: bottomShown });
+  const startDrag = () => (dragStart.current = { sidebarW: sides.sidebar, rightW: sides.right, bottomH: bottomShown });
 
   // Data Source 생성/수정 모달
   const [dsModal, setDsModal] = useState<{ isOpen: boolean; editing: ConnectionProfile | null }>({
@@ -795,7 +797,7 @@ export default function App() {
           <div className="fixed inset-0 z-30 bg-black/40" onMouseDown={() => setDrawerOpen(false)} aria-hidden="true" />
         )}
         <div
-          style={{ width: narrowSidebar ? Math.min(sidebarW, viewportW - 28) : sidebarW }}
+          style={{ width: narrowSidebar ? Math.min(sidebarW, viewportW - 28) : sides.sidebar }}
           className={narrowSidebar ? (drawerOpen ? 'fixed inset-y-0 left-0 z-40 shadow-2xl' : 'hidden') : 'shrink-0 h-full'}
           onKeyDown={(e) => narrowSidebar && e.key === 'Escape' && setDrawerOpen(false)}
         >
@@ -823,7 +825,11 @@ export default function App() {
         <ResizeHandle
           direction="horizontal"
           onDragStart={startDrag}
-          onDrag={(d) => setSidebarW(clamp(dragStart.current.sidebarW + d, 160, 600))}
+          onDrag={(d) => {
+            const from = dragStart.current;
+            if (rightMode === 'open') setRightW(from.rightW);
+            setSidebarW(clamp(from.sidebarW + d, MIN_SIDEBAR, maxSidebar(window.innerWidth, from.rightW, rightMode)));
+          }}
         />
         )}
 
@@ -909,12 +915,16 @@ export default function App() {
           <ResizeHandle
             direction="horizontal"
             onDragStart={startDrag}
-            onDrag={(d) => setRightW(clamp(dragStart.current.rightW - d, 220, 800))}
+            onDrag={(d) => {
+              const from = dragStart.current;
+              setSidebarW(from.sidebarW);
+              setRightW(clamp(from.rightW - d, MIN_RIGHT, maxRight(window.innerWidth, from.sidebarW)));
+            }}
           />
         )}
         {/* 좁은 화면에서 연 오른쪽 패널은 편집기 위에 겹쳐 띄운다 (편집기 너비를 빼앗지 않도록) */}
         <div
-          style={isRightPanelOpen ? { width: narrowRight ? Math.min(rightW, viewportW - 28) : rightW } : undefined}
+          style={isRightPanelOpen ? { width: narrowRight ? Math.min(rightW, viewportW - 28) : sides.right } : undefined}
           className={isRightPanelOpen && narrowRight ? 'fixed top-0 right-0 bottom-6 z-30 shadow-2xl' : 'shrink-0 h-full'}
         >
           <RightPanel
