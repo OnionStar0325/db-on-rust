@@ -21,6 +21,7 @@ import { postJson } from '../utils/api';
 import { updateLargeMode } from '../utils/largeModel';
 import { dropModelText, modelText, modelTextIs } from '../utils/modelText';
 import { limitSuggestWidth, SUGGEST_MAX_WIDTH_RATIO } from '../utils/suggestWidth';
+import { stackPopups } from '../utils/stackPopups';
 import { installSuggestKeyIcons, KeyInfo, registerKeyInfo } from '../utils/suggestKeyIcons';
 import { AliasDef, findAliases, nameAt, resolveAlias, routineRefAt, tableRefAt } from '../utils/sqlAliases';
 import { isMac } from '../utils/keyLabel';
@@ -1147,6 +1148,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
 
     limitSuggestWidth(editor, SUGGEST_MAX_WIDTH_RATIO);
     openDetailsForBuiltins(editor);
+    stackPopups(editor);
     // 자동 완성 목록의 PK·인덱스 표시를 아이콘으로 (마우스를 올리면 상세)
     const removeKeyIcons = installSuggestKeyIcons(editor, () => ({
       pk: tRef.current('complete.keyPk'),
