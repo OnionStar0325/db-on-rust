@@ -75,3 +75,6 @@ export const envBadgeOf = (c: ConnectionProfile): { label: string; color: string
   label: `${c.name} · ${envNameOf(c)}`,
   color: c.environment.primary_color,
 });
+
+/** 탭에 보이는 이름. 테이블 정의 탭은 SQL 이 없어 .sql 을 붙이지 않는다 */
+export const tabLabel = (name: string, table = false): string => (table ? name : `${name}.sql`);

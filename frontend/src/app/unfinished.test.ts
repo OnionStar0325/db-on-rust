@@ -31,7 +31,7 @@ describe('unfinishedWork', () => {
         tabs: [tab('1', { dirtyCells: { '0_x': cell } }), tab('2', { newRows: [[]] }), tab('3', { deletedRows: [0] }), tab('4', { resultSlots: [slot] }), tab('5')],
       }),
     );
-    expect(names(u.unapplied)).toEqual(['console_1', 'console_2', 'console_3', 'console_4']);
+    expect(names(u.unapplied)).toEqual(['console_1.sql', 'console_2.sql', 'console_3.sql', 'console_4.sql']);
     expect(u.unapplied[0].envs).toEqual([{ label: 'DB a · development', color: '#4CAF50' }]);
     expect(nothingUnfinished(u)).toBe(false);
   });
@@ -39,12 +39,17 @@ describe('unfinishedWork', () => {
   it('names the connections with uncommitted changes', () => {
     const multi = tab('2', { kind: 'multi', txPending: true, multiTargets: ['a', 'b'], multiTxPending: { a: false, b: true } });
     const u = unfinishedWork(input({ tabs: [tab('1', { txPending: true }), multi, tab('3')] }));
-    expect(names(u.uncommitted)).toEqual(['console_1', 'console_2']);
+    expect(names(u.uncommitted)).toEqual(['console_1.sql', 'console_2.sql']);
     expect(u.uncommitted[1].envs.map((e) => e.label)).toEqual(['DB b · production']);
   });
 
+  it('uses the name shown on the tab', () => {
+    const table = tab('2', { kind: 'table', name: 'users', txPending: true });
+    expect(names(unfinishedWork(input({ tabs: [tab('1', { txPending: true }), table] })).uncommitted)).toEqual(['console_1.sql', 'users']);
+  });
+
   it('still reports an uncommitted tab whose connection is gone', () => {
-    expect(unfinishedWork(input({ tabs: [tab('1', { txPending: true, connectionId: 'gone' })] })).uncommitted).toEqual([{ name: 'console_1', envs: [] }]);
+    expect(unfinishedWork(input({ tabs: [tab('1', { txPending: true, connectionId: 'gone' })] })).uncommitted).toEqual([{ name: 'console_1.sql', envs: [] }]);
   });
 
   it('finds running queries, a running apply, exports and imports', () => {
@@ -56,7 +61,7 @@ describe('unfinishedWork', () => {
         work: [{ kind: 'export', name: 'users.csv' }, { kind: 'import', name: 'c.json' }],
       }),
     );
-    expect(u.running.map((x) => [x.kind, x.name])).toEqual([['run', 'console_1'], ['apply', 'console_2'], ['export', 'users.csv'], ['import', 'c.json']]);
+    expect(u.running.map((x) => [x.kind, x.name])).toEqual([['run', 'console_1.sql'], ['apply', 'console_2.sql'], ['export', 'users.csv'], ['import', 'c.json']]);
   });
 
   it('does not say that a commit in progress will be rolled back', () => {
@@ -64,10 +69,10 @@ describe('unfinishedWork', () => {
     const u = unfinishedWork(
       input({ tabs: [tab('1', { txPending: true }), multi], work: [{ kind: 'commit', sessionId: '1' }, { kind: 'commit', sessionId: '2::a' }] }),
     );
-    expect(u.uncommitted.map((x) => [x.name, x.envs.map((e) => e.label)])).toEqual([['console_2', ['DB b · production']]]);
+    expect(u.uncommitted.map((x) => [x.name, x.envs.map((e) => e.label)])).toEqual([['console_2.sql', ['DB b · production']]]);
     expect(u.running.map((x) => [x.kind, x.name, x.envs.map((e) => e.label)])).toEqual([
-      ['commit', 'console_1', ['DB a · development']],
-      ['commit', 'console_2', ['DB a · development']],
+      ['commit', 'console_1.sql', ['DB a · development']],
+      ['commit', 'console_2.sql', ['DB a · development']],
     ]);
   });
 });

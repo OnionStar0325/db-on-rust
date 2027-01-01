@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ChevronDown, Columns2, FileCode, Layers, ListFilter, Pencil, Plus, Rows2, SquareX, TableProperties, X } from 'lucide-react';
 import { ContextMenu, ContextMenuState } from './ContextMenu';
 import { useI18n } from '../i18n';
+import { tabLabel } from '../app/helpers';
 
 export interface TabItem {
   id: string;
@@ -129,7 +130,7 @@ export const TabBar: React.FC<TabBarProps> = ({
               ) : (
                 <FileCode className="w-3.5 h-3.5 text-jb-accent" />
               )}
-              <span className="max-w-[140px] truncate">{tab.table ? tab.name : `${tab.name}.sql`}</span>
+              <span className="max-w-[140px] truncate">{tabLabel(tab.name, tab.table)}</span>
               {!tab.multi && <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: tab.color }} />}
               {tab.dirty && <span className="text-jb-warn text-[10px]">●</span>}
               {tab.txPending && (

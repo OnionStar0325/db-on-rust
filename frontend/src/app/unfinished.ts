@@ -2,11 +2,11 @@ import { tabHasPending } from '../tabs/resultSlots';
 import type { TabState } from '../tabs/tabs';
 import type { ConnectionProfile } from '../types';
 import type { ActiveWork } from '../utils/activeWork';
-import { envBadgeOf } from './helpers';
+import { envBadgeOf, tabLabel } from './helpers';
 
 /** 앱을 닫으면 잃는 것 하나 */
 export interface UnfinishedItem {
-  /** 탭 이름이나 파일 이름 */
+  /** 탭에 보이는 이름이나 파일 이름 */
   name: string;
   /** 대상 접속 (환경 색과 함께) */
   envs: { label: string; color: string }[];
@@ -41,6 +41,7 @@ export interface UnfinishedInput {
  */
 export const unfinishedWork = ({ tabs, connections, runningTabs, applyingTabId, work }: UnfinishedInput): Unfinished => {
   const envsOf = (ids: (string | null)[]) => connections.filter((c) => ids.includes(c.id)).map(envBadgeOf);
+  const labelOf = (tab: TabState) => tabLabel(tab.name, tab.kind === 'table');
   const targetsOf = (tab: TabState) => envsOf(tab.kind === 'multi' ? tab.multiTargets : [tab.connectionId]);
 
   // 커밋하는 중인 세션은 롤백된다고 말할 수 없으므로 끝나지 않은 작업으로만 보여 준다
@@ -54,22 +55,22 @@ export const unfinishedWork = ({ tabs, connections, runningTabs, applyingTabId, 
   const uncommitted = tabs.flatMap((tab): UnfinishedItem[] => {
     if (!tab.txPending) return [];
     const busy = committing.get(tab.id);
-    if (tab.kind !== 'multi') return busy ? [] : [{ name: tab.name, envs: targetsOf(tab) }];
+    if (tab.kind !== 'multi') return busy ? [] : [{ name: labelOf(tab), envs: targetsOf(tab) }];
     const pending = Object.keys(tab.multiTxPending).filter((id) => tab.multiTxPending[id] && !busy?.has(id));
-    return pending.length > 0 ? [{ name: tab.name, envs: envsOf(pending) }] : [];
+    return pending.length > 0 ? [{ name: labelOf(tab), envs: envsOf(pending) }] : [];
   });
 
   const running = tabs.flatMap((tab): RunningItem[] => {
     const busy = committing.get(tab.id);
     return [
-      ...(runningTabs[tab.id] ? [{ kind: 'run' as const, name: tab.name, envs: targetsOf(tab) }] : []),
-      ...(applyingTabId === tab.id ? [{ kind: 'apply' as const, name: tab.name, envs: targetsOf(tab) }] : []),
-      ...(busy ? [{ kind: 'commit' as const, name: tab.name, envs: tab.kind === 'multi' ? envsOf([...busy]) : targetsOf(tab) }] : []),
+      ...(runningTabs[tab.id] ? [{ kind: 'run' as const, name: labelOf(tab), envs: targetsOf(tab) }] : []),
+      ...(applyingTabId === tab.id ? [{ kind: 'apply' as const, name: labelOf(tab), envs: targetsOf(tab) }] : []),
+      ...(busy ? [{ kind: 'commit' as const, name: labelOf(tab), envs: tab.kind === 'multi' ? envsOf([...busy]) : targetsOf(tab) }] : []),
     ];
   });
 
   return {
-    unapplied: tabs.filter(tabHasPending).map((tab) => ({ name: tab.name, envs: targetsOf(tab) })),
+    unapplied: tabs.filter(tabHasPending).map((tab) => ({ name: labelOf(tab), envs: targetsOf(tab) })),
     uncommitted,
     running: [...running, ...work.flatMap((w): RunningItem[] => (w.kind === 'commit' ? [] : [{ kind: w.kind, name: w.name, envs: [] }]))],
   };
