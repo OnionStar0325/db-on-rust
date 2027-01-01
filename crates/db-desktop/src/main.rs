@@ -245,7 +245,7 @@ fn main() {
 
     // WebView2 사용자 데이터 폴더를 쓰기 가능한 위치로 (설치 폴더가 읽기 전용이어도 동작)
     let mut web_context = WebContext::new(Some(data.join("webview")));
-    let webview = WebViewBuilder::new_with_web_context(&mut web_context)
+    let builder = WebViewBuilder::new_with_web_context(&mut web_context)
         .with_url(format!("http://127.0.0.1:{port}/"))
         .with_devtools(cfg!(debug_assertions))
         // 클립보드 읽기(navigator.clipboard.readText) 권한을 묻지 않고 허용한다 (쿼리 비교 창이 클립보드 내용을 넣는다)
@@ -263,9 +263,18 @@ fn main() {
             if let Some(message) = PageMessage::parse(req.body()) {
                 let _ = proxy.send_event(UserEvent::Page(message));
             }
-        })
-        .build(&window)
-        .expect("cannot create the web view (is the WebView2 runtime installed?)");
+        });
+    #[cfg(not(target_os = "linux"))]
+    let webview = builder.build(&window).expect("cannot create the web view (is the WebView2 runtime installed?)");
+    // Linux: tao 창의 GTK 상자에 웹뷰를 넣는다. build 는 같은 X11 창에 GTK 창을 하나 더 만들어 화면이 비고, Wayland 에서는 실패한다
+    #[cfg(target_os = "linux")]
+    let webview = {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        builder
+            .build_gtk(window.default_vbox().expect("the window has no GTK box"))
+            .expect("cannot create the web view (WebKitGTK)")
+    };
     #[cfg(windows)]
     forward_reserved_keys(&webview, key_proxy);
 

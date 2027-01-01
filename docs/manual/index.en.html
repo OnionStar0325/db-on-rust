@@ -414,7 +414,7 @@
 <h3 id="req">Requirements</h3>
 <ul>
   <li><b>Building</b>: Rust stable, and Node.js 22 for the frontend</li>
-  <li><b>Desktop app</b>: on Windows, the WebView2 runtime (included in Windows 11); on Linux, WebKitGTK 4.1 (<code>libwebkit2gtk-4.1-0</code>)</li>
+  <li id="req-desktop"><b>Desktop app</b>: on Windows, the WebView2 runtime (included in Windows 11); on Linux, WebKitGTK 4.1 (<code>libwebkit2gtk-4.1-0</code>). On Linux, it runs on both X11 and Wayland. <a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
   <li><b>Oracle</b>: Oracle Instant Client. Put the <code>instantclient*</code> folder next to the executable and it is added to <code>PATH</code> automatically. Oracle support is built into the executable; only Instant Client is needed at run time.</li>
 </ul>
 
@@ -1455,6 +1455,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <p>What changed in each version. Each link in an entry jumps to the paragraph that describes the feature and highlights it. In the other direction, the version tag next to a feature (for example <a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a>) links here. Versions with <code>-rc</code> in the name are pre-releases.</p>
 <h3 id="next" class="ver-entry">Next version<span class="meta">In development</span></h3>
 <ul>
+  <li>Linux: fixed the <a href="#req-desktop">desktop app</a> opening with an empty gray window. The app also failed to start on Wayland; this is fixed too.</li>
   <li>macOS: fixed the <a href="#desktop-close">confirmation before closing</a> staying behind other apps when you quit from the Dock an app that was minimized and then hidden with <kbd>⌘H</kbd>.</li>
 </ul>
 <h3 id="v0.2.0-rc.34" class="ver-entry">v0.2.0-rc.34<span class="meta">2027-01-01</span></h3>
