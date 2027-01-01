@@ -30,6 +30,8 @@ use wry::{NewWindowResponse, WebContext, WebViewBuilder};
 
 mod closing;
 #[cfg(target_os = "macos")]
+mod mac_front;
+#[cfg(target_os = "macos")]
 mod mac_menu;
 #[cfg(target_os = "macos")]
 mod mac_quit;
@@ -77,6 +79,9 @@ enum UserEvent {
     /// 메뉴의 종료(⌘Q)와 Dock 의 종료: 창 닫기와 같은 흐름 (macOS)
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Quit,
+    /// 가린 앱이 다시 보인다 (macOS)
+    #[cfg(target_os = "macos")]
+    Unhidden,
 }
 
 /// WebView2 가 브라우저 단축키로 처리해 페이지에 오지 않는 키를 받아 앱 이벤트로 보낸다 (Windows)
@@ -204,6 +209,12 @@ fn main() {
         mac_quit::install(move || {
             proxy.lock().is_ok_and(|proxy| proxy.send_event(UserEvent::Quit).is_ok())
         });
+        let proxy = std::sync::Mutex::new(event_loop.create_proxy());
+        mac_front::install(move || {
+            if let Ok(proxy) = proxy.lock() {
+                let _ = proxy.send_event(UserEvent::Unhidden);
+            }
+        });
     }
     #[cfg(windows)]
     let key_proxy = event_loop.create_proxy();
@@ -255,6 +266,9 @@ fn main() {
     let mut closing = Closing::new();
     // 응답이 없을 때 창 제목에 붙일 안내 (페이지가 화면 언어로 보낸다)
     let mut stuck_hint = String::new();
+    // 확인 창을 보이려고 앱의 가리기를 풀었고, 풀리기를 기다리는지
+    #[cfg(target_os = "macos")]
+    let mut unhiding = false;
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     event_loop.run(move |event, target, control_flow| {
         #[cfg(target_os = "macos")]
@@ -272,9 +286,20 @@ fn main() {
         let _ = &app_menu;
         let now = Instant::now();
         let was_stuck = closing.stuck();
+        #[cfg(target_os = "macos")]
+        let unhidden = matches!(event, Event::UserEvent(UserEvent::Unhidden));
         let mut step = match event {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => closing.request(CloseSource::Window, now),
             Event::UserEvent(UserEvent::Quit) => closing.request(CloseSource::Menu, now),
+            // 기다리던 것일 때 한 번만 앞으로 가져온다. 사용자가 직접 가리기를 푼 것은 그대로 둔다
+            #[cfg(target_os = "macos")]
+            Event::UserEvent(UserEvent::Unhidden) => {
+                if std::mem::take(&mut unhiding) && closing.confirming() {
+                    CloseStep::ShowWindow
+                } else {
+                    CloseStep::Nothing
+                }
+            }
             Event::UserEvent(UserEvent::Page(message)) => {
                 let step = closing.page(&message, now);
                 if let PageMessage::Ready(hint) = message {
@@ -294,14 +319,25 @@ fn main() {
             CloseStep::Ask => {
                 let _ = webview.evaluate_script(ASK_SCRIPT);
             }
-            CloseStep::ShowWindow => {
-                // 가린 앱(⌘H)을 Dock 에서 종료한 경우
-                #[cfg(target_os = "macos")]
+            // 가린 앱(⌘H)을 Dock 에서 종료한 경우: 가리기가 풀린 뒤(Unhidden) 앞으로 가져온다
+            #[cfg(target_os = "macos")]
+            CloseStep::ShowWindow if !unhidden && mac_front::hidden() => {
+                unhiding = true;
                 tao::platform::macos::EventLoopWindowTargetExtMacOS::show_application(target);
+            }
+            CloseStep::ShowWindow => {
                 if window.is_minimized() {
                     window.set_minimized(false);
                 }
-                if !window.is_focused() {
+                let focused = window.is_focused();
+                #[cfg(target_os = "macos")]
+                let focused = {
+                    if unhidden {
+                        mac_front::order_front(&window);
+                    }
+                    focused && mac_front::active()
+                };
+                if !focused {
                     window.set_focus();
                 }
                 let _ = webview.focus();

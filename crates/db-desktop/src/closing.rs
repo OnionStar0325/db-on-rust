@@ -157,6 +157,12 @@ impl Closing {
         self.phase == Phase::Stuck
     }
 
+    /// 확인 창이 떠 있는지
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn confirming(&self) -> bool {
+        self.phase == Phase::Confirming
+    }
+
     pub fn saving(&self) -> bool {
         matches!(self.phase, Phase::Saving(_))
     }
@@ -199,7 +205,9 @@ mod tests {
             for _ in 0..50 {
                 assert_eq!(c.request(source, now), CloseStep::Nothing);
             }
+            assert!(!c.confirming());
             assert_eq!(c.page(&PageMessage::Asking, now), CloseStep::ShowWindow);
+            assert!(c.confirming());
             // 확인 창이 떠 있을 때의 키 반복: 페이지에 다시 물을 뿐 끝내지 않는다
             for i in 1..200u64 {
                 let at = now + Duration::from_millis(30 * i);
@@ -211,6 +219,7 @@ mod tests {
             // 확인 창을 오래 두어도 시간 제한이 없다
             assert_eq!(c.deadline(), None);
             assert_eq!(c.page(&PageMessage::Stay, now), CloseStep::Nothing);
+            assert!(!c.confirming());
             assert_eq!(c.request(source, now), CloseStep::Ask, "asks again after staying");
         }
     }
