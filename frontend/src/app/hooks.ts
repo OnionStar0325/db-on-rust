@@ -14,7 +14,7 @@ import { canCancelFrom } from '../utils/browserKeys';
 import { lazyTextRef } from '../utils/modelText';
 import { dbKindFromUrl } from '../utils/dbKind';
 import { closeConfirmOpen } from './closeGuard';
-import { LARGE_SQL_COMMIT_DELAY, SQL_COMMIT_DELAY, currentSchemaQuery } from './helpers';
+import { LARGE_SQL_COMMIT_DELAY, SQL_COMMIT_DELAY, currentSchemaQuery, tabLabelOf } from './helpers';
 
 /**
  * 에디터 SQL 상태.
@@ -178,7 +178,7 @@ export function useTxHeartbeat(
             if (!s || !x.txPending) return false;
             return s.targets ? s.targets.some((c) => x.multiTxPending[c] && !(multiSessionId(x.id, c) in m)) : !(x.id in m);
           });
-          if (closed.length > 0) message.warning(t('tx.sessionClosed', { names: closed.map((x) => x.name).join(', ') }));
+          if (closed.length > 0) message.warning(t('tx.sessionClosed', { names: closed.map(tabLabelOf).join(', ') }));
           setTabs((prev) =>
             prev.map((x) => {
               const s = sentOf(x.id);

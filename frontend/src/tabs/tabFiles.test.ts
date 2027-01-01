@@ -149,7 +149,7 @@ describe('tab files', () => {
     const a = tab(m, 'tab-a', 'too big');
     m.tabs.persistTabs([a], 'tab-a');
     await vi.advanceTimersByTimeAsync(300);
-    expect(m.problems).toHaveLength(1);
+    expect(m.problems.map((p) => p.detail)).toEqual(['tab-a.sql: HTTP 413 nope']);
     m.ctl.failTab = null;
     m.tabs.persistTabs([a, tab(m, 'tab-b', 'B')], 'tab-a');
     await vi.advanceTimersByTimeAsync(20_000);
@@ -163,7 +163,7 @@ describe('tab files', () => {
     await vi.advanceTimersByTimeAsync(300);
     expect(m.problems).toEqual([]);
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(m.problems).toHaveLength(1);
+    expect(m.problems.map((p) => p.detail)).toEqual(['tab-a.sql: TypeError: Failed to fetch']);
     m.ctl.failTab = null;
     await vi.advanceTimersByTimeAsync(10_000);
     expect(m.files['tab-a']).toBe('A');

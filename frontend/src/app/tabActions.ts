@@ -6,7 +6,7 @@ import type { ConnectionProfile } from '../types';
 import { postJson } from '../utils/api';
 import { dbKindFromUrl } from '../utils/dbKind';
 import type { CursorActions } from './cursorActions';
-import { envBadgeOf, topRowsQuery } from './helpers';
+import { envBadgeOf, tabLabelOf, topRowsQuery } from './helpers';
 import type { QueryActions } from './queryActions';
 import type { AppState } from './state';
 import type { TxActions } from './txActions';
@@ -41,7 +41,7 @@ export function createTabActions(
     void message
       .confirm({
         title: held ? undefined : t('run.cancelOnSwitchTitle'),
-        message: t(held ? 'run.closeWhileHeld' : 'run.cancelOnSwitch', { name: tab?.name ?? '' }),
+        message: t(held ? 'run.closeWhileHeld' : 'run.cancelOnSwitch', { name: tab ? tabLabelOf(tab) : '' }),
         envs: currentConnection ? [envBadgeOf(currentConnection)] : undefined,
         danger: true,
         confirmLabel: held ? undefined : t('run.cancelOnSwitchConfirm'),
@@ -455,8 +455,8 @@ export function createTabActions(
     for (const id of ids) {
       const target = tabs.find((x) => x.id === id);
       if (!target) continue;
-      if (tabHasPending(id === activeTabId ? liveOf(target) : target) && !(await message.confirm({ message: t('tab.confirmClose', { name: target.name }), danger: true }))) continue;
-      if (target.txPending && !(await message.confirm({ message: t('tx.confirmCloseTab', { name: target.name }), danger: true }))) continue;
+      if (tabHasPending(id === activeTabId ? liveOf(target) : target) && !(await message.confirm({ message: t('tab.confirmClose', { name: tabLabelOf(target) }), danger: true }))) continue;
+      if (target.txPending && !(await message.confirm({ message: t('tx.confirmCloseTab', { name: tabLabelOf(target) }), danger: true }))) continue;
       closing.push(target);
     }
     if (closing.length === 0) return;

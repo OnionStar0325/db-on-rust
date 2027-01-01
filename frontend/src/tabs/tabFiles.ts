@@ -1,4 +1,5 @@
 import { LEGACY_TABS_KEY, TABS_KEY, addFlusher, clientStateEnabled, disableClientState, fitsKeepalive, reportSave, storedTabs } from '../utils/clientState';
+import { tabLabel } from '../app/helpers';
 
 /**
  * 에디터 탭 본문을 서버 데이터 폴더의 파일(tabs/<탭 ID>.sql)에 탭마다 따로 저장한다.
@@ -153,7 +154,7 @@ const sendOne = async (id: string, keepalive: boolean) => {
     }
     if (!res.ok) {
       rejected.set(id, sql);
-      reportSave(what, { kind: 'save', detail: `${name}: HTTP ${res.status} ${await res.text()}` });
+      reportSave(what, { kind: 'save', detail: `${tabLabel(name)}: HTTP ${res.status} ${await res.text()}` });
       return;
     }
     saved.set(id, sql);
@@ -164,7 +165,7 @@ const sendOne = async (id: string, keepalive: boolean) => {
     if (!queue.has(id)) queue.set(id, item);
     const n = (networkFailures.get(id) ?? 0) + 1;
     networkFailures.set(id, n);
-    if (n > 1) reportSave(what, { kind: 'save', detail: `${name}: ${String(err)}` });
+    if (n > 1) reportSave(what, { kind: 'save', detail: `${tabLabel(name)}: ${String(err)}` });
     schedule();
   } finally {
     if (sending.get(id) === sql) sending.delete(id);

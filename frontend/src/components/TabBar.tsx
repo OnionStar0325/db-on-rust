@@ -66,7 +66,7 @@ export const TabBar: React.FC<TabBarProps> = ({
     setMenu({
       x: e.clientX,
       y: e.clientY,
-      title: `${tab.name}.sql`,
+      title: tabLabel(tab.name, tab.table),
       items: [
         { label: t('ctx.renameTab'), icon: Pencil, shortcut: t('ctx.doubleClick'), onSelect: () => rename(tab) },
         'separator',
