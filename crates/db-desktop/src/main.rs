@@ -82,6 +82,9 @@ enum UserEvent {
     /// 가린 앱이 다시 보인다 (macOS)
     #[cfg(target_os = "macos")]
     Unhidden,
+    /// 창의 최소화가 다 풀렸다 (macOS)
+    #[cfg(target_os = "macos")]
+    Deminiaturized,
 }
 
 /// WebView2 가 브라우저 단축키로 처리해 페이지에 오지 않는 키를 받아 앱 이벤트로 보낸다 (Windows)
@@ -225,6 +228,15 @@ fn main() {
         .with_min_inner_size(LogicalSize::new(960.0, 600.0))
         .build(&event_loop)
         .expect("cannot create the window");
+    #[cfg(target_os = "macos")]
+    {
+        let proxy = std::sync::Mutex::new(event_loop.create_proxy());
+        mac_front::watch_deminiaturize(&window, move || {
+            if let Ok(proxy) = proxy.lock() {
+                let _ = proxy.send_event(UserEvent::Deminiaturized);
+            }
+        });
+    }
     #[cfg(windows)]
     {
         use tao::platform::windows::WindowExtWindows;
@@ -269,6 +281,9 @@ fn main() {
     // 확인 창을 보이려고 앱의 가리기를 풀었고, 풀리기를 기다리는지
     #[cfg(target_os = "macos")]
     let mut unhiding = false;
+    // 확인 창을 보이려고 최소화를 풀었고, 다 풀리기를 기다리는지
+    #[cfg(target_os = "macos")]
+    let mut deminiaturizing = false;
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     event_loop.run(move |event, target, control_flow| {
         #[cfg(target_os = "macos")]
@@ -288,6 +303,13 @@ fn main() {
         let was_stuck = closing.stuck();
         #[cfg(target_os = "macos")]
         let unhidden = matches!(event, Event::UserEvent(UserEvent::Unhidden));
+        #[cfg(target_os = "macos")]
+        let deminiaturized = matches!(event, Event::UserEvent(UserEvent::Deminiaturized));
+        // 앞에 나왔다가 물러났으면 사용자가 다른 앱으로 옮겨 간 것이다. 다시 빼앗지 않는다
+        #[cfg(target_os = "macos")]
+        if matches!(event, Event::WindowEvent { event: WindowEvent::Focused(false), .. }) {
+            deminiaturizing = false;
+        }
         let mut step = match event {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => closing.request(CloseSource::Window, now),
             Event::UserEvent(UserEvent::Quit) => closing.request(CloseSource::Menu, now),
@@ -295,6 +317,17 @@ fn main() {
             #[cfg(target_os = "macos")]
             Event::UserEvent(UserEvent::Unhidden) => {
                 if std::mem::take(&mut unhiding) && closing.confirming() {
+                    CloseStep::ShowWindow
+                } else {
+                    CloseStep::Nothing
+                }
+            }
+            // 최소화도 같다. 이미 맨 앞이거나 그새 다시 가리거나 최소화했으면 그대로 둔다
+            #[cfg(target_os = "macos")]
+            Event::UserEvent(UserEvent::Deminiaturized) => {
+                let waiting = std::mem::take(&mut deminiaturizing) && closing.confirming();
+                let in_front = window.is_focused() && mac_front::active();
+                if waiting && !in_front && !mac_front::hidden() && !window.is_minimized() {
                     CloseStep::ShowWindow
                 } else {
                     CloseStep::Nothing
@@ -327,12 +360,17 @@ fn main() {
             }
             CloseStep::ShowWindow => {
                 if window.is_minimized() {
+                    // 아래의 요청은 최소화가 풀리는 중이면 듣지 않는다. 다 풀린 뒤(Deminiaturized) 한 번 더 확인한다
+                    #[cfg(target_os = "macos")]
+                    {
+                        deminiaturizing = true;
+                    }
                     window.set_minimized(false);
                 }
                 let focused = window.is_focused();
                 #[cfg(target_os = "macos")]
                 let focused = {
-                    if unhidden {
+                    if unhidden || deminiaturized {
                         mac_front::order_front(&window);
                     }
                     focused && mac_front::active()
