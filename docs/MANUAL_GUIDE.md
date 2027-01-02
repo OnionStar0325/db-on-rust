@@ -10,10 +10,13 @@
 | `docs/manual/index.en.html` | 영문판 |
 | `docs/manual/img/` | 스크린샷 (두 언어판이 함께 씀) |
 | `docs/manual/video/` | 영상(MP4)과 재생 전 화면(PNG), README용 GIF (두 언어판이 함께 씀) |
+| `docs/index.html`, `docs/index.en.html` | 소개 페이지 (사이트 첫 화면, 검색 노출용). 설명서의 그림과 영상을 함께 쓴다 |
+| `docs/sitemap.xml` | 검색엔진에 알리는 페이지 목록. 페이지를 추가하거나 주소를 바꾸면 함께 고친다 |
 | `docs/.nojekyll` | Jekyll 처리를 끈다 (지우지 않는다) |
 
 - 두 언어판은 **같은 내용, 같은 구조**입니다. 한쪽을 고치면 같은 커밋에서 다른 쪽도 고칩니다.
 - 절·소절의 `id`, 이미지 경로, 그림 번호, 버전 표시는 두 파일에서 같아야 합니다. 다른 문서(README, 릴리스 노트)가 `#grid-edit` 같은 앵커로 링크하므로 `id`는 바꾸지 않습니다.
+- 네 페이지의 `<head>`에는 `canonical`, `hreflang`, `og:image`를 `https://`로 시작하는 전체 주소로 적습니다. `canonical`과 `alternate` 링크는 오프라인 문서(3.2)가 파일로 세지 않습니다.
 - 페이지는 HTML 파일 하나로 완결됩니다. 외부 CSS·JS·웹 글꼴을 쓰지 않습니다.
 
 ## 2. 문장

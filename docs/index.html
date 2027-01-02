@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>db-on-rust: Oracle, SQL Server, MySQL, PostgreSQL, SQLite용 SQL 클라이언트</title>
+<meta name="description" content="Oracle, SQL Server, MySQL/MariaDB, PostgreSQL, SQLite를 한 프로그램에서 쓰는 무료 오픈소스 SQL 클라이언트. 자동 완성, 결과 그리드 편집, 여러 DB 동시 실행과 비교를 지원합니다. Windows, macOS, Linux.">
+<meta name="theme-color" content="#1e1f22">
+<link rel="canonical" href="https://onionstar0325.github.io/db-on-rust/">
+<link rel="alternate" hreflang="ko" href="https://onionstar0325.github.io/db-on-rust/">
+<link rel="alternate" hreflang="en" href="https://onionstar0325.github.io/db-on-rust/index.en.html">
+<link rel="alternate" hreflang="x-default" href="https://onionstar0325.github.io/db-on-rust/index.en.html">
+<link rel="icon" href="manual/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="db-on-rust">
+<meta property="og:url" content="https://onionstar0325.github.io/db-on-rust/">
+<meta property="og:title" content="db-on-rust: Oracle, SQL Server, MySQL, PostgreSQL, SQLite용 SQL 클라이언트">
+<meta property="og:description" content="Oracle, SQL Server, MySQL/MariaDB, PostgreSQL, SQLite를 한 프로그램에서 쓰는 무료 오픈소스 SQL 클라이언트. 자동 완성, 결과 그리드 편집, 여러 DB 동시 실행과 비교를 지원합니다. Windows, macOS, Linux.">
+<meta property="og:image" content="https://onionstar0325.github.io/db-on-rust/manual/img/01-overview.png">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "db-on-rust",
+  "description": "Oracle, SQL Server, MySQL/MariaDB, PostgreSQL, SQLite를 한 프로그램에서 쓰는 무료 오픈소스 SQL 클라이언트. 자동 완성, 결과 그리드 편집, 여러 DB 동시 실행과 비교를 지원합니다. Windows, macOS, Linux.",
+  "url": "https://onionstar0325.github.io/db-on-rust/",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "Windows, macOS, Linux",
+  "downloadUrl": "https://github.com/OnionStar0325/db-on-rust/releases",
+  "license": "https://github.com/OnionStar0325/db-on-rust/blob/master/LICENSE-MIT",
+  "offers": {
+    "@type": "Offer",
+    "price": "0",
+    "priceCurrency": "USD"
+  }
+}
+</script>
+<style>
+  /* 색은 앱의 디자인 토큰(DESIGN.md)과 같다. 다크 테마만 쓴다 */
+  :root {
+    --bg: #1e1f22; --panel: #2b2d30; --hover: #35373c; --border: #393b40; --border-strong: #4e5157;
+    --text: #dfe1e5; --muted: #9ba0a8; --accent: #336fe6; --warning: #f78a2e;
+    --code: "JetBrains Mono", Consolas, Menlo, monospace;
+    --ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.7 var(--ui); word-break: keep-all; overflow-wrap: anywhere; }
+  a { color: var(--text); text-decoration-color: var(--accent); text-underline-offset: 2px; }
+  a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  header, main, footer { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+  header { display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: center; padding-top: 16px; padding-bottom: 16px; font-size: 14px; }
+  header .brand { font-weight: 700; margin-right: auto; display: flex; align-items: center; gap: 8px; }
+  h1 { font-size: clamp(26px, 4.4vw, 38px); line-height: 1.3; margin: 40px 0 12px; max-width: 24em; text-wrap: balance; }
+  h2 { font-size: 22px; line-height: 1.4; margin: 64px 0 8px; }
+  p { margin: 0 0 12px; max-width: 46em; }
+  .lead { color: var(--muted); font-size: 17px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 20px 0 32px; }
+  .btn { padding: 9px 18px; border-radius: 4px; font-weight: 600; font-size: 14px; text-decoration: none; box-shadow: inset 0 0 0 1px var(--border-strong); }
+  .btn:hover { background: var(--hover); }
+  .btn.primary { background: var(--accent); color: #fff; box-shadow: none; }
+  .btn.primary:hover { filter: brightness(1.1); }
+  figure { margin: 16px 0 0; }
+  figure img, figure video { display: block; width: 100%; height: auto; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); }
+  kbd, code { font-family: var(--code); font-size: 13px; background: var(--panel); border: 1px solid var(--border-strong); border-radius: 4px; padding: 1px 5px; }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 14.5px; margin: 12px 0; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { background: var(--panel); color: var(--muted); font-weight: 600; }
+  li { margin: 4px 0; }
+  .warn { border: 1px solid var(--border); border-left: 3px solid var(--warning); border-radius: 4px; background: var(--panel); padding: 12px 16px; margin: 20px 0; max-width: none; }
+  footer { border-top: 1px solid var(--border); margin-top: 72px; padding-top: 20px; padding-bottom: 48px; color: var(--muted); font-size: 14px; }
+</style>
+</head>
+<body>
+<header>
+  <span class="brand"><img src="manual/favicon.svg" alt="" width="20" height="20">db-on-rust</span>
+  <a href="manual/index.html">사용 설명서</a>
+  <a href="https://github.com/OnionStar0325/db-on-rust">GitHub</a>
+  <span><b>한국어</b> · <a href="index.en.html" hreflang="en" lang="en">English</a></span>
+</header>
+<main>
+<h1>Multi DBMS를 지원하는 SQL 클라이언트</h1>
+<p class="lead">db-on-rust는 Rust로 만든 무료 오픈소스 DB 관리 도구입니다. Oracle, SQL Server, MySQL/MariaDB, PostgreSQL, SQLite를 지원합니다. 쿼리를 작성해 실행하고, 결과를 그리드에서 바로 고치고, 여러 DB의 결과를 비교합니다. Windows, macOS, Linux에서 동작합니다.</p>
+<div class="actions">
+  <a class="btn primary" href="https://github.com/OnionStar0325/db-on-rust/releases">내려받기</a>
+  <a class="btn" href="manual/index.html">사용 설명서</a>
+</div>
+<figure><img src="manual/img/01-overview.png" alt="SQL 에디터, 결과 그리드, JSON View가 보이는 db-on-rust 화면" width="1440" height="860"></figure>
+
+<section>
+<h2>테이블과 컬럼을 추천하는 SQL 자동 완성</h2>
+<p>연결한 DB의 테이블, 컬럼과 SQL 키워드를 입력하는 대로 추천합니다. 이름 몇 글자를 치고 <kbd>Enter</kbd>로 고릅니다. <a href="manual/index.html#complete">자동 완성 설명 보기</a></p>
+<figure><video controls muted loop playsinline preload="none" poster="manual/video/autocomplete.png" width="1440" height="860" aria-label="테이블과 컬럼을 추천하는 SQL 자동 완성"><source src="manual/video/autocomplete.mp4" type="video/mp4"></video></figure>
+</section>
+
+<section>
+<h2>결과 그리드에서 바로 데이터 수정</h2>
+<p>셀을 고치면 실행할 <code>UPDATE</code> 문이 만들어집니다. 문장을 확인한 뒤 <b>Apply</b>로 DB에 적용합니다. <a href="manual/index.html#grid-edit">그리드 편집 설명 보기</a></p>
+<figure><video controls muted loop playsinline preload="none" poster="manual/video/grid-edit.png" width="1440" height="860" aria-label="결과 그리드에서 바로 데이터 수정"><source src="manual/video/grid-edit.mp4" type="video/mp4"></video></figure>
+</section>
+
+<section>
+<h2>여러 DB에서 같은 쿼리를 실행하고 비교</h2>
+<p>쿼리 하나를 여러 DB에서 함께 실행하고 결과를 한 그리드에 모아 봅니다. 개발, 스테이징, 운영 DB의 값이 어디서 다른지 찾을 때 씁니다. <a href="manual/index.html#multi">멀티 DB 실행 설명 보기</a></p>
+<figure><img src="manual/img/12-multi-db.png" alt="여러 DB에서 같은 쿼리를 실행하고 비교" width="1440" height="860" loading="lazy"></figure>
+</section>
+
+<section>
+<h2>DB 레코드의 JSON View 지원</h2>
+<p>선택한 행과 JSON 컬럼을 펼쳐 보여 주고, 키워드나 정규식으로 거릅니다. <a href="manual/index.html#json">JSON View 설명 보기</a></p>
+<figure><img src="manual/img/08-json-view.png" alt="DB 레코드의 JSON View 지원" width="1440" height="860" loading="lazy"></figure>
+</section>
+
+<section>
+<h2>지원하는 DB</h2>
+<div class="table-wrap"><table>
+  <tr><th>DB</th><th>참고</th></tr>
+  <tr><td>Oracle</td><td>Oracle Instant Client가 필요합니다</td></tr>
+  <tr><td>Microsoft SQL Server</td><td>추가 설치 없음</td></tr>
+  <tr><td>MySQL / MariaDB</td><td>추가 설치 없음</td></tr>
+  <tr><td>PostgreSQL</td><td>추가 설치 없음</td></tr>
+  <tr><td>SQLite</td><td>추가 설치 없음. SQLCipher 등으로 암호화한 파일도 엽니다</td></tr>
+</table></div>
+</section>
+
+<section>
+<h2>내려받기와 설치</h2>
+<p><a href="https://github.com/OnionStar0325/db-on-rust/releases">GitHub Releases</a>에서 운영체제에 맞는 파일을 받습니다. 목록 맨 위가 최신 버전이고, 이름에 <code>-rc</code>가 붙은 버전은 시험판입니다. 자세한 방법은 <a href="manual/index.html#install">설치와 실행</a>에 있습니다.</p>
+<ul>
+  <li>Windows (x64): zip</li>
+  <li>macOS (Apple Silicon, Intel): dmg</li>
+  <li>Linux (x64): tar.gz</li>
+</ul>
+<p class="warn"><b>AI로 작성된 코드입니다.</b> 코드와 문서 대부분을 AI 코딩 도구로 작성했습니다. 운영 DB에 연결하기 전에 개발·테스트 환경에서 먼저 확인하고, 데이터를 바꾸기 전에는 백업하세요.</p>
+</section>
+</main>
+<footer>
+  MIT 또는 Apache-2.0 라이선스 · <a href="https://github.com/OnionStar0325/db-on-rust">소스 코드</a> · <a href="https://github.com/OnionStar0325/db-on-rust/issues">문제 신고</a>
+</footer>
+<script>
+  // 화면에 보이는 영상은 스크롤이 멈추면 재생하고, 화면을 벗어나면 멈춘다 (반복은 loop 속성).
+  // 사용자가 직접 멈춘 영상은 화면을 벗어났다 돌아올 때까지 다시 재생하지 않는다.
+  // 동작 줄이기를 켠 환경에서는 자동 재생하지 않는다
+  (() => {
+    const videos = [...document.querySelectorAll('figure video')];
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+    const stoppedByUser = new WeakSet();
+    const pausedHere = new WeakSet();
+    const visibleRatio = (v) => {
+      const r = v.getBoundingClientRect();
+      if (!r.height) return 0;
+      const shown = Math.min(r.bottom, innerHeight) - Math.max(r.top, 0);
+      return Math.max(0, shown) / Math.min(r.height, innerHeight);
+    };
+    const pauseHidden = () => videos.forEach((v) => {
+      if (visibleRatio(v) > 0) return;
+      stoppedByUser.delete(v);
+      if (!v.paused) { pausedHere.add(v); v.pause(); }
+    });
+    const playVisible = () => {
+      if (reduced.matches || document.hidden) return;
+      videos.forEach((v) => {
+        if (v.paused && !stoppedByUser.has(v) && visibleRatio(v) >= 0.6) v.play().catch(() => {});
+      });
+    };
+    videos.forEach((v) => {
+      v.addEventListener('pause', () => { if (!pausedHere.delete(v) && !document.hidden) stoppedByUser.add(v); });
+      v.addEventListener('play', () => stoppedByUser.delete(v));
+    });
+    let timer;
+    const update = () => { pauseHidden(); clearTimeout(timer); timer = setTimeout(playVisible, 200); };
+    addEventListener('scroll', update, { passive: true });
+    addEventListener('resize', update);
+    addEventListener('load', update);
+    document.addEventListener('visibilitychange', update);
+  })();
+</script>
+</body>
+</html>

@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>db-on-rust: SQL client for Oracle, SQL Server, MySQL, PostgreSQL and SQLite</title>
+<meta name="description" content="Free, open-source SQL client for Oracle, SQL Server, MySQL/MariaDB, PostgreSQL and SQLite. Auto-completion, editable result grid, and one query across several databases. Windows, macOS and Linux.">
+<meta name="theme-color" content="#1e1f22">
+<link rel="canonical" href="https://onionstar0325.github.io/db-on-rust/index.en.html">
+<link rel="alternate" hreflang="ko" href="https://onionstar0325.github.io/db-on-rust/">
+<link rel="alternate" hreflang="en" href="https://onionstar0325.github.io/db-on-rust/index.en.html">
+<link rel="alternate" hreflang="x-default" href="https://onionstar0325.github.io/db-on-rust/index.en.html">
+<link rel="icon" href="manual/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="db-on-rust">
+<meta property="og:url" content="https://onionstar0325.github.io/db-on-rust/index.en.html">
+<meta property="og:title" content="db-on-rust: SQL client for Oracle, SQL Server, MySQL, PostgreSQL and SQLite">
+<meta property="og:description" content="Free, open-source SQL client for Oracle, SQL Server, MySQL/MariaDB, PostgreSQL and SQLite. Auto-completion, editable result grid, and one query across several databases. Windows, macOS and Linux.">
+<meta property="og:image" content="https://onionstar0325.github.io/db-on-rust/manual/img/01-overview.png">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "db-on-rust",
+  "description": "Free, open-source SQL client for Oracle, SQL Server, MySQL/MariaDB, PostgreSQL and SQLite. Auto-completion, editable result grid, and one query across several databases. Windows, macOS and Linux.",
+  "url": "https://onionstar0325.github.io/db-on-rust/index.en.html",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "Windows, macOS, Linux",
+  "downloadUrl": "https://github.com/OnionStar0325/db-on-rust/releases",
+  "license": "https://github.com/OnionStar0325/db-on-rust/blob/master/LICENSE-MIT",
+  "offers": {
+    "@type": "Offer",
+    "price": "0",
+    "priceCurrency": "USD"
+  }
+}
+</script>
+<style>
+  /* 색은 앱의 디자인 토큰(DESIGN.md)과 같다. 다크 테마만 쓴다 */
+  :root {
+    --bg: #1e1f22; --panel: #2b2d30; --hover: #35373c; --border: #393b40; --border-strong: #4e5157;
+    --text: #dfe1e5; --muted: #9ba0a8; --accent: #336fe6; --warning: #f78a2e;
+    --code: "JetBrains Mono", Consolas, Menlo, monospace;
+    --ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.7 var(--ui); word-break: keep-all; overflow-wrap: anywhere; }
+  a { color: var(--text); text-decoration-color: var(--accent); text-underline-offset: 2px; }
+  a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  header, main, footer { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+  header { display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: center; padding-top: 16px; padding-bottom: 16px; font-size: 14px; }
+  header .brand { font-weight: 700; margin-right: auto; display: flex; align-items: center; gap: 8px; }
+  h1 { font-size: clamp(26px, 4.4vw, 38px); line-height: 1.3; margin: 40px 0 12px; max-width: 24em; text-wrap: balance; }
+  h2 { font-size: 22px; line-height: 1.4; margin: 64px 0 8px; }
+  p { margin: 0 0 12px; max-width: 46em; }
+  .lead { color: var(--muted); font-size: 17px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 20px 0 32px; }
+  .btn { padding: 9px 18px; border-radius: 4px; font-weight: 600; font-size: 14px; text-decoration: none; box-shadow: inset 0 0 0 1px var(--border-strong); }
+  .btn:hover { background: var(--hover); }
+  .btn.primary { background: var(--accent); color: #fff; box-shadow: none; }
+  .btn.primary:hover { filter: brightness(1.1); }
+  figure { margin: 16px 0 0; }
+  figure img, figure video { display: block; width: 100%; height: auto; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); }
+  figcaption { color: var(--muted); font-size: 13px; margin-top: 6px; }
+  kbd, code { font-family: var(--code); font-size: 13px; background: var(--panel); border: 1px solid var(--border-strong); border-radius: 4px; padding: 1px 5px; }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 14.5px; margin: 12px 0; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { background: var(--panel); color: var(--muted); font-weight: 600; }
+  li { margin: 4px 0; }
+  .warn { border: 1px solid var(--border); border-left: 3px solid var(--warning); border-radius: 4px; background: var(--panel); padding: 12px 16px; margin: 20px 0; max-width: none; }
+  footer { border-top: 1px solid var(--border); margin-top: 72px; padding-top: 20px; padding-bottom: 48px; color: var(--muted); font-size: 14px; }
+</style>
+</head>
+<body>
+<header>
+  <span class="brand"><img src="manual/favicon.svg" alt="" width="20" height="20">db-on-rust</span>
+  <a href="manual/index.en.html">User manual</a>
+  <a href="https://github.com/OnionStar0325/db-on-rust">GitHub</a>
+  <span><a href="index.html" hreflang="ko" lang="ko">한국어</a> · <b>English</b></span>
+</header>
+<main>
+<h1>A SQL client for multiple database systems</h1>
+<p class="lead">db-on-rust is a free, open-source database tool written in Rust. It supports Oracle, SQL Server, MySQL/MariaDB, PostgreSQL and SQLite. Write and run queries, edit results right in the grid, and compare data across databases. It runs on Windows, macOS and Linux.</p>
+<div class="actions">
+  <a class="btn primary" href="https://github.com/OnionStar0325/db-on-rust/releases">Download</a>
+  <a class="btn" href="manual/index.en.html">User manual</a>
+</div>
+<figure><img src="manual/img/01-overview.png" alt="db-on-rust with the SQL editor, result grid and JSON View open" width="1440" height="860"><figcaption>Screenshots show the Korean interface. The app is also available in English.</figcaption></figure>
+
+<section>
+<h2>SQL auto-completion that knows your tables</h2>
+<p>Tables and columns from the connected database, and SQL keywords, are suggested as you type. Type a few letters and press <kbd>Enter</kbd> to pick one. <a href="manual/index.en.html#complete">Read about auto-completion</a></p>
+<figure><video controls muted loop playsinline preload="none" poster="manual/video/autocomplete.png" width="1440" height="860" aria-label="SQL auto-completion that knows your tables"><source src="manual/video/autocomplete.mp4" type="video/mp4"></video></figure>
+</section>
+
+<section>
+<h2>Edit data in the result grid</h2>
+<p>Change a cell and the <code>UPDATE</code> statement is written for you. Review it, then click <b>Apply</b> to send it to the database. <a href="manual/index.en.html#grid-edit">Read about grid editing</a></p>
+<figure><video controls muted loop playsinline preload="none" poster="manual/video/grid-edit.png" width="1440" height="860" aria-label="Edit data in the result grid"><source src="manual/video/grid-edit.mp4" type="video/mp4"></video></figure>
+</section>
+
+<section>
+<h2>Run one query on several databases</h2>
+<p>Run the same query on several databases at once and see the results in a single grid. Use it to find where development, staging and production differ. <a href="manual/index.en.html#multi">Read about multi-database queries</a></p>
+<figure><img src="manual/img/12-multi-db.png" alt="Run one query on several databases" width="1440" height="860" loading="lazy"></figure>
+</section>
+
+<section>
+<h2>JSON View for database records</h2>
+<p>See the selected row and its JSON columns expanded, and filter them by keyword or regular expression. <a href="manual/index.en.html#json">Read about JSON View</a></p>
+<figure><img src="manual/img/08-json-view.png" alt="JSON View for database records" width="1440" height="860" loading="lazy"></figure>
+</section>
+
+<section>
+<h2>Supported databases</h2>
+<div class="table-wrap"><table>
+  <tr><th>Database</th><th>Notes</th></tr>
+  <tr><td>Oracle</td><td>Needs Oracle Instant Client</td></tr>
+  <tr><td>Microsoft SQL Server</td><td>Nothing else to install</td></tr>
+  <tr><td>MySQL / MariaDB</td><td>Nothing else to install</td></tr>
+  <tr><td>PostgreSQL</td><td>Nothing else to install</td></tr>
+  <tr><td>SQLite</td><td>Nothing else to install. Also opens files encrypted with SQLCipher and similar ciphers</td></tr>
+</table></div>
+</section>
+
+<section>
+<h2>Download and install</h2>
+<p>Get the file for your operating system from <a href="https://github.com/OnionStar0325/db-on-rust/releases">GitHub Releases</a>. The newest version is at the top of the list; versions with <code>-rc</code> in the name are pre-releases. See <a href="manual/index.en.html#install">installation</a> for the steps.</p>
+<ul>
+  <li>Windows (x64): zip</li>
+  <li>macOS (Apple Silicon, Intel): dmg</li>
+  <li>Linux (x64): tar.gz</li>
+</ul>
+<p class="warn"><b>This project was written with AI.</b> Most of the code and documentation was written with AI coding tools. Try it against a development or test database before you connect to production, and back up your data before you change it.</p>
+</section>
+</main>
+<footer>
+  Licensed under MIT or Apache-2.0 · <a href="https://github.com/OnionStar0325/db-on-rust">Source code</a> · <a href="https://github.com/OnionStar0325/db-on-rust/issues">Report a problem</a>
+</footer>
+<script>
+  // 화면에 보이는 영상은 스크롤이 멈추면 재생하고, 화면을 벗어나면 멈춘다 (반복은 loop 속성).
+  // 사용자가 직접 멈춘 영상은 화면을 벗어났다 돌아올 때까지 다시 재생하지 않는다.
+  // 동작 줄이기를 켠 환경에서는 자동 재생하지 않는다
+  (() => {
+    const videos = [...document.querySelectorAll('figure video')];
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+    const stoppedByUser = new WeakSet();
+    const pausedHere = new WeakSet();
+    const visibleRatio = (v) => {
+      const r = v.getBoundingClientRect();
+      if (!r.height) return 0;
+      const shown = Math.min(r.bottom, innerHeight) - Math.max(r.top, 0);
+      return Math.max(0, shown) / Math.min(r.height, innerHeight);
+    };
+    const pauseHidden = () => videos.forEach((v) => {
+      if (visibleRatio(v) > 0) return;
+      stoppedByUser.delete(v);
+      if (!v.paused) { pausedHere.add(v); v.pause(); }
+    });
+    const playVisible = () => {
+      if (reduced.matches || document.hidden) return;
+      videos.forEach((v) => {
+        if (v.paused && !stoppedByUser.has(v) && visibleRatio(v) >= 0.6) v.play().catch(() => {});
+      });
+    };
+    videos.forEach((v) => {
+      v.addEventListener('pause', () => { if (!pausedHere.delete(v) && !document.hidden) stoppedByUser.add(v); });
+      v.addEventListener('play', () => stoppedByUser.delete(v));
+    });
+    let timer;
+    const update = () => { pauseHidden(); clearTimeout(timer); timer = setTimeout(playVisible, 200); };
+    addEventListener('scroll', update, { passive: true });
+    addEventListener('resize', update);
+    addEventListener('load', update);
+    document.addEventListener('visibilitychange', update);
+  })();
+</script>
+</body>
+</html>

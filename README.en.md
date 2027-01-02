@@ -220,3 +220,9 @@ The desktop app always saves them to files in the data folder. The web build doe
 - The **schema cache** is restored from these files at startup, so the object tree and auto-completion work right away. It is not refreshed automatically. Refresh it in the schema cache window; running DDL statements also refreshes it. Changing only the password keeps the cache, because the database is the same.
 - **Settings > Storage** shows where data is stored and can open the folder (desktop app). It can also export and import connections (including passwords is optional and works only in the desktop app: they are written as plain text, and your account is confirmed for each export) and list or delete the saved cache files.
 - If the connections file is damaged, it is kept as `connections.json.bad` and the app starts with an empty connection list. Files are written to a temporary file first and then swapped in, so an existing file is not corrupted if the app stops halfway.
+
+---
+
+## 📄 License
+
+Licensed under either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. The third-party libraries in `vendor/` keep their own licenses.

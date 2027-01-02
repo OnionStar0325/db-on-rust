@@ -33,6 +33,9 @@ class Refs(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         self.in_style = tag == "style"
+        # canonical·alternate 는 검색엔진용 주소라 화면에 쓰는 파일이 아니다
+        if tag == "link" and dict(attrs).get("rel") in ("canonical", "alternate"):
+            return
         for name, value in attrs:
             if value is None:
                 continue

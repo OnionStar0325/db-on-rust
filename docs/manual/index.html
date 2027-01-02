@@ -3,14 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>db-on-rust 사용 설명서</title>
-<meta name="description" content="db-on-rust 멀티 DBMS 클라이언트의 설치, 실행, 설정과 기능별 사용 방법">
+<title>db-on-rust 사용 설명서 - Oracle, SQL Server, MySQL, PostgreSQL, SQLite SQL 클라이언트</title>
+<meta name="description" content="Oracle, SQL Server, MySQL/MariaDB, PostgreSQL, SQLite용 SQL 클라이언트 db-on-rust의 설치, 실행, 설정과 기능별 사용 방법">
 <meta name="theme-color" content="#1e1f22">
+<link rel="canonical" href="https://onionstar0325.github.io/db-on-rust/manual/">
+<link rel="alternate" hreflang="ko" href="https://onionstar0325.github.io/db-on-rust/manual/">
+<link rel="alternate" hreflang="en" href="https://onionstar0325.github.io/db-on-rust/manual/index.en.html">
+<link rel="alternate" hreflang="x-default" href="https://onionstar0325.github.io/db-on-rust/manual/index.en.html">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <meta property="og:type" content="website">
 <meta property="og:title" content="db-on-rust 사용 설명서">
 <meta property="og:description" content="Oracle, SQL Server, MySQL/MariaDB, PostgreSQL, SQLite를 지원하는 Rust 멀티 DBMS 클라이언트의 사용 설명서">
-<meta property="og:image" content="img/01-overview.png">
+<meta property="og:url" content="https://onionstar0325.github.io/db-on-rust/manual/">
+<meta property="og:image" content="https://onionstar0325.github.io/db-on-rust/manual/img/01-overview.png">
 <style>
   /* 색은 앱의 디자인 토큰(DESIGN.md, frontend/tailwind.config.js 의 jb.*)과 같다. 다크 테마만 쓴다 */
   :root {
@@ -1738,7 +1743,8 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
       const doc = new DOMParser().parseFromString(source, 'text/html');
       const attr = (name, tag = '') => [...doc.querySelectorAll(`${tag}[${name}]`)].map((el) => el.getAttribute(name));
       const styles = [...doc.querySelectorAll('style')].map((el) => el.textContent).concat(attr('style'));
-      return { embeds: [...attr('src'), ...attr('poster'), ...attr('href', 'link'), ...styles.flatMap(css)], links: attr('href', 'a') };
+      // canonical·alternate 는 검색엔진용 주소라 화면에 쓰는 파일이 아니다
+      return { embeds: [...attr('src'), ...attr('poster'), ...attr('href', 'link:not([rel="canonical"], [rel="alternate"])'), ...styles.flatMap(css)], links: attr('href', 'a') };
     };
 
     // files: 이 폴더에서의 상대 경로(URL 인코딩) → 내용. failed: 받지 못한 파일
