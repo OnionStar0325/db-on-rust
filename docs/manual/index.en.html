@@ -954,6 +954,7 @@ SELECT id, customer, amount FROM doc_orders WHERE status = 'PAID' ORDER BY id;</
   <li>Right-click a tab &gt; <b>Split right</b> / <b>Split down</b>: moves the tab into a new pane. If it was the only tab in its pane, an empty console tab is left behind. You can split as often as you like and drag the borders to resize the panes.</li>
   <li>Each pane has its own tab bar. Clicking a pane makes its tab the active tab, and the bottom panel and status bar switch to that tab.</li>
   <li><b>Close pane</b>: right-click a tab &gt; Close pane, or press <kbd>Shift+Delete</kbd> in the <kbd>Ctrl+E</kbd> list. The tabs are not closed; they move to the neighboring pane.</li>
+  <li id="split-text">Splitting or closing a pane keeps the SQL you typed, the cursor and selection, and the undo history. <a class="since" href="#next" title="Changed in the next version (version history)">Next</a></li>
 </ul>
 
 <h3 id="palettes">Switcher palettes</h3>
@@ -1455,6 +1456,7 @@ UPDATE "doc_orders" SET "amount" = 19000 WHERE "id" = 4;</code></pre>
 <p>What changed in each version. Each link in an entry jumps to the paragraph that describes the feature and highlights it. In the other direction, the version tag next to a feature (for example <a class="since" href="#v0.2.0-rc.3" title="Changed in v0.2.0-rc.3 (version history)">v0.2.0-rc.3</a>) links here. Versions with <code>-rc</code> in the name are pre-releases.</p>
 <h3 id="next" class="ver-entry">Next version<span class="meta">In development</span></h3>
 <ul>
+  <li><a href="#split-text">Split editor</a>: fixed the editor showing old text after you split or closed a pane, while running the latest text. Typing at that point could lose the latest text. The same happened when closing the last tab of another pane merged the panes.</li>
   <li>Linux: fixed the <a href="#req-desktop">desktop app</a> opening with an empty gray window. The app also failed to start on Wayland; this is fixed too.</li>
   <li>macOS: fixed the <a href="#desktop-close">confirmation before closing</a> staying behind other apps when you quit from the Dock an app that was minimized and then hidden with <kbd>⌘H</kbd>.</li>
 </ul>

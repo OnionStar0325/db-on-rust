@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Editor, { BeforeMount, OnMount, loader } from '@monaco-editor/react';
 import '../monacoSetup';
@@ -19,7 +19,8 @@ import { nameOccurrences, nextOccurrence } from '../utils/sqlOccurrences';
 import { expandSelection } from '../utils/sqlExpandSelection';
 import { postJson } from '../utils/api';
 import { updateLargeMode } from '../utils/largeModel';
-import { dropModelText, modelText, modelTextIs } from '../utils/modelText';
+import { dropModelText, modelText } from '../utils/modelText';
+import { applyEditorDoc, keepViewState } from '../utils/editorDoc';
 import { limitSuggestWidth, SUGGEST_MAX_WIDTH_RATIO } from '../utils/suggestWidth';
 import { stackPopups } from '../utils/stackPopups';
 import { installSuggestKeyIcons, KeyInfo, registerKeyInfo } from '../utils/suggestKeyIcons';
@@ -274,59 +275,12 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({
 
   useEffect(() => () => cancelValidate(), []);
 
-  // ---- 바깥에서 내용 교체 (탭 전환, 포맷, 빠른 조회). 실행 취소 기록이 남도록 executeEdits 로 바꾼다
+  // 창이 없어지거나 다른 탭으로 바뀌기 전에 커서를 남긴다 (layout 효과의 정리는 아래 Editor 가 모델을 바꾸거나 없애기 전에 실행된다)
+  useLayoutEffect(() => () => keepViewState(editorRef.current), [modelKey]);
+
+  // ---- 바깥에서 내용 교체 (탭 전환, 포맷, 빠른 조회). 에디터가 새로 만들어져도 같은 doc 은 다시 넣지 않는다
   useEffect(() => {
-    if (!ready) return;
-    const editor = editorRef.current;
-    const model = editor?.getModel();
-    if (!model) return;
-    // 탭 전환: 그 탭에서 마지막으로 있던 커서/선택으로 되돌리고 화면에 보이게 한다 (내용이 같아도)
-    const restoreSelection = () => {
-      const sel = doc.selection;
-      if (!sel) return;
-      const len = model.getValueLength();
-      const clamp = (n: number | undefined, d: number) => Math.max(0, Math.min(len, n ?? d));
-      const pos = clamp(sel.offset, 0);
-      const start = clamp(sel.start, pos);
-      const end = clamp(sel.end, pos);
-      // 커서가 선택의 앞에 있으면 끝을 고정점으로 (위로 넓힌 선택)
-      const anchor = start === end ? pos : pos === start ? end : start;
-      const a = model.getPositionAt(anchor);
-      const p = model.getPositionAt(pos);
-      editor.setSelection(new monacoRef.current.Selection(a.lineNumber, a.column, p.lineNumber, p.column));
-      editor.revealPositionInCenterIfOutsideViewport(p);
-      // 사이드바·팔레트로 탭을 바꿨으면 그 위치에서 바로 이어서 입력하도록 포커스를 준다.
-      // 다른 입력 칸(검색창 등)에 입력 중이면 가져오지 않는다
-      const active = document.activeElement as HTMLElement | null;
-      const typingElsewhere = !!active && !active.closest('.monaco-editor') && (/^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName) || active.isContentEditable);
-      if (!typingElsewhere) editor.focus();
-    };
-    if (modelTextIs(model, doc.text)) {
-      restoreSelection();
-      return;
-    }
-    applyingExternal.current = true;
-    try {
-      const { edit } = doc;
-      if (edit && edit.end <= model.getValueLength()) {
-        const from = model.getPositionAt(edit.start);
-        const until = model.getPositionAt(edit.end);
-        const range = new monacoRef.current.Range(from.lineNumber, from.column, until.lineNumber, until.column);
-        editor.pushUndoStop();
-        editor.executeEdits('external', [{ range, text: edit.text, forceMoveMarkers: true }]);
-        editor.pushUndoStop();
-        // 바뀐 영역을 다시 선택해 두어 연속 포맷/실행이 같은 범위에 적용되게 한다
-        const to = model.getPositionAt(edit.start + edit.text.length);
-        editor.setSelection(new monacoRef.current.Range(from.lineNumber, from.column, to.lineNumber, to.column));
-      }
-      if (!modelTextIs(model, doc.text)) {
-        editor.executeEdits('external', [{ range: model.getFullModelRange(), text: doc.text, forceMoveMarkers: true }]);
-        editor.pushUndoStop();
-      }
-      restoreSelection();
-    } finally {
-      applyingExternal.current = false;
-    }
+    if (ready) applyEditorDoc(monacoRef.current, editorRef.current, doc, applyingExternal);
   }, [doc, ready]);
 
   // ---- 실행 오류 마킹: 실패한 문장의 줄 번호 옆에 막대 표시 (문장 시작부터 줄 끝까지 마우스를 올리면 오류 메시지).
